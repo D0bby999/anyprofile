@@ -25,8 +25,8 @@ export const MODELS: readonly [string, string][] = [
   ['a54', 'Samsung Galaxy A54 5G'],
   ['xiaomi14pro', 'Xiaomi 14 Pro'],
   ['xiaomi13ultra', 'Xiaomi 13 Ultra'],
-  ['oneplus12', 'OnePlus 12'],
-  ['oppofindx6pro', 'OPPO Find X6 Pro'],
+  ['google-pixel-7', 'Google Pixel 7'],
+  ['samsung-galaxy-a55', 'Samsung Galaxy A55 5G'],
 ]
 
 export type DeviceIdentity = {

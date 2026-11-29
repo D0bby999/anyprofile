@@ -242,6 +242,8 @@ func TestPickMobileIdentityDistinct(t *testing.T) {
 		}
 	}
 	writeProfile("samsung-galaxy-s24-ultra", "samsung", "SM-S928B")
+	writeProfile("google-pixel-9-pro", "google", "Pixel 9 Pro")
+	writeProfile("xiaomi-14", "Xiaomi", "23127PN0CG")
 	writeProfile("vivo-x200", "vivo", "V2409")
 	writeProfile("nothing-phone-2a", "Nothing", "A142")
 	writeProfile("avo-virtual-device", "generic", "AVO")
@@ -266,8 +268,8 @@ func TestPickMobileIdentityDistinct(t *testing.T) {
 	}
 
 	picked1 := s.pickMobileIdentity("dev-new-1", "", "")
-	if picked1.Template == "samsung-galaxy-s24-ultra" || picked1.Template == "avo-virtual-device" {
-		t.Fatalf("picked1 should avoid already-used S24 Ultra and virtual device, got %+v", picked1)
+	if !vm.CertifiedAVOProfile(picked1.Template) || picked1.Template == "samsung-galaxy-s24-ultra" {
+		t.Fatalf("picked1 should pick an unused certified profile, got %+v", picked1)
 	}
 	dev2 := existing
 	dev2.ID = "existing-2"
@@ -278,7 +280,7 @@ func TestPickMobileIdentityDistinct(t *testing.T) {
 	}
 
 	picked2 := s.pickMobileIdentity("dev-new-2", "", "")
-	if picked2.Template == "samsung-galaxy-s24-ultra" || picked2.Template == picked1.Template || picked2.Template == "avo-virtual-device" {
-		t.Fatalf("picked2 should pick remaining unused model, got %+v (picked1=%s)", picked2, picked1.Template)
+	if !vm.CertifiedAVOProfile(picked2.Template) || picked2.Template == "samsung-galaxy-s24-ultra" || picked2.Template == picked1.Template {
+		t.Fatalf("picked2 should pick remaining unused certified model, got %+v (picked1=%s)", picked2, picked1.Template)
 	}
 }

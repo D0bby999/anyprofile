@@ -327,6 +327,85 @@ func TestBuildLaunchSpecConsistentLegacyAliasAndReleaseProps(t *testing.T) {
 	}
 }
 
+func TestBuildLaunchSpecRemapsUncertifiedGMSProfile(t *testing.T) {
+	profiles := t.TempDir()
+	certified := `{
+  "schema": 1,
+  "id": "google-pixel-9-pro",
+  "name": "Google Pixel 9 Pro",
+  "properties": {
+    "ro.product.brand": "google",
+    "ro.product.manufacturer": "Google",
+    "ro.product.model": "Pixel 9 Pro",
+    "ro.product.device": "caiman",
+    "ro.product.name": "caiman",
+    "ro.build.fingerprint": "google/caiman/caiman:15/AP4A.250205.002/12821496:user/release-keys"
+  },
+  "hardware": {"soc": {"board": "zumapro", "platform": "zumapro", "hardware": "caiman"}}
+}`
+	uncertified := `{
+  "schema": 1,
+  "id": "realme-c33",
+  "name": "realme C33",
+  "properties": {
+    "ro.product.brand": "realme",
+    "ro.product.manufacturer": "realme",
+    "ro.product.model": "RMX3624",
+    "ro.product.device": "RMX3624L1",
+    "ro.product.name": "RMX3624",
+    "ro.build.fingerprint": "realme/RMX3624/RMX3624L1:12/SP1A.210812.016/R.202210121500:user/release-keys"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(profiles, "google-pixel-9-pro.json"), []byte(certified), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profiles, "realme-c33.json"), []byte(uncertified), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := vm.IdentityFromProfile("dobby-1", "realme-c33", map[string]string{
+		"ro.product.brand":     "realme",
+		"ro.product.model":     "RMX3624",
+		"ro.product.device":    "RMX3624L1",
+		"ro.product.name":      "RMX3624",
+		"ro.build.fingerprint": "realme/RMX3624/RMX3624L1:12/SP1A.210812.016/R.202210121500:user/release-keys",
+	}, "ums9230", "ums9230", "ums9230", "ARM", "Mali-G57")
+	if !ok {
+		t.Fatal("IdentityFromProfile failed")
+	}
+	dev := mobile.Device{
+		ID:           "dobby-1",
+		CPUs:         3,
+		WithGMS:      true,
+		IdentityJSON: vm.MarshalIdentity(id),
+	}
+	spec := BuildLaunchSpec(Runtime{ProfilesDir: profiles}, dev, false)
+	wantFP := "google/caiman/caiman:15/AP4A.250205.002/12821496:user/release-keys"
+	if spec.Fingerprint != wantFP {
+		t.Fatalf("Fingerprint = %q, want %q", spec.Fingerprint, wantFP)
+	}
+	for _, want := range []string{
+		"ro.build.fingerprint=" + wantFP,
+		"ro.product.model=Pixel 9 Pro",
+		"ro.product.board=zumapro",
+		"ro.build.id=AP4A.250205.002",
+		"ro.build.version.incremental=12821496",
+	} {
+		if !strings.Contains(spec.PropertiesText, want) {
+			t.Fatalf("PropertiesText missing %q:\n%s", want, spec.PropertiesText)
+		}
+	}
+	if strings.Contains(spec.PropertiesText, "RMX3624") || strings.Contains(spec.PropertiesText, "ums9230") {
+		t.Fatalf("PropertiesText leaked uncertified realme-c33 props:\n%s", spec.PropertiesText)
+	}
+	propPath := filepath.Join(t.TempDir(), "identity.prop")
+	if err := os.WriteFile(propPath, []byte(spec.PropertiesText), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := readIdentityProp(propPath, "ro.build.fingerprint"); got != wantFP {
+		t.Fatalf("readIdentityProp = %q, want %q", got, wantFP)
+	}
+}
+
 func TestShowOnPlacesMultipleDevicesSideBySideWithoutOverlap(t *testing.T) {
 	dir := t.TempDir()
 	viewBin := filepath.Join(dir, "view")

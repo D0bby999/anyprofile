@@ -16,6 +16,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/engine"
 	"github.com/D0bby999/anyprofile/internal/mobile"
+	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 	"github.com/D0bby999/anyprofile/internal/pro"
 	"github.com/D0bby999/anyprofile/internal/store"
@@ -28,6 +29,7 @@ type fakeMobile struct {
 	createErr  error
 	running    map[string]chan struct{}
 	opts       mobile.StartOptions
+	startedDev mobile.Device
 	deleted    []string
 	backedUp   string
 	restored   string
@@ -46,6 +48,7 @@ func (f *fakeMobile) Start(ctx context.Context, d mobile.Device, o mobile.StartO
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opts = o
+	f.startedDev = d
 	done := make(chan struct{})
 	f.running[d.ID] = done
 	return mobile.Run{Launch: mobile.Launch{PID: 1}, Done: done}, nil
@@ -539,5 +542,50 @@ func TestMobileGMSAndIdentityDefaults(t *testing.T) {
 	}
 	if !strings.Contains(d.IdentityJSON, "Pixel 8") || !strings.Contains(d.IdentityJSON, "0x411fd410") {
 		t.Fatalf("identity = %q", d.IdentityJSON)
+	}
+}
+
+func TestStartMobileUpgradesUncertifiedGMSIdentity(t *testing.T) {
+	ctx := context.Background()
+	s, f := newMobileService(t, "active")
+	profDir := filepath.Join(s.Dirs.Mobile(), "avo", "engine", "profiles")
+	if err := os.MkdirAll(profDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"id":"google-pixel-9-pro","properties":{"ro.product.brand":"google","ro.product.manufacturer":"Google","ro.product.model":"Pixel 9 Pro","ro.product.device":"caiman","ro.product.name":"caiman","ro.build.fingerprint":"google/caiman/caiman:15/AP4A.250205.002/12821496:user/release-keys"}}`
+	if err := os.WriteFile(filepath.Join(profDir, "google-pixel-9-pro.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badID, _ := vm.IdentityFromProfile("legacy-bad", "realme-c33", map[string]string{
+		"ro.product.brand":     "realme",
+		"ro.product.model":     "RMX3624",
+		"ro.product.device":    "RMX3624L1",
+		"ro.product.name":      "RMX3624",
+		"ro.build.fingerprint": "realme/RMX3624/RMX3624L1:12/SP1A.210812.016/R.202210121500:user/release-keys",
+	}, "ums9230", "ums9230", "ums9230", "ARM", "Mali-G57")
+	dev := store.MobileDevice{
+		ID: "legacy-bad", Name: "Dobby", Driver: "vm", Platform: "darwin",
+		RAMMB: 4096, CPUs: 3, Preset: "balanced", ScreenW: 780, ScreenH: 1688, Density: 320,
+		WithGMS: true, IdentityJSON: vm.MarshalIdentity(badID),
+	}
+	if err := s.Store.CreateMobileDevice(&dev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartMobileDevice(ctx, dev.ID); err != nil {
+		t.Fatalf("StartMobileDevice: %v", err)
+	}
+	got, err := s.Store.GetMobileDevice(dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upgraded, ok := vm.ParseIdentity(got.IdentityJSON)
+	if !ok || upgraded.Template != "google-pixel-9-pro" {
+		t.Fatalf("expected upgraded certified identity, got %+v", upgraded)
+	}
+	if upgraded.Serial != badID.Serial {
+		t.Fatalf("serial changed: got %q want %q", upgraded.Serial, badID.Serial)
+	}
+	if !strings.Contains(f.startedDev.IdentityJSON, "google-pixel-9-pro") {
+		t.Fatalf("driver received un-upgraded identity: %q", f.startedDev.IdentityJSON)
 	}
 }

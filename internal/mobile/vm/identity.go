@@ -21,9 +21,9 @@ type Identity struct {
 	Device       string `json:"device"`
 	Product      string `json:"product"`
 	Board        string `json:"board"`
-	Platform     string `json:"platform"`   // ro.board.platform (hides virtio/ranchu)
-	Hardware     string `json:"hardware"`   // ro.hardware & ro.boot.hardware
-	Baseband     string `json:"baseband"`   // ro.boot.baseband (hides unknown)
+	Platform     string `json:"platform"` // ro.board.platform (hides virtio/ranchu)
+	Hardware     string `json:"hardware"` // ro.hardware & ro.boot.hardware
+	Baseband     string `json:"baseband"` // ro.boot.baseband (hides unknown)
 	Fingerprint  string `json:"fingerprint"`
 	BuildID      string `json:"buildId"`
 	Incremental  string `json:"incremental"`
@@ -261,6 +261,35 @@ var countryCarriers = map[string]Carrier{
 	"MY": {Alpha: "Maxis", Numeric: "50212", ISO: "my", CallingCode: "60", MobilePrefix: "12", NSNLen: 9},
 	"PH": {Alpha: "Globe", Numeric: "51502", ISO: "ph", CallingCode: "63", MobilePrefix: "917", NSNLen: 10},
 	"BR": {Alpha: "Vivo", Numeric: "72410", ISO: "br", CallingCode: "55", MobilePrefix: "119", NSNLen: 11},
+}
+
+// PlayProtectClearScript wipes Google Services compliance state, the Checkin
+// Android ID token that survives `pm clear` under /data/misc_ce/0/checkin, and
+// GSF/GMS/Play Store caches so GMS re-checks Play Protect cleanly on a fresh ID.
+const PlayProtectClearScript = "rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/data/com.google.android.gms/files/gmscompliance; pm clear com.google.android.gsf && pm clear com.google.android.gms && pm clear com.android.vending"
+
+// certifiedAVOProfiles lists AVO device templates whose bundled
+// ro.build.fingerprint matches a genuine global Google CTS-certified factory
+// build. Community templates with synthetic or China-only fingerprints fail
+// gmscompliance ("This device isn't Play Protect certified").
+var certifiedAVOProfiles = map[string]bool{
+	"google-pixel-7":           true,
+	"google-pixel-8-pro":       true,
+	"google-pixel-9-pro":       true,
+	"samsung-galaxy-s24-ultra": true,
+	"samsung-galaxy-s24":       true,
+	"samsung-galaxy-a55":       true,
+	"samsung-galaxy-a54":       true,
+	"samsung-galaxy-a14":       true,
+	"xiaomi-14":                true,
+	"xiaomi-mi-11":             true,
+	"redmi-note-11":            true,
+}
+
+// CertifiedAVOProfile reports whether an AVO profile ID carries a verified
+// Google Play Protect CTS-certified build fingerprint.
+func CertifiedAVOProfile(id string) bool {
+	return certifiedAVOProfiles[strings.ToLower(strings.TrimSpace(id))]
 }
 
 // IdentityTemplates returns the built-in mobile hardware template IDs.

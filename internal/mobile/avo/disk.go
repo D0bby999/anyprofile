@@ -26,7 +26,10 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
-const cloneReinitMarker = ".clone_reinit"
+const (
+	cloneReinitMarker       = ".clone_reinit"
+	playProtectReinitMarker = ".play_protect_reinit"
+)
 
 // CloneDevice creates a near-instant APFS copy-on-write clone of a stopped
 // Golden Master device's disks and marks the clone so its first boot generates
@@ -98,13 +101,35 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 		newAndroidID,
 	)
 	if mode == "full" {
-		script += "; pm clear com.google.android.gsf >/dev/null 2>&1 || true; pm clear com.google.android.gms >/dev/null 2>&1 || true; pm clear com.android.vending >/dev/null 2>&1 || true"
+		script += "; rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/data/com.google.android.gms/files/gmscompliance >/dev/null 2>&1 || true; pm clear com.google.android.gsf >/dev/null 2>&1 || true; pm clear com.google.android.gms >/dev/null 2>&1 || true; pm clear com.android.vending >/dev/null 2>&1 || true"
 	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	if _, err := a.Shell(c, "su 0 sh -c '"+script+"'"); err != nil {
 		if _, err2 := a.Shell(c, script); err2 != nil {
 			log.Warn("avo clone reinit", "err", err)
+			return
+		}
+	}
+	_ = os.Remove(marker)
+}
+
+// applyPlayProtectReinit runs once after an existing GMS device switches to a
+// new build fingerprint so stale cached "uncertified" compliance state and the
+// previous Checkin ID token are cleared before Play Store opens.
+func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
+	if instDir == "" {
+		return
+	}
+	marker := filepath.Join(instDir, playProtectReinitMarker)
+	if !exists(marker) {
+		return
+	}
+	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if _, err := a.Shell(c, "su 0 sh -c '"+vm.PlayProtectClearScript+"'"); err != nil {
+		if _, err2 := a.Shell(c, vm.PlayProtectClearScript); err2 != nil {
+			log.Warn("avo play protect reinit", "err", err)
 			return
 		}
 	}

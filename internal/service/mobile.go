@@ -665,6 +665,22 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 		}
 	}
 	s.pushMobileBadge(d.ID, net.Country, badgeStatus, badgeLabel)
+	if d.WithGMS {
+		if id, ok := vm.ParseIdentity(d.IdentityJSON); !ok || !vm.CertifiedAVOProfile(canonicalMobileTemplate(id.Template)) {
+			if len(s.loadAVOProfiles()) > 0 {
+				upgraded := s.pickMobileIdentity(d.ID, "", d.ID)
+				if ok && id.Serial != "" {
+					upgraded.Serial = id.Serial
+				}
+				d.IdentityJSON = vm.MarshalIdentity(upgraded)
+				if uerr := s.Store.UpdateMobileDevice(d); uerr != nil {
+					s.Log.Warn("upgrade uncertified mobile identity", "device", d.ID, "err", uerr)
+				} else {
+					s.Log.Info("upgraded uncertified mobile identity for Play Protect", "device", d.ID, "from", id.Template, "to", upgraded.Template)
+				}
+			}
+		}
+	}
 	devSpec := mobileDevice(d)
 	if s.MobileEcoMode() {
 		if devSpec.RAMMB <= 0 || devSpec.RAMMB > 3072 {
@@ -1375,10 +1391,14 @@ func canonicalMobileTemplate(tpl string) string {
 }
 
 func (s *Service) loadAVOProfiles() map[string]avoProfileFile {
-	dir := filepath.Join(s.Dirs.Mobile(), "avo", "profiles")
+	dir := filepath.Join(s.Dirs.Mobile(), "avo", "engine", "profiles")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		dir = filepath.Join(s.Dirs.Mobile(), "avo", "profiles")
+		entries, err = os.ReadDir(dir)
+		if err != nil {
+			return nil
+		}
 	}
 	out := make(map[string]avoProfileFile, len(entries))
 	for _, e := range entries {
@@ -1391,6 +1411,9 @@ func (s *Service) loadAVOProfiles() map[string]avoProfileFile {
 		}
 		var p avoProfileFile
 		if json.Unmarshal(b, &p) != nil || p.ID == "" || p.Properties["ro.product.model"] == "" {
+			continue
+		}
+		if !vm.CertifiedAVOProfile(p.ID) {
 			continue
 		}
 		out[p.ID] = p
@@ -1436,6 +1459,11 @@ func (s *Service) pickMobileIdentity(seed, template, excludeDeviceID string) vm.
 	avoProfiles := s.loadAVOProfiles()
 	if tpl != "" {
 		if p, ok := avoProfiles[tpl]; ok {
+			if id, ok := avoProfileToIdentity(seed, p); ok {
+				return id
+			}
+		}
+		if p, ok := avoProfiles[canonicalMobileTemplate(tpl)]; ok {
 			if id, ok := avoProfileToIdentity(seed, p); ok {
 				return id
 			}

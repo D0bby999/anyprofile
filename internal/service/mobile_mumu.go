@@ -218,7 +218,7 @@ func (s *Service) FixMobilePlayProtect(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	const cmd = "pm clear com.google.android.gsf && pm clear com.google.android.gms && pm clear com.android.vending"
+	cmd := vm.PlayProtectClearScript
 	if _, err := c.ADB.Shell(ctx, "su 0 sh -c '"+cmd+"'"); err != nil {
 		if _, err2 := c.ADB.Shell(ctx, cmd); err2 != nil {
 			return apperr.New("mobile_play_protect", err2.Error())

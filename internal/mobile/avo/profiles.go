@@ -79,6 +79,7 @@ var legacyTemplateAlias = map[string]string{
 // LaunchSpec contains the identity property file content plus optional CPU/SoC flags.
 type LaunchSpec struct {
 	PropertiesText string
+	Fingerprint    string
 	Hardware       string
 	CPUClusters    string
 }
@@ -160,6 +161,17 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 	}
 
 	tplName := id.Template
+	if d.WithGMS && rt.ProfilesDir != "" {
+		resolved := strings.ToLower(strings.TrimSpace(tplName))
+		if alias, ok := legacyTemplateAlias[resolved]; ok {
+			resolved = alias
+		}
+		if !vm.CertifiedAVOProfile(resolved) {
+			if picked := pickCertifiedTemplate(rt.ProfilesDir, d.ID); picked != "" {
+				tplName = picked
+			}
+		}
+	}
 	if t, ok := loadTemplate(rt.ProfilesDir, tplName); ok {
 		for k, v := range t.Properties {
 			setProp(k, v)
@@ -177,6 +189,9 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 			}
 		}
 		if t.Hardware != nil && t.Hardware.SoC != nil {
+			if t.Hardware.SoC.Board != "" {
+				setProp("ro.product.board", t.Hardware.SoC.Board)
+			}
 			for k, v := range t.Hardware.SoC.Properties {
 				setProp(k, v)
 			}
@@ -295,7 +310,37 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		b.WriteByte('\n')
 	}
 	spec.PropertiesText = b.String()
+	spec.Fingerprint = props["ro.build.fingerprint"]
 	return spec
+}
+
+func pickCertifiedTemplate(profilesDir, seed string) string {
+	all := ListTemplates(profilesDir)
+	var cands []string
+	for _, t := range all {
+		if vm.CertifiedAVOProfile(t.ID) {
+			cands = append(cands, t.ID)
+		}
+	}
+	if len(cands) == 0 {
+		return ""
+	}
+	sort.Strings(cands)
+	return vm.PickDistinctTemplate(seed, cands, nil)
+}
+
+func readIdentityProp(path, key string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	prefix := key + "="
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), prefix); ok {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func validHardwareName(s string) bool {

@@ -33,21 +33,21 @@ import (
 const bootTimeout = 3 * time.Minute
 
 type proc struct {
-	pid      int
-	started  string
-	adb      adb.Client
-	bridge   *adbBridge
-	net      *vnet.Network
-	rt       Runtime
-	rtDir    string
-	ctrlSock string
+	pid         int
+	started     string
+	adb         adb.Client
+	bridge      *adbBridge
+	net         *vnet.Network
+	rt          Runtime
+	rtDir       string
+	ctrlSock    string
 	view        *exec.Cmd
 	viewDone    chan struct{}
 	viewTitle   string
 	viewAppMode bool
 	ipc         *viewIPC
 	paused      bool
-	exited   chan struct{}
+	exited      chan struct{}
 }
 
 // Driver implements mobile.Driver on macOS using avo-vmm + gfxstream (Metal)
@@ -265,6 +265,7 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 		configureLauncherHome(ctx, p.adb, instDir, d.log)
 	}
 	applyCloneReinit(ctx, p.adb, instDir, d.log)
+	applyPlayProtectReinit(ctx, p.adb, instDir, d.log)
 	startHomePinWatcher(ctx, p.adb, d.log)
 	if err := vm.ApplyLocale(ctx, p.adb, o.Timezone, o.Locale); err != nil {
 		d.log.Warn("avo locale", "device", dev.ID, "err", err)
@@ -432,6 +433,10 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 	spec := BuildLaunchSpec(rt, dev, exists(filepath.Join(instDir, ".gpu_layers_ready")))
 	if spec.PropertiesText != "" {
 		propFile := filepath.Join(instDir, "identity.prop")
+		prevFP := readIdentityProp(propFile, "ro.build.fingerprint")
+		if dev.WithGMS && prevFP != "" && spec.Fingerprint != "" && prevFP != spec.Fingerprint {
+			_ = os.WriteFile(filepath.Join(instDir, playProtectReinitMarker), []byte("1\n"), 0o600)
+		}
 		if err := os.WriteFile(propFile, []byte(spec.PropertiesText), 0o600); err == nil {
 			args = append(args, "--properties", propFile)
 		}
