@@ -169,16 +169,17 @@ or wait for the resolver cache. The DNS record itself exists.
 
 ## Email
 
-### Current production mail (2026-11-01)
+### Current production mail (2026-11-30)
 
-The Worker sends through Stalwart at `mail.anytools.world:465` using SMTP AUTH.
-Variables: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_FROM`; secret:
-`SMTP_PASS`. The bootstrap admin credentials are in `pro/server/.mail-admin`
-(mode 600, never commit). A test gift email was sent to the owner address.
+The Worker sends through Stalwart at `mail.anytools.world:465` using the dedicated
+SMTP account `pro@anytools.world`. Variables: `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_FROM`; secret: `SMTP_PASS`. `support@anytools.world` forwards locally to the
+existing `admin@anytools.world` mailbox. The Worker does not use the admin password.
+An owner-only device-management email passed SMTP AUTH and Gmail accepted it over TLS.
 
-
-The Worker now has a `send_email` binding (`EMAIL`) and uses **Cloudflare Email
-Sending** first, then Resend if `RESEND_API_KEY` is set, then a log line.
+The Worker tries SMTP first, then its `send_email` binding (`EMAIL`), then Resend
+if `RESEND_API_KEY` is set. Only SMTP was live-tested. Transport failures are logged
+without writing AUTH payloads; a failed email does not fail the purchase.
 
 To enable Cloudflare Email Sending for `anytools.world`:
 
