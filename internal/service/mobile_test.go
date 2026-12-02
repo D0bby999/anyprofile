@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -564,7 +565,7 @@ func TestStartMobileUpgradesUncertifiedGMSIdentity(t *testing.T) {
 		"ro.build.fingerprint": "realme/RMX3624/RMX3624L1:12/SP1A.210812.016/R.202210121500:user/release-keys",
 	}, "ums9230", "ums9230", "ums9230", "ARM", "Mali-G57")
 	dev := store.MobileDevice{
-		ID: "legacy-bad", Name: "Dobby", Driver: "vm", Platform: "darwin",
+		ID: "legacy-bad", Name: "Dobby", Driver: "vm", Platform: runtime.GOOS,
 		RAMMB: 4096, CPUs: 3, Preset: "balanced", ScreenW: 780, ScreenH: 1688, Density: 320,
 		WithGMS: true, IdentityJSON: vm.MarshalIdentity(badID),
 	}
