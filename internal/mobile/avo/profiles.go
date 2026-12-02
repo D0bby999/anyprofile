@@ -70,8 +70,8 @@ var legacyTemplateAlias = map[string]string{
 	"s24":           "samsung-galaxy-s24",
 	"s23ultra":      "samsung-galaxy-s24-ultra",
 	"a54":           "samsung-galaxy-a54",
-	"xiaomi14pro":   "xiaomi-14",
-	"xiaomi13ultra": "xiaomi-14",
+	"xiaomi14pro":   "xiaomi-mi-11",
+	"xiaomi13ultra": "xiaomi-mi-11",
 	"oneplus12":     "oneplus-12",
 	"oppofindx6pro": "oppo-reno8-5g",
 }
@@ -251,7 +251,7 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		setProp("ro.build.tags", "release-keys")
 		setProp("ro.build.type", "user")
 		setProp("ro.build.product", props["ro.product.device"])
-		for _, pfx := range []string{"bootimage.", "system.", "vendor.", "product.", "odm.", "system_ext."} {
+		for _, pfx := range []string{"bootimage.", "system.", "system_dlkm.", "vendor.", "vendor_dlkm.", "product.", "odm.", "odm_dlkm.", "system_ext."} {
 			setProp("ro."+pfx+"build.tags", "release-keys")
 			setProp("ro."+pfx+"build.type", "user")
 		}

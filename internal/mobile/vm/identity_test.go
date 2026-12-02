@@ -144,3 +144,24 @@ func TestSIMForDeterministicAndValid(t *testing.T) {
 		t.Fatalf("country should win over tz, got %q", got)
 	}
 }
+
+func TestPlayProtectClearScriptAndAllowlist(t *testing.T) {
+	if strings.Contains(PlayProtectClearScript, "'") {
+		t.Fatalf("PlayProtectClearScript must not contain single quotes (wrapped in su 0 sh -c '...'): %s", PlayProtectClearScript)
+	}
+	for _, want := range []string{"checkin_id_token", "gmscompliance", "accounts_ce.db", "accounts_de.db"} {
+		if !strings.Contains(PlayProtectClearScript, want) {
+			t.Fatalf("PlayProtectClearScript missing %q", want)
+		}
+	}
+	for _, okID := range []string{"google-pixel-8-pro", "samsung-galaxy-s24", "samsung-galaxy-a52s-5g", "redmi-note-13-pro-5g", "poco-f6", "poco-x6-pro"} {
+		if !CertifiedAVOProfile(okID) {
+			t.Fatalf("expected %q to be certified", okID)
+		}
+	}
+	for _, badID := range []string{"xiaomi-14", "samsung-galaxy-a55", "samsung-galaxy-a14"} {
+		if CertifiedAVOProfile(badID) {
+			t.Fatalf("expected %q to be excluded from certified allowlist", badID)
+		}
+	}
+}

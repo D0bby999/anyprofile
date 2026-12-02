@@ -264,9 +264,12 @@ var countryCarriers = map[string]Carrier{
 }
 
 // PlayProtectClearScript wipes Google Services compliance state, the Checkin
-// Android ID token that survives `pm clear` under /data/misc_ce/0/checkin, and
-// GSF/GMS/Play Store caches so GMS re-checks Play Protect cleanly on a fresh ID.
-const PlayProtectClearScript = "rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/data/com.google.android.gms/files/gmscompliance; pm clear com.google.android.gsf && pm clear com.google.android.gms && pm clear com.android.vending"
+// Android ID token that survives `pm clear` under /data/misc_ce/0/checkin,
+// GSF/GMS/Play Store caches, and any stale com.google AccountManager rows
+// (which otherwise leave Play Store stuck on "Authentication is required")
+// while keeping non-Google accounts (Instagram, TikTok, etc.) untouched.
+// Note: must contain no single quotes because callers wrap it in `su 0 sh -c '...'`.
+const PlayProtectClearScript = `rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/data/com.google.android.gms/files/gmscompliance; pm clear com.google.android.gsf && pm clear com.google.android.gms && pm clear com.android.vending; if command -v sqlite3 >/dev/null 2>&1 && sqlite3 /data/system_ce/0/accounts_ce.db "SELECT 1 FROM accounts WHERE type=char(99,111,109,46,103,111,111,103,108,101) LIMIT 1;" 2>/dev/null | grep -q 1; then stop; sleep 2; for DB in /data/system_ce/0/accounts_ce.db /data/system_de/0/accounts_de.db; do [ -f "$DB" ] && sqlite3 "$DB" "DELETE FROM accounts WHERE type=char(99,111,109,46,103,111,111,103,108,101); DELETE FROM authtokens WHERE accounts_id NOT IN (SELECT _id FROM accounts); DELETE FROM extras WHERE accounts_id NOT IN (SELECT _id FROM accounts); DELETE FROM grants WHERE accounts_id NOT IN (SELECT _id FROM accounts); DELETE FROM visibility WHERE accounts_id NOT IN (SELECT _id FROM accounts); PRAGMA wal_checkpoint(TRUNCATE);" 2>/dev/null || true; done; sync; start; fi`
 
 // certifiedAVOProfiles lists AVO device templates whose bundled
 // ro.build.fingerprint matches a genuine global Google CTS-certified factory
@@ -279,9 +282,12 @@ var certifiedAVOProfiles = map[string]bool{
 	"samsung-galaxy-s24-ultra": true,
 	"samsung-galaxy-s24":       true,
 	"samsung-galaxy-a54":       true,
-	"xiaomi-14":                true,
+	"samsung-galaxy-a52s-5g":   true,
 	"xiaomi-mi-11":             true,
 	"redmi-note-11":            true,
+	"redmi-note-13-pro-5g":     true,
+	"poco-f6":                  true,
+	"poco-x6-pro":              true,
 }
 
 // CertifiedAVOProfile reports whether an AVO profile ID carries a verified

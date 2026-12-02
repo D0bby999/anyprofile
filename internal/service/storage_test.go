@@ -243,7 +243,7 @@ func TestPickMobileIdentityDistinct(t *testing.T) {
 	}
 	writeProfile("samsung-galaxy-s24-ultra", "samsung", "SM-S928B")
 	writeProfile("google-pixel-9-pro", "google", "Pixel 9 Pro")
-	writeProfile("xiaomi-14", "Xiaomi", "23127PN0CG")
+	writeProfile("xiaomi-mi-11", "Xiaomi", "M2011K2G")
 	writeProfile("vivo-x200", "vivo", "V2409")
 	writeProfile("nothing-phone-2a", "Nothing", "A142")
 	writeProfile("avo-virtual-device", "generic", "AVO")

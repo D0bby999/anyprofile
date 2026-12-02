@@ -1376,8 +1376,8 @@ var legacyAVOAlias = map[string]string{
 	"s24":           "samsung-galaxy-s24",
 	"s23ultra":      "samsung-galaxy-s24-ultra",
 	"a54":           "samsung-galaxy-a54",
-	"xiaomi14pro":   "xiaomi-14",
-	"xiaomi13ultra": "xiaomi-14",
+	"xiaomi14pro":   "xiaomi-mi-11",
+	"xiaomi13ultra": "xiaomi-mi-11",
 	"oneplus12":     "oneplus-12",
 	"oppofindx6pro": "oppo-reno8-5g",
 }
