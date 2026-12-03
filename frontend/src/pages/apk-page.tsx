@@ -6,6 +6,7 @@ import { errorText, fold } from '../lib/format'
 import { countryFlag, countryName } from '../lib/flags'
 import type { useMobile } from '../hooks/use-mobile'
 import { ApkDrawer } from '../components/apk-drawer'
+import { Dialog } from '../components/dialog'
 import { EmptyState } from '../components/empty-state'
 import { Icon } from '../components/icons'
 import { NewApkDialog, type PendingStoreConfig } from '../components/new-apk-dialog'
@@ -38,6 +39,10 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
 
   // Unified New APK modal + Aurora Store auto-sync watcher.
   const [newOpen, setNewOpen] = useState(false)
+  const [multiAccApp, setMultiAccApp] = useState<store.MobileAPK | null>(null)
+  const [multiAccCount, setMultiAccCount] = useState(3)
+  const [multiAccGms, setMultiAccGms] = useState(true)
+  const [multiAccBusy, setMultiAccBusy] = useState(false)
   const [storeWatching, setStoreWatching] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [detected, setDetected] = useState<service.UncatalogedAPK[]>([])
@@ -90,14 +95,63 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
 
   const hostRunning = apkHost?.state === 'running' || apkHost?.state === 'paused'
 
-  const toggleEco = async () => {
+  const setPerfMode = async (mode: 'normal' | 'eco' | 'afk') => {
     if (!hostStats) return
-    const next = !hostStats.ecoMode
+    const cur = (hostStats.perfMode || (hostStats.ecoMode ? 'eco' : 'normal')) as 'normal' | 'eco' | 'afk'
+    if (cur === mode) return
     try {
-      await Api.SetMobileEcoMode(next)
-      toast.success(next ? t.mobile.govEcoOn : t.mobile.govEcoOff)
+      await Api.SetMobilePerfMode(mode)
+      toast.success(t.mobile.govPerfChanged[mode])
       refreshHost()
     } catch (e) { toast.error(errorText(e)) }
+  }
+
+  const updateHostProfile = async (profile: 'light' | 'game') => {
+    if (!apkHost || apkHost.profile === profile) return
+    setHostBusy(true)
+    try {
+      await Api.UpdateAPKHostConfig(service.APKHostConfig.createFrom({
+        profile,
+        ramMb: profile === 'game' ? 4096 : 2048,
+        cpus: profile === 'game' ? 4 : 2,
+        withGms: profile === 'game',
+        keepRunning: !!apkHost.keepRunning,
+      }))
+      toast.success(t.apk.hostConfigSaved(profile === 'game' ? t.apk.hostProfileGame : t.apk.hostProfileLight))
+      refreshHost()
+    } catch (e) { toast.error(errorText(e)) } finally { setHostBusy(false) }
+  }
+
+  const toggleHostKeepAlive = async () => {
+    if (!apkHost) return
+    const next = !apkHost.keepRunning
+    setHostBusy(true)
+    try {
+      await Api.UpdateAPKHostConfig(service.APKHostConfig.createFrom({
+        profile: apkHost.profile || 'light',
+        ramMb: apkHost.ramMb || 2048,
+        cpus: apkHost.cpus || 2,
+        withGms: !!apkHost.withGms,
+        keepRunning: next,
+      }))
+      toast.success(t.apk.hostConfigSaved(next ? t.apk.hostKeepAlive : `${apkHost.ramMb / 1024} GB`))
+      refreshHost()
+    } catch (e) { toast.error(errorText(e)) } finally { setHostBusy(false) }
+  }
+
+  const runMultiAcc = async () => {
+    if (!multiAccApp || multiAccBusy) return
+    setMultiAccBusy(true)
+    try {
+      const created = await Api.CloneAPKToMobile(multiAccApp.package, multiAccApp.label, multiAccCount, multiAccGms)
+      toast.success(t.apk.multiAccDone(created?.length ?? multiAccCount))
+      setMultiAccApp(null)
+      onOpenMobile()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setMultiAccBusy(false)
+    }
   }
 
   const toggleFocusAudio = async () => {
@@ -446,10 +500,31 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                 </span>
               </div>
               <div className="mobile-gov-controls">
-                <button type="button" className="mobile-gov-toggle" aria-pressed={hostStats.ecoMode}
-                  title={t.mobile.govEcoTip} onClick={toggleEco}>
-                  <span className="mobile-gov-dot" aria-hidden="true" />{t.mobile.govEco}
-                </button>
+                <div className="seg mobile-perf-seg" role="group" aria-label="Performance mode">
+                  {(['normal', 'eco', 'afk'] as const).map((m) => {
+                    const activeMode = (hostStats.perfMode || (hostStats.ecoMode ? 'eco' : 'normal')) as 'normal' | 'eco' | 'afk'
+                    const lbl = m === 'normal' ? t.mobile.govNormal : m === 'eco' ? t.mobile.govEco : t.mobile.govAfk
+                    return (
+                      <button key={m} type="button" aria-pressed={activeMode === m} title={t.mobile.govPerfTip[m]}
+                        onClick={() => setPerfMode(m)}>{lbl}</button>
+                    )
+                  })}
+                </div>
+                {apkHost && (
+                  <>
+                    <span className="mobile-gov-sep" aria-hidden="true" />
+                    <div className="seg mobile-perf-seg" role="group" aria-label="APK Host profile">
+                      <button type="button" disabled={hostBusy} aria-pressed={(apkHost.profile || 'light') === 'light'}
+                        onClick={() => updateHostProfile('light')}>{t.apk.hostProfileLight}</button>
+                      <button type="button" disabled={hostBusy} aria-pressed={apkHost.profile === 'game'}
+                        onClick={() => updateHostProfile('game')}>{t.apk.hostProfileGame}</button>
+                    </div>
+                    <button type="button" className="mobile-gov-toggle" disabled={hostBusy} aria-pressed={!!apkHost.keepRunning}
+                      title={t.apk.hostKeepAliveTip} onClick={toggleHostKeepAlive}>
+                      <span className="mobile-gov-dot" aria-hidden="true" />{t.apk.hostKeepAlive}
+                    </button>
+                  </>
+                )}
                 <button type="button" className="mobile-gov-toggle" aria-pressed={hostStats.focusAudio}
                   title={t.mobile.govFocusAudioTip} onClick={toggleFocusAudio}>
                   <span className="mobile-gov-dot" aria-hidden="true" />{t.mobile.govFocusAudio}
@@ -619,6 +694,16 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                               </button>
                               <button
                                 type="button"
+                                className="iconbtn sm"
+                                disabled={!canUse || working}
+                                aria-label={t.apk.multiAccTitle(app.label)}
+                                title={t.apk.multiAccTitle(app.label)}
+                                onClick={() => { setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(app) }}
+                              >
+                                <Icon name="copy" className="icon sm" />
+                              </button>
+                              <button
+                                type="button"
                                 className="btn sm open"
                                 disabled={!canUse || working}
                                 onClick={() => launch(app)}
@@ -656,6 +741,7 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
               hostRunning={hostRunning}
               onClose={() => setActivePkg(null)}
               onOpen={launch}
+              onMultiAcc={(a) => { setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(a) }}
               onCloseApp={closeApp}
               onClearCache={clearCache}
               onClearData={clearData}
@@ -680,6 +766,44 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
           }}
           onStoreOpened={handleStoreOpened}
         />
+      )}
+
+      {multiAccApp && (
+        <Dialog
+          title={t.apk.multiAccTitle(multiAccApp.label)}
+          icon="copy"
+          onClose={() => { if (!multiAccBusy) setMultiAccApp(null) }}
+          onSubmit={runMultiAcc}
+          footer={
+            <>
+              <button type="button" className="btn ghost" disabled={multiAccBusy} onClick={() => setMultiAccApp(null)}>
+                {t.common.cancel}
+              </button>
+              <button type="submit" className="btn primary" aria-busy={multiAccBusy} disabled={multiAccBusy}>
+                <Icon name={multiAccBusy ? 'refresh' : 'plus'} className={multiAccBusy ? 'icon spin' : 'icon'} />
+                {t.apk.multiAccRun(multiAccCount)}
+              </button>
+            </>
+          }
+        >
+          <p className="desc">{t.apk.multiAccHint}</p>
+          <label className="field">
+            <span className="label">{t.apk.multiAccCount}</span>
+            <input
+              type="number"
+              className="input"
+              min={1}
+              max={10}
+              disabled={multiAccBusy}
+              value={multiAccCount}
+              onChange={(e) => setMultiAccCount(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+            />
+          </label>
+          <label className="row checkrow">
+            <input type="checkbox" checked={multiAccGms} disabled={multiAccBusy} onChange={(e) => setMultiAccGms(e.target.checked)} />
+            {t.apk.multiAccGms}
+          </label>
+        </Dialog>
       )}
     </>
   )

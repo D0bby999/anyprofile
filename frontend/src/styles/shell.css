@@ -781,6 +781,8 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
   width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .45;
 }
 .mobile-gov-toggle[aria-pressed="true"] .mobile-gov-dot { opacity: 1; }
+.mobile-perf-seg { padding: 1px; height: 24px; }
+.mobile-perf-seg > button { padding: 0 8px; height: 20px; font-size: var(--t-xs); }
 
 .mumu-listhead { padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: var(--t-xs); }
 .mumu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); padding: 12px; gap: 10px; }
@@ -1089,8 +1091,8 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .apk-table .proxy-pill .cc-flag,
 .apk-table .proxy-pill svg { flex: 0 0 auto; }
 .apk-table .proxy-pill > span:not(.cc-flag) { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.apk-table .apk-col-shortcut { width: 92px; }
-.apk-table .col-actions { width: 158px; position: sticky; right: 0; }
+.apk-table .apk-col-shortcut { width: 122px; }
+.apk-table .col-actions { width: 194px; position: sticky; right: 0; }
 .apk-table th.col-actions { z-index: 2; }
 :where(.table.apk-table tbody) td.col-actions { z-index: 1; background: var(--surface); }
 .table.apk-table tbody tr:hover td.col-actions { background: var(--surface-hover); }

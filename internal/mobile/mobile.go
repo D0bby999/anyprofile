@@ -55,6 +55,7 @@ type Device struct {
 	WithGMS      bool   // include MindTheGapps (Google Play Services + YouTube)
 	IdentityJSON string // JSON-encoded hardware identity profile for anti-detect
 	AppMode      bool   // standalone APK window mode: hides phone control rail
+	KeepRunning  bool   // AFK keep-alive: closing window drops to 1 FPS without pausing vCPUs
 	NoFocus      bool   // open viewport without stealing focus from the user's current app
 }
 
@@ -111,8 +112,10 @@ type HostStats struct {
 	CPUPercent       float64 `json:"cpuPercent"`
 	CPUCores         int     `json:"cpuCores"`
 	RunningDevices   int     `json:"runningDevices"`
+	AFKDevices       int     `json:"afkDevices"`
 	RecommendedExtra int     `json:"recommendedExtra"`
 	EcoMode          bool    `json:"ecoMode"`
+	PerfMode         string  `json:"perfMode"` // "normal", "eco", or "afk"
 	FocusAudio       bool    `json:"focusAudio"`
 	HotkeysEnabled   bool    `json:"hotkeysEnabled"`
 }

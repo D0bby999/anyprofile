@@ -61,9 +61,11 @@ type MobileAvailability struct {
 // MobileRow is a device with its live state.
 type MobileRow struct {
 	store.MobileDevice
-	State   mobile.State `json:"state"`
-	Error   string       `json:"error"`
-	ADBPort int          `json:"adbPort,omitempty"`
+	State         mobile.State `json:"state"`
+	Error         string       `json:"error"`
+	ADBPort       int          `json:"adbPort,omitempty"`
+	Landscape     bool         `json:"landscape,omitempty"`
+	AFKBackground bool         `json:"afkBackground,omitempty"`
 }
 
 // MobileInput is what the user sets on a device.
@@ -256,10 +258,18 @@ func (s *Service) ListMobileDevices(f store.ProfileFilter) ([]MobileRow, error) 
 			continue
 		}
 		s.upgradeMobileDriver(&d)
-		row := MobileRow{MobileDevice: d, State: mobile.Stopped}
+		row := MobileRow{MobileDevice: d, State: mobile.Stopped, Landscape: d.ScreenW > d.ScreenH}
 		if s.Mobile != nil {
 			in := s.Mobile.Info(d.ID)
 			row.State, row.Error, row.ADBPort = in.State, in.Error, in.ADBPort
+			if in.State == mobile.Running {
+				if dd, ok := s.Mobile.Driver().(interface {
+					DisplayDims(mobile.Device) (int, int, bool)
+				}); ok {
+					_, _, row.Landscape = dd.DisplayDims(mobileDevice(d))
+				}
+				row.AFKBackground = s.MobileAFKBackground(d.ID)
+			}
 		}
 		out = append(out, row)
 	}
@@ -272,6 +282,7 @@ type mobilePreset struct {
 
 var mobilePresets = map[string]mobilePreset{
 	"automation":  {2048, 2, 540, 1170, 220},
+	"afk":         {3072, 2, 720, 1280, 240},
 	"balanced":    {defaultMobileRAMMB, defaultMobileCPUs, 780, 1688, 320},
 	"interactive": {4096, 6, 780, 1688, 320},
 }
@@ -287,7 +298,7 @@ func checkMobileInput(in *MobileInput) error {
 	}
 	p, ok := mobilePresets[in.Preset]
 	if !ok {
-		return apperr.Newf("mobile_bad_preset", "preset is automation, balanced or interactive")
+		return apperr.Newf("mobile_bad_preset", "preset is automation, afk, balanced or interactive")
 	}
 	if in.RAMMB == 0 {
 		in.RAMMB = p.RAM
@@ -520,7 +531,7 @@ const mobileIdlePause = 2 * time.Minute
 
 // scheduleMobilePause (re)arms the idle freeze for a headless device.
 func (s *Service) scheduleMobilePause(id string) {
-	if s.Mobile == nil {
+	if s.Mobile == nil || s.MobileKeepAlive(id) {
 		return
 	}
 	p, ok := s.Mobile.Driver().(mobile.Pauser)
@@ -536,7 +547,7 @@ func (s *Service) scheduleMobilePause(id string) {
 		t.Stop()
 	}
 	s.pauseTimers[id] = time.AfterFunc(mobileIdlePause, func() {
-		if s.Mobile.Info(id).State != mobile.Running {
+		if s.Mobile.Info(id).State != mobile.Running || s.MobileKeepAlive(id) {
 			return
 		}
 		if p.Windowed(id) || s.mobileRecording(id) {
@@ -682,7 +693,19 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 		}
 	}
 	devSpec := mobileDevice(d)
-	if s.MobileEcoMode() {
+	perfMode := s.MobilePerfMode()
+	if perfMode == "afk" {
+		if devSpec.RAMMB <= 0 || devSpec.RAMMB > 3072 {
+			devSpec.RAMMB = 3072
+		}
+		if devSpec.CPUs <= 0 || devSpec.CPUs > 2 {
+			devSpec.CPUs = 2
+		}
+		if devSpec.Preset == "interactive" {
+			devSpec.Preset = "afk"
+		}
+		devSpec.KeepRunning = true
+	} else if perfMode == "eco" {
 		if devSpec.RAMMB <= 0 || devSpec.RAMMB > 3072 {
 			devSpec.RAMMB = 3072
 		}
@@ -692,6 +715,13 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 		if devSpec.Preset == "interactive" {
 			devSpec.Preset = "balanced"
 		}
+	}
+	if s.MobileKeepAlive(d.ID) || d.Preset == "afk" {
+		devSpec.KeepRunning = true
+		s.SetMobileKeepAlive(d.ID, true)
+	}
+	if !headless {
+		s.setMobileAFKBackground(d.ID, false)
 	}
 	var res MobileStart
 	if tight, err := s.ramTight(); err == nil && tight {
@@ -836,6 +866,7 @@ func (s *Service) StopMobileDevice(ctx context.Context, id string) error {
 		return err
 	}
 	s.forgetMobilePause(id)
+	s.SetMobileKeepAlive(id, false)
 	if err := s.Mobile.Stop(ctx, mobileDevice(d)); err != nil {
 		return err
 	}
@@ -1061,10 +1092,13 @@ func (s *Service) showMobileDeviceWithTitle(ctx context.Context, id, title strin
 		dev.Name = title
 	}
 	dev.AppMode = appMode
+	dev.KeepRunning = s.MobileKeepAlive(id) || (appMode && s.APKHostConfig().KeepRunning)
+	s.setMobileAFKBackground(id, false)
 	if err := sh.Show(ctx, dev); err != nil {
 		return err
 	}
 	s.scheduleMobilePause(id)
+	s.notify("mobile")
 	return nil
 }
 

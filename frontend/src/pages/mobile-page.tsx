@@ -326,6 +326,28 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
     if (res.ok + res.failed > 0) toast.success(t.mobile.bulkDone(res.ok, res.failed))
   }
 
+  const rotateDevice = (id: string) => run(id, () => Api.RotateMobileDevice(id), t.mobile.rotated)
+
+  const sendToAfk = (id: string) => run(id, () => Api.SendMobileToAFK(id), t.mobile.afkBgDone)
+
+  const bulkRotate = async () => {
+    const ids = rows.filter((r) => selected.has(r.id) && r.state === 'running').map((r) => r.id)
+    if (!ids.length) return
+    const res = await Api.BulkRotateMobileDevices(ids, '')
+    toast.success(t.mobile.bulkDone(res.ok, res.failed))
+    reload()
+  }
+
+  const bulkAfk = async () => {
+    const ids = rows.filter((r) => selected.has(r.id) && r.state === 'running').map((r) => r.id)
+    if (!ids.length) return
+    const res = await Api.BulkSendMobileToAFK(ids)
+    toast.success(t.mobile.bulkDone(res.ok, res.failed))
+    setSelected(new Set())
+    reload()
+    refreshHostStats()
+  }
+
   const runningRows = rows.filter((r) => r.state === 'running')
 
   const refreshHostStats = () => {
@@ -337,12 +359,13 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
     return () => window.clearInterval(timer)
   }, [])
 
-  const toggleEco = async () => {
+  const setPerfMode = async (mode: 'normal' | 'eco' | 'afk') => {
     if (!hostStats) return
-    const next = !hostStats.ecoMode
+    const cur = (hostStats.perfMode || (hostStats.ecoMode ? 'eco' : 'normal')) as 'normal' | 'eco' | 'afk'
+    if (cur === mode) return
     try {
-      await Api.SetMobileEcoMode(next)
-      toast.success(next ? t.mobile.govEcoOn : t.mobile.govEcoOff)
+      await Api.SetMobilePerfMode(mode)
+      toast.success(t.mobile.govPerfChanged[mode])
       refreshHostStats()
     } catch (e) { toast.error(errorText(e)) }
   }
@@ -425,6 +448,12 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
         <button type="button" className="iconbtn sm mumu-quick-btn" aria-label={t.mobile.show}
           title={t.mobile.show} disabled={working}
           onClick={() => run(r.id, () => Api.ShowMobileDevice(r.id))}><Icon name="monitor" /></button>
+        <button type="button" className="iconbtn sm mumu-quick-btn" aria-label={t.mobile.rotate}
+          title={t.mobile.rotate} disabled={working}
+          onClick={() => rotateDevice(r.id)}><Icon name="rotate" /></button>
+        <button type="button" className={`iconbtn sm mumu-quick-btn${r.afkBackground ? ' on' : ''}`} aria-label={t.mobile.afkBg}
+          title={t.mobile.afkBg} disabled={working}
+          onClick={() => sendToAfk(r.id)}><Icon name="moon" /></button>
         <button type="button" className="iconbtn sm mumu-quick-btn" disabled={working}
           onClick={() => installApps(r.id)} aria-label={t.mobile.installApps} title={t.mobile.installApps}><Icon name="download" /></button>
       </>}
@@ -435,6 +464,7 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
         <Icon name={working ? 'refresh' : stopping ? 'stop' : 'play'} className="icon sm" />
       </button>
       <MobileRowMenu row={r} running={running} busy={working} recording={recording.has(r.id)} vertical
+        onRotate={() => rotateDevice(r.id)} onAfk={() => sendToAfk(r.id)}
         onAurora={() => installAurora(r.id)} onApps={() => installApps(r.id)}
         onPushMedia={() => pushMedia(r.id)} onSharedFolder={() => openShared(r.id)}
         onGps={() => setGpsRow(r)} onAudio={() => toggleAudio(r.id)} onView={() => setViewing(r)}
@@ -448,7 +478,13 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
       <button type="button" className={`iconbtn sm${running ? '' : ' slot'}`} aria-label={t.mobile.show}
         title={running ? t.mobile.show : undefined} disabled={!running || working} aria-hidden={!running || undefined}
         onClick={() => run(r.id, () => Api.ShowMobileDevice(r.id))}><Icon name="monitor" /></button>
+      {running && (
+        <button type="button" className="iconbtn sm" aria-label={t.mobile.rotate}
+          title={t.mobile.rotate} disabled={working}
+          onClick={() => rotateDevice(r.id)}><Icon name="rotate" /></button>
+      )}
       <MobileRowMenu row={r} running={running} busy={working} recording={recording.has(r.id)}
+        onRotate={() => rotateDevice(r.id)} onAfk={() => sendToAfk(r.id)}
         onAurora={() => installAurora(r.id)} onApps={() => installApps(r.id)}
         onPushMedia={() => pushMedia(r.id)} onSharedFolder={() => openShared(r.id)}
         onGps={() => setGpsRow(r)} onAudio={() => toggleAudio(r.id)} onView={() => setViewing(r)}
@@ -503,6 +539,8 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
           <div className="mumu-card-pills">
             <span className="mumu-spec-pill">{r.cpus} Cores</span>
             <span className="mumu-spec-pill">{r.ramMb / 1024} GB</span>
+            {r.landscape && <span className="mumu-spec-pill">{t.mobile.oriLandscape}</span>}
+            {r.afkBackground && <span className="chip ok">{t.mobile.afkBgShort}</span>}
             <span className="sr-only">{specs}</span>
           </div>
           <div className="mumu-card-meta">
@@ -520,7 +558,7 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
       <td className="col-no"><span className="serialcell">{grip}{i + 1}</span></td>
       <td className="cellname">
         <div className="mobile-list-title">{name}{pin}</div>
-        <span className="sub"><span>{specs}</span>{model && <span>{model}</span>}{r.withGms && <span>Google Play</span>}{tags}</span>
+        <span className="sub"><span>{specs}</span>{model && <span>{model}</span>}{r.withGms && <span>Google Play</span>}{r.landscape && <span>{t.mobile.oriLandscape}</span>}{r.afkBackground && <span className="chip ok">{t.mobile.afkBgShort}</span>}{tags}</span>
         <div className="mobile-proxy-inline">{proxy}</div>
         <span className="mobile-state-inline">{status}</span>
         {error}
@@ -625,10 +663,16 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
                 </span>
               </div>
               <div className="mobile-gov-controls">
-                <button type="button" className="mobile-gov-toggle" aria-pressed={hostStats.ecoMode}
-                  title={t.mobile.govEcoTip} onClick={toggleEco}>
-                  <span className="mobile-gov-dot" aria-hidden="true" />{t.mobile.govEco}
-                </button>
+                <div className="seg mobile-perf-seg" role="group" aria-label="Performance mode">
+                  {(['normal', 'eco', 'afk'] as const).map((m) => {
+                    const activeMode = (hostStats.perfMode || (hostStats.ecoMode ? 'eco' : 'normal')) as 'normal' | 'eco' | 'afk'
+                    const lbl = m === 'normal' ? t.mobile.govNormal : m === 'eco' ? t.mobile.govEco : t.mobile.govAfk
+                    return (
+                      <button key={m} type="button" aria-pressed={activeMode === m} title={t.mobile.govPerfTip[m]}
+                        onClick={() => setPerfMode(m)}>{lbl}</button>
+                    )
+                  })}
+                </div>
                 <button type="button" className="mobile-gov-toggle" aria-pressed={hostStats.focusAudio}
                   title={t.mobile.govFocusAudioTip} onClick={toggleFocusAudio}>
                   <span className="mobile-gov-dot" aria-hidden="true" />{t.mobile.govFocusAudio}
@@ -649,6 +693,8 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
                 <span className="selcount">{t.profiles.selected(selected.size)}</span>
                 <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && canOpen(r))} onClick={bulkStart}>{t.mobile.bulkOpen}</button>
                 <button type="button" className="btn sm" disabled={!!busy} onClick={bulkStop}>{t.mobile.bulkClose}</button>
+                <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkRotate}>{t.mobile.bulkRotate}</button>
+                <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkAfk}>{t.mobile.bulkAfk}</button>
                 <button type="button" className="btn sm" disabled={!!busy} onClick={bulkInstall}>{t.mobile.bulkInstall}</button>
                 <button type="button" className="btn sm danger" disabled={!!busy} onClick={trashSelected}>
                   <Icon name="trash" className="icon sm" />{t.common.delete}
@@ -713,6 +759,8 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
               onStart={(id) => open(rows.find((r) => r.id === id)!)}
               onStop={(id) => run(id, () => Api.StopMobileDevice(id))}
               onShow={(id) => run(id, () => Api.ShowMobileDevice(id))}
+              onRotate={rotateDevice}
+              onAfk={sendToAfk}
               onView={(row) => setViewing(row)}
               onScreenshot={screenshot}
               onRecord={toggleRecording}
@@ -769,9 +817,9 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
 
 
 /** The row's controls stay one action + one overflow menu, like the profile table. */
-function MobileRowMenu({ row, running, busy, recording, vertical, onAurora, onApps, onPushMedia, onSharedFolder, onGps, onAudio, onView, onScreenshot, onRecord, onTop, onEdit, onClone, onCompact, onFixPlayProtect, onBackup, onRestore, onTrash }: {
+function MobileRowMenu({ row, running, busy, recording, vertical, onRotate, onAfk, onAurora, onApps, onPushMedia, onSharedFolder, onGps, onAudio, onView, onScreenshot, onRecord, onTop, onEdit, onClone, onCompact, onFixPlayProtect, onBackup, onRestore, onTrash }: {
   row: service.MobileRow; running: boolean; busy: boolean; recording: boolean; vertical?: boolean
-  onAurora: () => void; onApps: () => void; onPushMedia: () => void; onSharedFolder: () => void; onGps: () => void; onAudio: () => void; onView: () => void; onScreenshot: () => void; onRecord: () => void; onTop: () => void
+  onRotate: () => void; onAfk: () => void; onAurora: () => void; onApps: () => void; onPushMedia: () => void; onSharedFolder: () => void; onGps: () => void; onAudio: () => void; onView: () => void; onScreenshot: () => void; onRecord: () => void; onTop: () => void
   onEdit: () => void; onClone: () => void; onCompact: () => void; onFixPlayProtect: () => void; onBackup: () => void; onRestore: () => void; onTrash: () => void
 }) {
   const [open, setOpen] = useState(false)
@@ -782,6 +830,8 @@ function MobileRowMenu({ row, running, busy, recording, vertical, onAurora, onAp
       <button type="button" className="iconbtn sm" aria-haspopup="menu" aria-expanded={open} aria-label={t.menu.more}
         disabled={busy} onClick={() => setOpen(!open)}><Icon name={vertical ? 'moreVert' : 'more'} /></button>
       <PopMenu anchor={ref} open={open} onClose={() => setOpen(false)}>
+          {running && <button role="menuitem" onClick={() => act(onRotate)}>{t.mobile.rotate}</button>}
+          {running && <button role="menuitem" onClick={() => act(onAfk)}>{t.mobile.afkBg}</button>}
           {running && <button role="menuitem" onClick={() => act(onAurora)}>{t.mobile.installAurora}</button>}
           {running && <button role="menuitem" onClick={() => act(onApps)}>{t.mobile.installApps}</button>}
           {running && <button role="menuitem" onClick={() => act(onPushMedia)}>{t.mobile.pushMedia}</button>}

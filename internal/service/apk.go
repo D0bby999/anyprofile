@@ -405,12 +405,18 @@ func (s *Service) launchAPK(ctx context.Context, pkg, deviceID string, showWindo
 	}
 	// Wake Android from Doze/sleep (headless boot sets screen_off_timeout=15000 & stayon=false,
 	// which otherwise leaves SurfaceFlinger producing black frames), apply per-APK runtime
-	// identity (SSAID android_id, device_name, battery), and tombstone other cataloged APKs.
+	// identity (SSAID android_id, device_name, battery), and tombstone other cataloged APKs
+	// unless Keep-Alive / AFK Farm mode is enabled.
 	_, _ = c.ADB.Shell(ctx, "dumpsys deviceidle unforce 2>/dev/null || true; settings put system screen_off_timeout 2147483647; svc power stayon true; input keyevent 224; wm dismiss-keyguard")
 	s.flushPendingAPKUninstalls(ctx, c)
 	s.apkApplyRuntimeIdentity(ctx, c, rec)
 	s.apkTrimBloat(ctx, c)
-	s.apkTombstoneOthers(ctx, c, rec.Package)
+	hostCfg := s.APKHostConfig()
+	if !hostCfg.KeepRunning && s.MobilePerfMode() != "afk" {
+		s.apkTombstoneOthers(ctx, c, rec.Package)
+	} else {
+		s.SetMobileKeepAlive(targetID, true)
+	}
 
 	// If the APK is not yet installed on the dedicated APK host, install from cache.
 	if out, err := c.ADB.Shell(ctx, "pm path "+rec.Package); err != nil || !strings.Contains(out, "package:") {
@@ -423,12 +429,13 @@ func (s *Service) launchAPK(ctx context.Context, pkg, deviceID string, showWindo
 		}
 	}
 
-	// Apply orientation preference before opening the clean app-mode window.
+	// Apply orientation preference to BOTH native display scanout and Android
+	// user_rotation before opening the clean app-mode window.
 	switch rec.Orientation {
 	case "portrait":
-		_, _ = c.ADB.Shell(ctx, "settings put system accelerometer_rotation 0; settings put system user_rotation 0")
+		_ = s.SetMobileOrientation(ctx, targetID, "portrait")
 	case "landscape":
-		_, _ = c.ADB.Shell(ctx, "settings put system accelerometer_rotation 0; settings put system user_rotation 1")
+		_ = s.SetMobileOrientation(ctx, targetID, "landscape")
 	}
 
 	if rec.LaunchActivity != "" && apk.ValidComponent(rec.LaunchActivity) {
@@ -656,37 +663,148 @@ func (s *Service) applyAPKProxy(ctx context.Context, devID, proxyID string) erro
 	return nil
 }
 
-// APKHostInfo reports live state and physical disk usage of the dedicated APK host VM.
-type APKHostInfo struct {
-	HostID string `json:"hostId"`
-	State  string `json:"state"` // "stopped", "running", "paused"
-	DiskMB int64  `json:"diskMb"`
+// APKHostConfig configures the dedicated standalone APK Runner VM.
+type APKHostConfig struct {
+	Profile     string `json:"profile"` // "light", "game", "custom"
+	RAMMB       int    `json:"ramMb"`
+	CPUs        int    `json:"cpus"`
+	WithGMS     bool   `json:"withGms"`
+	KeepRunning bool   `json:"keepRunning"`
 }
 
-// APKHostStatus returns the dedicated APK host's current state and physical APFS disk size.
-func (s *Service) APKHostStatus() APKHostInfo {
-	hostID, ok := s.apkHostID("")
-	if !ok {
-		return APKHostInfo{State: "stopped"}
+const apkHostConfigKey = "apk_host_config"
+
+// APKHostConfig returns the persisted configuration for the dedicated APK Runner VM.
+func (s *Service) APKHostConfig() APKHostConfig {
+	cfg := APKHostConfig{
+		Profile:     "light",
+		RAMMB:       2048,
+		CPUs:        2,
+		WithGMS:     false,
+		KeepRunning: false,
 	}
-	state := "stopped"
-	if s.mobileRunning(hostID) {
-		state = "running"
-		if s.Mobile != nil {
-			if p, ok := s.Mobile.Driver().(mobile.Pauser); ok && p.Paused(hostID) {
-				state = "paused"
+	if raw, err := s.Store.GetSetting(apkHostConfigKey); err == nil && raw != "" {
+		_ = json.Unmarshal([]byte(raw), &cfg)
+	}
+	if cfg.RAMMB < minMobileRAMMB || cfg.RAMMB > maxMobileRAMMB {
+		cfg.RAMMB = 2048
+	}
+	if cfg.CPUs < 1 || cfg.CPUs > maxMobileCPUs {
+		cfg.CPUs = 2
+	}
+	if cfg.Profile == "" {
+		cfg.Profile = "light"
+	}
+	return cfg
+}
+
+// UpdateAPKHostConfig updates RAM, CPU, GMS, and AFK Keep-Alive for the dedicated APK host.
+// If the host is running and hardware specs (RAM/CPU/GMS) changed, it stops the host so the
+// next launch boots cleanly with the new resources.
+func (s *Service) UpdateAPKHostConfig(ctx context.Context, cfg APKHostConfig) (APKHostConfig, error) {
+	if err := s.mobileAllowed(); err != nil {
+		return APKHostConfig{}, err
+	}
+	switch cfg.Profile {
+	case "light":
+		cfg.RAMMB = 2048
+		cfg.CPUs = 2
+		cfg.WithGMS = false
+	case "game":
+		cfg.RAMMB = 4096
+		cfg.CPUs = 4
+		cfg.WithGMS = true
+	case "custom":
+		if cfg.RAMMB < minMobileRAMMB || cfg.RAMMB > maxMobileRAMMB {
+			return APKHostConfig{}, apperr.Newf("mobile_bad_ram", "memory must be between %d and %d MB", minMobileRAMMB, maxMobileRAMMB)
+		}
+		if cfg.CPUs < 1 || cfg.CPUs > maxMobileCPUs {
+			return APKHostConfig{}, apperr.Newf("mobile_bad_cpus", "CPUs must be between 1 and %d", maxMobileCPUs)
+		}
+	default:
+		cfg.Profile = "light"
+		cfg.RAMMB = 2048
+		cfg.CPUs = 2
+		cfg.WithGMS = false
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return APKHostConfig{}, err
+	}
+	if err := s.Store.SetSetting(apkHostConfigKey, string(raw)); err != nil {
+		return APKHostConfig{}, err
+	}
+	if hostID, ok := s.apkHostID(""); ok {
+		s.SetMobileKeepAlive(hostID, cfg.KeepRunning)
+		if d, err := s.liveMobile(hostID); err == nil {
+			hwChanged := d.RAMMB != cfg.RAMMB || d.CPUs != cfg.CPUs || d.WithGMS != cfg.WithGMS
+			if hwChanged {
+				d.RAMMB = cfg.RAMMB
+				d.CPUs = cfg.CPUs
+				d.WithGMS = cfg.WithGMS
+				if cfg.WithGMS && d.IdentityJSON == "" {
+					d.IdentityJSON = vm.MarshalIdentity(s.pickMobileIdentity(d.ID, "", ""))
+				}
+				if cfg.Profile == "game" {
+					d.Preset = "afk"
+				} else {
+					d.Preset = "automation"
+				}
+				_ = s.Store.UpdateMobileDevice(d)
+				if s.mobileRunning(hostID) {
+					_ = s.StopMobileDevice(ctx, hostID)
+				}
 			}
 		}
 	}
-	var diskMB int64
+	s.notify("apk")
+	return cfg, nil
+}
+
+// APKHostInfo reports live state, config, and physical disk usage of the dedicated APK host VM.
+type APKHostInfo struct {
+	HostID      string `json:"hostId"`
+	State       string `json:"state"` // "stopped", "running", "paused"
+	DiskMB      int64  `json:"diskMb"`
+	Profile     string `json:"profile"`
+	RAMMB       int    `json:"ramMb"`
+	CPUs        int    `json:"cpus"`
+	WithGMS     bool   `json:"withGms"`
+	KeepRunning bool   `json:"keepRunning"`
+}
+
+// APKHostStatus returns the dedicated APK host's current state, config, and physical APFS disk size.
+func (s *Service) APKHostStatus() APKHostInfo {
+	cfg := s.APKHostConfig()
+	info := APKHostInfo{
+		State:       "stopped",
+		Profile:     cfg.Profile,
+		RAMMB:       cfg.RAMMB,
+		CPUs:        cfg.CPUs,
+		WithGMS:     cfg.WithGMS,
+		KeepRunning: cfg.KeepRunning,
+	}
+	hostID, ok := s.apkHostID("")
+	if !ok {
+		return info
+	}
+	info.HostID = hostID
+	if s.mobileRunning(hostID) {
+		info.State = "running"
+		if s.Mobile != nil {
+			if p, ok := s.Mobile.Driver().(mobile.Pauser); ok && p.Paused(hostID) {
+				info.State = "paused"
+			}
+		}
+	}
 	if s.Mobile != nil {
 		if d, err := s.liveMobile(hostID); err == nil {
 			if sz, ok := s.Mobile.Driver().(interface{ PhysicalDiskBytes(mobile.Device) int64 }); ok {
-				diskMB = sz.PhysicalDiskBytes(mobileDevice(d)) >> 20
+				info.DiskMB = sz.PhysicalDiskBytes(mobileDevice(d)) >> 20
 			}
 		}
 	}
-	return APKHostInfo{HostID: hostID, State: state, DiskMB: diskMB}
+	return info
 }
 
 // StopAPKHost stops the dedicated standalone APK host VM to immediately reclaim host RAM.
@@ -804,8 +922,75 @@ func (s *Service) SetAPKOrientation(pkg, orientation string) error {
 	if err := s.Store.SetMobileAPKOrientation(pkg, orientation); err != nil {
 		return err
 	}
+	if orientation == "portrait" || orientation == "landscape" {
+		if hostID, ok := s.apkHostID(""); ok && s.mobileRunning(hostID) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = s.SetMobileOrientation(ctx, hostID, orientation)
+			cancel()
+		}
+	}
 	s.notify("apk")
 	return nil
+}
+
+// CloneAPKToMobile creates 1..10 independent AFK-optimized Mobile devices configured
+// for multi-account farming of pkg (matching its landscape/portrait orientation and
+// queuing its cached APK file for automatic first-boot installation).
+func (s *Service) CloneAPKToMobile(ctx context.Context, pkg, baseName string, count int, withGMS bool) ([]store.MobileDevice, error) {
+	if err := s.mobileReady(); err != nil {
+		return nil, err
+	}
+	if count <= 0 {
+		count = 1
+	}
+	if count > 10 {
+		return nil, apperr.New("mobile_clone_limit", "create at most 10 accounts at once")
+	}
+	rec, err := s.Store.GetMobileAPK(pkg)
+	if err != nil {
+		return nil, err
+	}
+	baseName = strings.TrimSpace(baseName)
+	if baseName == "" {
+		baseName = rec.Label
+	}
+	screenW, screenH, density := 720, 1280, 240
+	if rec.Orientation == "landscape" {
+		screenW, screenH = 1280, 720
+	}
+	created := make([]store.MobileDevice, 0, count)
+	for i := 0; i < count; i++ {
+		name := baseName
+		if count > 1 {
+			name = fmt.Sprintf("%s #%d", baseName, i+1)
+		}
+		gms := withGMS
+		dev, err := s.CreateMobileDevice(ctx, MobileInput{
+			Name:    name,
+			Preset:  "afk",
+			RAMMB:   3072,
+			CPUs:    2,
+			ScreenW: screenW,
+			ScreenH: screenH,
+			Density: density,
+			WithGMS: &gms,
+			Notes:   "APK: " + rec.Label,
+			Tags:    []string{"afk-game"},
+		})
+		if err != nil {
+			return created, err
+		}
+		// Queue the cached APK/bundle for automatic installation on first boot.
+		if rec.FilePath != "" {
+			if _, stErr := os.Stat(rec.FilePath); stErr == nil {
+				marker := filepath.Join(s.Dirs.MobileDevice(dev.ID), "instance", ".auto_install_apk")
+				_ = os.WriteFile(marker, []byte(rec.FilePath+"\n"), 0o600)
+			}
+		}
+		created = append(created, dev)
+	}
+	s.notify("mobile")
+	return created, nil
 }
 
 // SetAPKDevice assigns pkg to a specific Mobile device (or empty for auto) (Pro-gated).
@@ -1018,11 +1203,18 @@ func (s *Service) ensureAPKDevice(ctx context.Context, preferredID string) (stri
 			return d.ID, nil
 		}
 	}
-	// Lightweight headless-first host: 2 GB RAM, 2 vCPUs, no GMS overhead.
-	withGMS := false
+	// Create dedicated APK host using the persisted APKHostConfig.
+	cfg := s.APKHostConfig()
+	withGMS := cfg.WithGMS
+	preset := "automation"
+	if cfg.Profile == "game" {
+		preset = "afk"
+	}
 	created, err := s.CreateMobileDevice(ctx, MobileInput{
 		Name:    defaultAPKDeviceName,
-		Preset:  "automation",
+		Preset:  preset,
+		RAMMB:   cfg.RAMMB,
+		CPUs:    cfg.CPUs,
 		WithGMS: &withGMS,
 		Notes:   apkHostNotes,
 	})

@@ -126,4 +126,28 @@ func TestAPKHostStatusAndProxyBadge(t *testing.T) {
 	if b.Country != "US" || b.Status != "ok" {
 		t.Fatalf("unexpected badge: %+v", b)
 	}
+
+	if st.Profile != "light" || st.RAMMB != 2048 || st.WithGMS {
+		t.Fatalf("unexpected default APKHostStatus: %+v", st)
+	}
+	cfg, err := s.UpdateAPKHostConfig(context.Background(), APKHostConfig{
+		Profile:     "game",
+		KeepRunning: true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateAPKHostConfig: %v", err)
+	}
+	if cfg.RAMMB != 4096 || cfg.CPUs != 4 || !cfg.WithGMS || !cfg.KeepRunning {
+		t.Fatalf("unexpected game APKHostConfig: %+v", cfg)
+	}
+	if err := s.SetMobilePerfMode("afk"); err != nil {
+		t.Fatalf("SetMobilePerfMode(afk): %v", err)
+	}
+	if s.MobilePerfMode() != "afk" || !s.MobileKeepAlive("any-dev") {
+		t.Fatalf("expected afk perf mode and KeepAlive")
+	}
+	hs := s.MobileHostStats()
+	if hs.PerfMode != "afk" || !hs.EcoMode {
+		t.Fatalf("unexpected AFK HostStats: %+v", hs)
+	}
 }

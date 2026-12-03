@@ -8,12 +8,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/D0bby999/anyprofile/internal/mobile"
+	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
 // ViewBadge is shown on the right side of an anyprofile-view window titlebar.
@@ -23,15 +25,18 @@ type ViewBadge = mobile.ViewBadge
 type ViewInputEvent = mobile.ViewInputEvent
 
 type viewEvent struct {
-	Ev    string  `json:"ev"`
-	Muted bool    `json:"muted,omitempty"`
-	Phase string  `json:"phase,omitempty"`
-	RX    float64 `json:"rx,omitempty"`
-	RY    float64 `json:"ry,omitempty"`
-	DY    float64 `json:"dy,omitempty"`
-	Code  int     `json:"code,omitempty"`
-	Down  bool    `json:"down,omitempty"`
-	Text  string  `json:"text,omitempty"`
+	Ev        string  `json:"ev"`
+	Muted     bool    `json:"muted,omitempty"`
+	Landscape bool    `json:"landscape,omitempty"`
+	W         int     `json:"w,omitempty"`
+	H         int     `json:"h,omitempty"`
+	Phase     string  `json:"phase,omitempty"`
+	RX        float64 `json:"rx,omitempty"`
+	RY        float64 `json:"ry,omitempty"`
+	DY        float64 `json:"dy,omitempty"`
+	Code      int     `json:"code,omitempty"`
+	Down      bool    `json:"down,omitempty"`
+	Text      string  `json:"text,omitempty"`
 }
 
 type syncRoleState struct {
@@ -160,27 +165,184 @@ func (d *Driver) FocusAudio() bool {
 // SetEcoFPS switches all open phone viewports between Normal (uncapped/15fps)
 // and Eco (30fps/10fps) frame rate limits immediately.
 func (d *Driver) SetEcoFPS(eco bool) {
-	d.mu.Lock()
-	d.ecoMode = eco
-	fg, bg := d.fpsLimitsLocked()
-	var ipcs []*viewIPC
-	for _, p := range d.procs {
-		if p.ipc != nil {
-			ipcs = append(ipcs, p.ipc)
-		}
-	}
-	d.mu.Unlock()
-	cmd := map[string]any{"cmd": "set-fps", "fg": fg, "bg": bg}
-	for _, ipc := range ipcs {
-		ipc.send(cmd)
+	if eco {
+		d.SetPerfMode("eco")
+	} else {
+		d.SetPerfMode("normal")
 	}
 }
 
-func (d *Driver) fpsLimitsLocked() (fg, bg int) {
-	if d.ecoMode {
-		return 30, 10
+// SetPerfMode switches every open viewport between "normal" (60-120/15fps),
+// "eco" (30/10fps), and "afk" (15/5/1fps + Keep-Alive).
+func (d *Driver) SetPerfMode(mode string) {
+	switch mode {
+	case "eco", "afk":
+	default:
+		mode = "normal"
 	}
-	return 0, 15
+	d.mu.Lock()
+	d.perfMode = mode
+	d.ecoMode = mode != "normal"
+	fg, bg, hid, afk := d.fpsLimitsLocked()
+	type item struct {
+		id  string
+		ipc *viewIPC
+		kr  bool
+	}
+	var items []item
+	for id, p := range d.procs {
+		if p.ipc != nil {
+			items = append(items, item{id: id, ipc: p.ipc, kr: afk || d.keepRunning[id]})
+		}
+	}
+	d.mu.Unlock()
+	for _, it := range items {
+		it.ipc.send(map[string]any{
+			"cmd":         "set-fps",
+			"fg":          fg,
+			"bg":          bg,
+			"hidden":      hid,
+			"afk":         afk,
+			"keepRunning": it.kr,
+		})
+	}
+}
+
+func (d *Driver) fpsLimitsLocked() (fg, bg, hidden int, afk bool) {
+	switch d.perfMode {
+	case "afk":
+		return 15, 5, 1, true
+	case "eco":
+		return 30, 10, 1, false
+	default:
+		if d.ecoMode {
+			return 30, 10, 1, false
+		}
+		return 0, 15, 1, false
+	}
+}
+
+// SetKeepRunning marks a device to stay alive at 1 FPS (never pausing vCPUs)
+// when its window is closed or hidden.
+func (d *Driver) SetKeepRunning(deviceID string, on bool) {
+	d.mu.Lock()
+	if d.keepRunning == nil {
+		d.keepRunning = make(map[string]bool)
+	}
+	if on {
+		d.keepRunning[deviceID] = true
+	} else {
+		delete(d.keepRunning, deviceID)
+	}
+	fg, bg, hid, afk := d.fpsLimitsLocked()
+	var ipc *viewIPC
+	if p := d.procs[deviceID]; p != nil {
+		ipc = p.ipc
+	}
+	d.mu.Unlock()
+	if ipc != nil {
+		ipc.send(map[string]any{
+			"cmd":         "set-fps",
+			"fg":          fg,
+			"bg":          bg,
+			"hidden":      hid,
+			"afk":         afk,
+			"keepRunning": on || afk,
+		})
+	}
+}
+
+// HideToAFK sends a running device to background AFK farming: hides its window,
+// mutes audio, drops rendering to 1 FPS, and keeps vCPUs alive.
+func (d *Driver) HideToAFK(ctx context.Context, dev mobile.Device) error {
+	p := d.proc(dev.ID)
+	if p == nil {
+		return os.ErrNotExist
+	}
+	d.SetKeepRunning(dev.ID, true)
+	_ = d.SetWindowMuted(ctx, dev, true)
+	d.mu.Lock()
+	ipc := p.ipc
+	d.mu.Unlock()
+	if ipc != nil && ipc.send(map[string]any{"cmd": "afk-hide"}) {
+		return nil
+	}
+	d.closeWindow(p)
+	_, _ = sendControl(ctx, p.ctrlSock, "resume")
+	_, _ = sendControl(ctx, p.ctrlSock, "fps 1")
+	return nil
+}
+
+// SetViewStateHandler registers a callback for orientation and afk-background events.
+func (d *Driver) SetViewStateHandler(fn func(deviceID, ev string, landscape bool)) {
+	d.mu.Lock()
+	d.onViewState = fn
+	d.mu.Unlock()
+}
+
+func (d *Driver) effectiveDimsLocked(dev mobile.Device, saved vm.WindowState, hasSaved bool) (int, int) {
+	if o, ok := d.orientations[dev.ID]; ok && o.W > 0 && o.H > 0 {
+		return o.W, o.H
+	}
+	w, h, _ := screenOf(dev)
+	if hasSaved && saved.Landscape && w < h {
+		return h, w
+	}
+	return w, h
+}
+
+// DisplayDims reports the device's current effective width, height, and orientation.
+func (d *Driver) DisplayDims(dev mobile.Device) (w, h int, landscape bool) {
+	saved, ok := d.loadWindow(dev)
+	d.mu.Lock()
+	w, h = d.effectiveDimsLocked(dev, saved, ok)
+	d.mu.Unlock()
+	return w, h, w > h
+}
+
+// SetDisplayOrientation switches a running device cleanly to landscape or portrait
+// by resizing both virtio-gpu scanout (display 0) and Android user_rotation.
+func (d *Driver) SetDisplayOrientation(ctx context.Context, dev mobile.Device, landscape bool) error {
+	p := d.proc(dev.ID)
+	if p == nil {
+		return os.ErrNotExist
+	}
+	curW, curH, _ := d.DisplayDims(dev)
+	newW, newH := curW, curH
+	if landscape && curW < curH {
+		newW, newH = curH, curW
+	} else if !landscape && curW > curH {
+		newW, newH = curH, curW
+	}
+	d.mu.Lock()
+	if d.orientations == nil {
+		d.orientations = make(map[string]viewOrientation)
+	}
+	d.orientations[dev.ID] = viewOrientation{W: newW, H: newH, Landscape: landscape}
+	ipc := p.ipc
+	d.mu.Unlock()
+
+	if ipc != nil && ipc.send(map[string]any{"cmd": "set-orientation", "landscape": landscape}) {
+		return nil
+	}
+	if newW != curW || newH != curH {
+		_, _ = sendControl(ctx, p.ctrlSock, fmt.Sprintf("display 0 %d %d", newW, newH))
+	}
+	rot := "0"
+	if landscape {
+		rot = "1"
+	}
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := p.adb.Shell(c, "settings put system accelerometer_rotation 0; settings put system user_rotation "+rot)
+	return err
+}
+
+// RotateDisplay toggles between portrait and landscape on a running device.
+func (d *Driver) RotateDisplay(ctx context.Context, dev mobile.Device) (bool, error) {
+	_, _, curLandscape := d.DisplayDims(dev)
+	next := !curLandscape
+	return next, d.SetDisplayOrientation(ctx, dev, next)
 }
 
 // SetBadge updates the proxy/country status badge shown in the phone's titlebar.
@@ -325,6 +487,30 @@ func (d *Driver) handleViewEvent(devID string, ev viewEvent) {
 		d.mu.Unlock()
 	case "focus":
 		d.applyFocusAudio(devID)
+	case "orientation":
+		d.mu.Lock()
+		if d.orientations == nil {
+			d.orientations = make(map[string]viewOrientation)
+		}
+		if ev.W > 0 && ev.H > 0 {
+			d.orientations[devID] = viewOrientation{W: ev.W, H: ev.H, Landscape: ev.Landscape}
+		}
+		fn := d.onViewState
+		d.mu.Unlock()
+		if fn != nil {
+			fn(devID, "orientation", ev.Landscape)
+		}
+	case "afk-background":
+		d.mu.Lock()
+		if d.keepRunning == nil {
+			d.keepRunning = make(map[string]bool)
+		}
+		d.keepRunning[devID] = true
+		fn := d.onViewState
+		d.mu.Unlock()
+		if fn != nil {
+			fn(devID, "afk-background", false)
+		}
 	case "touch", "scroll", "key", "text":
 		d.mu.Lock()
 		fn := d.onMasterInput

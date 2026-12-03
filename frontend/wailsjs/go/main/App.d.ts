@@ -13,6 +13,8 @@ import {pro} from '../models';
 
 export function APIStatus():Promise<main.APIStatus>;
 
+export function APKHostConfig():Promise<service.APKHostConfig>;
+
 export function APKHostStatus():Promise<service.APKHostInfo>;
 
 export function AddAPK(arg1:service.APKInput):Promise<store.MobileAPK>;
@@ -35,6 +37,10 @@ export function BackupMobileDevice(arg1:string):Promise<void>;
 
 export function BulkInstallMobileApps(arg1:Array<string>):Promise<service.BulkMobileResult>;
 
+export function BulkRotateMobileDevices(arg1:Array<string>,arg2:string):Promise<service.BulkMobileResult>;
+
+export function BulkSendMobileToAFK(arg1:Array<string>):Promise<service.BulkMobileResult>;
+
 export function BulkStartMobileDevices(arg1:Array<string>):Promise<service.BulkMobileResult>;
 
 export function BulkStopMobileDevices(arg1:Array<string>):Promise<service.BulkMobileResult>;
@@ -56,6 +62,8 @@ export function ClearCache():Promise<number>;
 export function ClearTOTP(arg1:string,arg2:string):Promise<void>;
 
 export function ClearUploads():Promise<number>;
+
+export function CloneAPKToMobile(arg1:string,arg2:string,arg3:number,arg4:boolean):Promise<Array<store.MobileDevice>>;
 
 export function CloneMobileDevice(arg1:string,arg2:string,arg3:number,arg4:boolean):Promise<Array<store.MobileDevice>>;
 
@@ -307,6 +315,8 @@ export function ScreenshotMobileDevice(arg1:string):Promise<string>;
 
 export function SearchAPKStore(arg1:string,arg2:string):Promise<Array<service.APKStoreApp>>;
 
+export function SendMobileToAFK(arg1:string):Promise<void>;
+
 export function Sessions(arg1:string):Promise<Array<store.Session>>;
 
 export function SetAPISettings(arg1:service.APISettings):Promise<main.APIStatus>;
@@ -338,6 +348,10 @@ export function SetMobileFocusAudio(arg1:boolean):Promise<void>;
 export function SetMobileHotkeysEnabled(arg1:boolean):Promise<void>;
 
 export function SetMobileLocation(arg1:string,arg2:number,arg3:number):Promise<void>;
+
+export function SetMobileOrientation(arg1:string,arg2:string):Promise<void>;
+
+export function SetMobilePerfMode(arg1:string):Promise<void>;
 
 export function SetMobileWindowMuted(arg1:string,arg2:boolean):Promise<void>;
 
@@ -416,6 +430,8 @@ export function TrashMobileDevice(arg1:string):Promise<void>;
 export function TrashProfile(arg1:string):Promise<void>;
 
 export function UpdateAPK(arg1:service.APKUpdate):Promise<store.MobileAPK>;
+
+export function UpdateAPKHostConfig(arg1:service.APKHostConfig):Promise<service.APKHostConfig>;
 
 export function UpdateMobileDevice(arg1:string,arg2:service.MobileInput):Promise<void>;
 

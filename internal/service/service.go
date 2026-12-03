@@ -92,6 +92,8 @@ type Service struct {
 	smartMu         sync.Mutex
 	hotkeyLayoutAlt bool
 	syncGestures    map[string]followerGesture
+	afkKeepAlive    map[string]bool
+	afkBackground   map[string]bool
 }
 
 func (s *Service) notify(kind string) {

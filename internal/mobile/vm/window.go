@@ -15,6 +15,7 @@ type windowState struct {
 	Unpinned  bool `json:"unpinned,omitempty"`
 	Muted     bool `json:"muted,omitempty"`
 	Minimized bool `json:"minimized,omitempty"`
+	Landscape bool `json:"landscape,omitempty"`
 }
 
 const (
@@ -45,20 +46,41 @@ func defaultWindowIn(a windowRect, n, sw, sh int) windowState {
 	if sw <= 0 || sh <= 0 {
 		sw, sh = screenW, screenH
 	}
-	h := a.H - 80
-	if h > 840 {
-		h = 840
-	}
-	if h < 460 {
-		h = 460
-	}
-	if h > a.H-2*windowEdge {
-		h = max(a.H-2*windowEdge, 300)
-	}
-	w := h * sw / sh
-	if w > 420 {
-		w = 420
+	var w, h int
+	if sw > sh {
+		// Landscape game/tablet window: size comfortably (up to 860×520) instead of
+		// clamping to the 420px portrait phone cap.
+		maxW := min(max(a.W-2*windowEdge, 360), 860)
+		maxH := min(max(a.H-80, 220), 520)
+		if maxH > a.H-2*windowEdge {
+			maxH = max(a.H-2*windowEdge, 220)
+		}
+		w = maxW
 		h = w * sh / sw
+		if h > maxH {
+			h = maxH
+			w = h * sw / sh
+		}
+		if h < 220 {
+			h = 220
+			w = h * sw / sh
+		}
+	} else {
+		h = a.H - 80
+		if h > 840 {
+			h = 840
+		}
+		if h < 460 {
+			h = 460
+		}
+		if h > a.H-2*windowEdge {
+			h = max(a.H-2*windowEdge, 300)
+		}
+		w = h * sw / sh
+		if w > 420 {
+			w = 420
+			h = w * sh / sw
+		}
 	}
 	perRow := max((a.W-2*windowEdge+windowGap)/(w+windowGap), 1)
 	open := max(n, 0)
@@ -68,14 +90,18 @@ func defaultWindowIn(a windowRect, n, sw, sh int) windowState {
 	y := baseY + row*windowCascade
 	maxX := max(a.X+a.W-w-8, a.X+8)
 	maxY := max(a.Y+a.H-h-8, a.Y+8)
-	return windowState{X: min(max(x, a.X+8), maxX), Y: min(max(y, a.Y+8), maxY), W: w, H: h, OnTop: true}
+	return windowState{X: min(max(x, a.X+8), maxX), Y: min(max(y, a.Y+8), maxY), W: w, H: h, OnTop: true, Landscape: sw > sh}
 }
 
 func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
+	minCellH := 260
+	if sw > sh {
+		minCellH = 180
+	}
 	availW := max(a.W-2*windowEdge-(cols-1)*windowGap, 200)
-	availH := max(a.H-2*windowEdge-(rows-1)*windowGap, 260)
+	availH := max(a.H-2*windowEdge-(rows-1)*windowGap, minCellH)
 	maxCellW := max(availW/cols, 180)
-	maxCellH := max(availH/rows, 260)
+	maxCellH := max(availH/rows, minCellH)
 	cellH := min(maxCellH, maxCellW*sh/sw)
 	if cellH > 860 {
 		cellH = 860
@@ -99,7 +125,7 @@ func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
 		out[i] = windowState{
 			X: min(max(x, a.X+8), max(a.X+a.W-cellW-8, a.X+8)),
 			Y: min(max(y, a.Y+8), max(a.Y+a.H-cellH-8, a.Y+8)),
-			W: cellW, H: cellH,
+			W: cellW, H: cellH, Landscape: sw > sh,
 		}
 	}
 	return out

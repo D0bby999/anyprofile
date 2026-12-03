@@ -28,6 +28,8 @@ const unsubscribe = () => noop
 const previewProfiles = profiles.map((p) => ({ ...p }))
 const previewProxies = [...proxies]
 let previewAPKs = [...(mobileAPKs as unknown as Array<Record<string, unknown>>)]
+let previewPerfMode: 'normal' | 'eco' | 'afk' = 'afk'
+let previewApkHost = { hostId: 'apk-host', state: 'running', diskMb: 2840, profile: 'game', ramMb: 4096, cpus: 4, withGms: true, keepRunning: true }
 const eventHandlers = new Map<string, Set<(...args: unknown[]) => void>>()
 const emitEvent = (name: string, ...args: unknown[]) => {
   eventHandlers.get(name)?.forEach((fn) => fn(...args))
@@ -109,12 +111,62 @@ const answers: Record<string, unknown> = {
     cpuPercent: 24.5,
     cpuCores: 10,
     runningDevices: previewMobileDevices.filter((d) => d.state === 'running').length,
-    recommendedExtra: previewEco ? 2 : 1,
-    ecoMode: previewEco,
+    afkDevices: previewMobileDevices.filter((d) => (d as Record<string, unknown>).afkBackground).length,
+    recommendedExtra: previewPerfMode === 'afk' ? 4 : previewPerfMode === 'eco' ? 2 : 1,
+    ecoMode: previewPerfMode !== 'normal',
+    perfMode: previewPerfMode,
     focusAudio: previewFocusAudio,
     hotkeysEnabled: previewHotkeys,
   }),
-  SetMobileEcoMode: async (on: boolean) => { previewEco = on },
+  SetMobileEcoMode: async (on: boolean) => { previewEco = on; previewPerfMode = on ? 'eco' : 'normal' },
+  SetMobilePerfMode: async (mode: 'normal' | 'eco' | 'afk') => { previewPerfMode = mode; previewEco = mode !== 'normal' },
+  RotateMobileDevice: async (id: string) => {
+    const dev = previewMobileDevices.find((d) => d.id === id) as Record<string, unknown> | undefined
+    if (dev) dev.landscape = !dev.landscape
+  },
+  SetMobileOrientation: async (id: string, orientation: string) => {
+    const dev = previewMobileDevices.find((d) => d.id === id) as Record<string, unknown> | undefined
+    if (dev) dev.landscape = orientation === 'landscape'
+  },
+  BulkRotateMobileDevices: async (ids: string[]) => ({ ok: ids.length, failed: 0 }),
+  SendMobileToAFK: async (id: string) => {
+    const dev = previewMobileDevices.find((d) => d.id === id) as Record<string, unknown> | undefined
+    if (dev) dev.afkBackground = true
+  },
+  BulkSendMobileToAFK: async (ids: string[]) => {
+    for (const id of ids) {
+      const dev = previewMobileDevices.find((d) => d.id === id) as Record<string, unknown> | undefined
+      if (dev) dev.afkBackground = true
+    }
+    return { ok: ids.length, failed: 0 }
+  },
+  APKHostStatus: async () => previewApkHost,
+  APKHostConfig: async () => previewApkHost,
+  UpdateAPKHostConfig: async (cfg: Record<string, unknown>) => {
+    previewApkHost = { ...previewApkHost, ...cfg }
+    return previewApkHost
+  },
+  CloneAPKToMobile: async (_pkg: string, baseName: string, count: number) => {
+    const made = []
+    for (let i = 0; i < count; i++) {
+      const copy = {
+        ...previewMobileDevices[0],
+        id: `afk-${Date.now()}-${i}`,
+        name: `${baseName} #${i + 1}`,
+        preset: 'afk',
+        ramMb: 3072,
+        cpus: 2,
+        screenW: 1280,
+        screenH: 720,
+        density: 240,
+        landscape: true,
+        state: 'stopped',
+      }
+      previewMobileDevices.push(copy)
+      made.push(copy)
+    }
+    return made
+  },
   SetMobileFocusAudio: async (on: boolean) => { previewFocusAudio = on },
   SetMobileHotkeysEnabled: async (on: boolean) => { previewHotkeys = on },
   FixMobilePlayProtect: async () => {},
@@ -284,7 +336,6 @@ const answers: Record<string, unknown> = {
   }),
   LaunchAPK: async () => {},
   CloseAPK: async () => {},
-  APKHostStatus: async () => ({ hostId: 'apk-runner', state: 'running', diskMb: 4920 }),
   StopAPKHost: async () => {},
   CompactAPKHostDisk: async () => ({ beforeMb: 4920, afterMb: 3580, freedMb: 1340 }),
   FixAPKHostPlayProtect: async () => {},

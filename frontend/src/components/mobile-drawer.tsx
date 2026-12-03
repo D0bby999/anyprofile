@@ -35,6 +35,8 @@ type Props = {
   onStart: (id: string) => void
   onStop: (id: string) => void
   onShow: (id: string) => void
+  onRotate?: (id: string) => void
+  onAfk?: (id: string) => void
   onView: (row: service.MobileRow) => void
   onScreenshot: (id: string) => void
   onRecord: (id: string) => void
@@ -54,7 +56,7 @@ type Props = {
 
 /** Everything about one Android mobile device, edited in place next to the table. */
 export function MobileDrawer({
-  row, proxies, knownTags, onClose, onStart, onStop, onShow, onView, onScreenshot,
+  row, proxies, knownTags, onClose, onStart, onStop, onShow, onRotate, onAfk, onView, onScreenshot,
   onRecord, onTop, onBackup, onRestore, onInstallAurora, onInstallApps,
   onClone, onCompact, onFixPlayProtect, onTrash,
   recording = false, busy = false, onChanged,
@@ -149,6 +151,16 @@ export function MobileDrawer({
               <button type="button" className="iconbtn sm" disabled={isBusy} onClick={() => onShow(row.id)} title={t.mobile.show} aria-label={t.mobile.show}>
                 <Icon name="monitor" />
               </button>
+              {onRotate && (
+                <button type="button" className="iconbtn sm" disabled={isBusy} onClick={() => onRotate(row.id)} title={t.mobile.rotate} aria-label={t.mobile.rotate}>
+                  <Icon name="rotate" />
+                </button>
+              )}
+              {onAfk && (
+                <button type="button" className={`iconbtn sm${row.afkBackground ? ' on' : ''}`} disabled={isBusy} onClick={() => onAfk(row.id)} title={t.mobile.afkBg} aria-label={t.mobile.afkBg}>
+                  <Icon name="moon" />
+                </button>
+              )}
               <button type="button" className="iconbtn sm" disabled={isBusy} onClick={() => onView(row)} title={t.mobile.viewInApp} aria-label={t.mobile.viewInApp}>
                 <Icon name="eye" />
               </button>
@@ -280,12 +292,38 @@ export function MobileDrawer({
               <h3>{t.mobile.preset}</h3>
               <label className="field">
                 <select className="select" value={row.preset || 'balanced'} disabled={row.state !== 'stopped' || isBusy} onChange={(e) => choosePreset(e.target.value as Preset)}>
+                  <option value="afk">{t.mobile.presetAfk} ({PRESETS.afk.cpus} CPU · {PRESETS.afk.ram / 1024} GB · Google Play)</option>
                   <option value="automation">{t.mobile.presetAutomation} ({PRESETS.automation.cpus} CPU · {PRESETS.automation.ram / 1024} GB · {t.mobile.fps60})</option>
                   <option value="balanced">{t.mobile.presetBalanced} ({PRESETS.balanced.cpus} CPU · {PRESETS.balanced.ram / 1024} GB · {t.mobile.fps60})</option>
                   <option value="interactive">{t.mobile.presetInteractive} ({PRESETS.interactive.cpus} CPU · {PRESETS.interactive.ram / 1024} GB · {t.mobile.fps120})</option>
                 </select>
                 <span className="hint">{t.mobile.presetHint}</span>
               </label>
+            </section>
+
+            <section className="dgroup" aria-label={t.mobile.orientationLabel}>
+              <h3>{t.mobile.orientationLabel}</h3>
+              <div className="seg" role="group" aria-label={t.mobile.orientationLabel}>
+                {(['portrait', 'landscape'] as const).map((ori) => {
+                  const isLand = row.state === 'running' ? !!row.landscape : (row.screenW > row.screenH)
+                  const active = (ori === 'landscape') === isLand
+                  return (
+                    <button key={ori} type="button" disabled={isBusy} aria-pressed={active} onClick={() => {
+                      if (row.state === 'running') {
+                        void Api.SetMobileOrientation(row.id, ori).then(() => { toast.success(t.mobile.rotated); onChanged?.() }).catch((e) => toast.error(errorText(e)))
+                      } else {
+                        const sw = row.screenW || 780
+                        const sh = row.screenH || 1688
+                        const nextW = ori === 'landscape' ? Math.max(sw, sh) : Math.min(sw, sh)
+                        const nextH = ori === 'landscape' ? Math.min(sw, sh) : Math.max(sw, sh)
+                        void update({ screenW: nextW, screenH: nextH })
+                      }
+                    }}>
+                      {ori === 'portrait' ? t.mobile.oriPortrait : t.mobile.oriLandscape}
+                    </button>
+                  )
+                })}
+              </div>
             </section>
 
             <section className="dgroup" aria-label={t.mobile.ram}>
@@ -318,6 +356,8 @@ export function MobileDrawer({
                   <option value="iphone3x">{t.mobile.screenIphone3x}</option>
                   <option value="qhd">{t.mobile.screenQhd}</option>
                   <option value="light">{t.mobile.screenLight}</option>
+                  <option value="game720">{t.mobile.screenGame720}</option>
+                  <option value="game900">{t.mobile.screenGame900}</option>
                 </select>
               </label>
             </section>

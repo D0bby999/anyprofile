@@ -1229,6 +1229,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var isBossHidden: Bool = false
     private var fgFPS: Int = 0
     private var bgFPS: Int = 15
+    private var hiddenFPS: Int = 1
+    private var afkMode: Bool = false
+    private var keepRunning: Bool = false
+    private var closingForAFK: Bool = false
     private var closingFromSignal: Bool = false
     private var termSource: DispatchSourceSignal?
     private let boundsFile: String
@@ -1249,6 +1253,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var toastTimer: DispatchWorkItem?
     private var pinBtn: RailButton!
     private var muteBtn: RailButton!
+    private var afkBtn: RailButton?
+    private var titleMuteBtn: RailButton?
+    private var titlePinBtn: RailButton?
+    private var titleAfkBtn: RailButton?
     private var badgeContainer: NSView?
     private var badgeDot: NSView?
     private var badgeLabel: NSTextField?
@@ -1263,7 +1271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var guestH: Int = 0
     private var landscape = false
 
-    init(controlPath: String, viewSockPath: String, title: String, rect: NSRect, onTop: Bool, muted: Bool, appMode: Bool, ownerPID: pid_t, noFocus: Bool, boundsFile: String, adbBin: String, adbSerial: String) {
+    init(controlPath: String, viewSockPath: String, title: String, rect: NSRect, onTop: Bool, muted: Bool, appMode: Bool, keepRunning: Bool, ownerPID: pid_t, noFocus: Bool, boundsFile: String, adbBin: String, adbSerial: String) {
         self.controlPath = controlPath
         self.viewSockPath = viewSockPath
         self.titleText = title
@@ -1271,12 +1279,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.onTop = onTop
         self.muted = muted
         self.appMode = appMode
+        self.keepRunning = keepRunning
         self.ownerPID = ownerPID
         self.noFocus = noFocus
         self.boundsFile = boundsFile
         self.adb = ADBHelper(bin: adbBin, serial: adbSerial)
         self.client = ControlClient(path: controlPath)
         self.aspectRatio = max(0.3, min(3.0, rect.width / max(rect.height, 1)))
+        self.landscape = rect.width > rect.height
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1292,7 +1302,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.backgroundColor = NSColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
         window.appearance = NSAppearance(named: .darkAqua)
-        window.minSize = NSSize(width: 240 + toolbarWidth, height: 320)
+        window.minSize = landscape
+            ? NSSize(width: 360 + toolbarWidth, height: 220)
+            : NSSize(width: 240 + toolbarWidth, height: 320)
         applyOnTop()
 
         let root = NSView(frame: window.contentLayoutRect)
@@ -1401,6 +1413,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         pill.addArrangedSubview(lbl)
         holder.addArrangedSubview(pill)
 
+        if appMode {
+            let addTitleBtn = { (sym: String, tip: String, sel: Selector) -> RailButton in
+                let b = RailButton(symbol: sym, tooltip: tip, target: self, action: sel)
+                b.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([b.widthAnchor.constraint(equalToConstant: 22), b.heightAnchor.constraint(equalToConstant: 22)])
+                holder.addArrangedSubview(b)
+                return b
+            }
+            _ = addTitleBtn("rotate.right", "Rotate Screen (Cmd+R)", #selector(actionRotate))
+            let tAfk = addTitleBtn("moon.zzz", "Farm in Background (1 FPS · Keep-Alive)", #selector(actionHideToAFK))
+            if afkMode || keepRunning { tAfk.activeTint = NSColor.systemTeal }
+            self.titleAfkBtn = tAfk
+            let tMute = addTitleBtn(muted ? "speaker.slash" : "speaker.wave.2", "Mute / Unmute", #selector(actionToggleMute))
+            if muted { tMute.activeTint = NSColor.systemRed }
+            self.titleMuteBtn = tMute
+            let tPin = addTitleBtn(onTop ? "pin.fill" : "pin", "Always on Top", #selector(actionTogglePin))
+            if onTop { tPin.activeTint = NSColor.systemBlue }
+            self.titlePinBtn = tPin
+        }
+
         self.badgeContainer = pill
         self.badgeDot = dot
         self.badgeLabel = lbl
@@ -1413,7 +1445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func applyEffectiveFPS() {
         if minimized || isOccluded || isBossHidden {
-            client.send("fps 1")
+            client.send("fps \(hiddenFPS)")
             return
         }
         if window?.isKeyWindow == true {
@@ -1421,6 +1453,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         } else {
             client.send("fps \(bgFPS)")
         }
+    }
+
+    private func syncTintButtons() {
+        pinBtn?.setSymbol(onTop ? "pin.fill" : "pin")
+        pinBtn?.activeTint = onTop ? NSColor.systemBlue : nil
+        titlePinBtn?.setSymbol(onTop ? "pin.fill" : "pin")
+        titlePinBtn?.activeTint = onTop ? NSColor.systemBlue : nil
+
+        muteBtn?.setSymbol(muted ? "speaker.slash" : "speaker.wave.2")
+        muteBtn?.activeTint = muted ? NSColor.systemRed : nil
+        titleMuteBtn?.setSymbol(muted ? "speaker.slash" : "speaker.wave.2")
+        titleMuteBtn?.activeTint = muted ? NSColor.systemRed : nil
+
+        let afkTint: NSColor? = (afkMode || keepRunning) ? NSColor.systemTeal : nil
+        afkBtn?.activeTint = afkTint
+        titleAfkBtn?.activeTint = afkTint
     }
 
     private func handleIPCCommand(_ obj: [String: Any]) {
@@ -1446,14 +1494,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let on = (obj["on"] as? Bool) ?? false
             onTop = on
             applyOnTop()
-            pinBtn?.setSymbol(onTop ? "pin.fill" : "pin")
-            pinBtn?.activeTint = onTop ? NSColor.systemBlue : nil
+            syncTintButtons()
             saveBounds()
         case "set-muted":
             let m = (obj["muted"] as? Bool) ?? false
             muted = m
-            muteBtn?.setSymbol(muted ? "speaker.slash" : "speaker.wave.2")
-            muteBtn?.activeTint = muted ? NSColor.systemRed : nil
+            syncTintButtons()
             saveBounds()
         case "set-visible":
             let visible = (obj["visible"] as? Bool) ?? true
@@ -1467,7 +1513,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "set-fps":
             if let fg = (obj["fg"] as? NSNumber)?.intValue { fgFPS = max(0, fg) }
             if let bg = (obj["bg"] as? NSNumber)?.intValue { bgFPS = max(1, bg) }
+            if let hid = (obj["hidden"] as? NSNumber)?.intValue { hiddenFPS = max(1, hid) }
+            if let afk = obj["afk"] as? Bool { afkMode = afk }
+            if let kr = obj["keepRunning"] as? Bool { keepRunning = kr }
+            syncTintButtons()
             applyEffectiveFPS()
+        case "rotate":
+            actionRotate()
+        case "set-orientation":
+            if let wantLandscape = obj["landscape"] as? Bool {
+                applyOrientation(wantLandscape)
+            }
+        case "afk-hide":
+            actionHideToAFK()
         case "badge":
             let country = (obj["country"] as? String) ?? ""
             let status = (obj["status"] as? String) ?? "direct"
@@ -1594,6 +1652,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.addArrangedSubview(div1)
 
         _ = addBtn("rotate.right", "Rotate Screen (Cmd+R)", #selector(actionRotate))
+        afkBtn = addBtn("moon.zzz", "Farm in Background (1 FPS · Keep-Alive)", #selector(actionHideToAFK))
+        if afkMode || keepRunning { afkBtn?.activeTint = NSColor.systemTeal }
         _ = addBtn("camera", "Screenshot to Desktop (Cmd+S)", #selector(actionScreenshot))
 
         let div2 = makeDivider()
@@ -1673,19 +1733,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func actionRotate() {
         let (w, h) = surface.dimensions()
+        let curLandscape = (w > 0 && h > 0) ? (w > h) : landscape
+        applyOrientation(!curLandscape)
+    }
+
+    private func applyOrientation(_ wantLandscape: Bool) {
+        let (w, h) = surface.dimensions()
+        landscape = wantLandscape
         if w > 0 && h > 0 {
-            landscape.toggle()
-            // Resize virtio-gpu scanout directly so apps and window swap aspect cleanly.
-            let newW = h
-            let newH = w
-            client.send("display 0 \(newW) \(newH)")
-            showToast(newW > newH ? "Landscape" : "Portrait")
-        } else if adb.available {
-            landscape.toggle()
-            let rot = landscape ? "1" : "0"
-            adb.run(["shell", "settings put system accelerometer_rotation 0; settings put system user_rotation \(rot)"])
-            showToast(landscape ? "Landscape" : "Portrait")
+            let curLandscape = w > h
+            if curLandscape != wantLandscape {
+                let newW = wantLandscape ? max(w, h) : min(w, h)
+                let newH = wantLandscape ? min(w, h) : max(w, h)
+                client.send("display 0 \(newW) \(newH)")
+            }
         }
+        if adb.available {
+            let rot = wantLandscape ? "1" : "0"
+            adb.run(["shell", "settings put system accelerometer_rotation 0; settings put system user_rotation \(rot)"])
+        }
+        showToast(wantLandscape ? "Landscape" : "Portrait")
+    }
+
+    @objc private func actionHideToAFK() {
+        closingForAFK = true
+        keepRunning = true
+        if !muted {
+            muted = true
+            if adb.available {
+                adb.run(["shell", "cmd media_session volume --stream 3 --set 0"])
+            }
+            viewIPC?.sendEvent(["ev": "mute-toggle", "muted": true])
+        }
+        viewIPC?.sendEvent(["ev": "afk-background"])
+        window.close()
     }
 
     @objc private func actionScreenshot() {
@@ -1716,16 +1797,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func actionTogglePin() {
         onTop.toggle()
         applyOnTop()
-        pinBtn.setSymbol(onTop ? "pin.fill" : "pin")
-        pinBtn.activeTint = onTop ? NSColor.systemBlue : nil
+        syncTintButtons()
         saveBounds()
         showToast(onTop ? "Always on top" : "Unpinned")
     }
 
     @objc private func actionToggleMute() {
         muted.toggle()
-        muteBtn.setSymbol(muted ? "speaker.slash" : "speaker.wave.2")
-        muteBtn.activeTint = muted ? NSColor.systemRed : nil
+        syncTintButtons()
         if adb.available {
             let vol = muted ? "0" : "10"
             adb.run(["shell", "cmd media_session volume --stream 3 --set \(vol)"])
@@ -1739,7 +1818,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         let chrome = sender.frameRect(forContentRect: .zero)
-        let contentH = max(320, frameSize.height - chrome.height)
+        let minH: CGFloat = landscape ? 200 : 320
+        let contentH = max(minH, frameSize.height - chrome.height)
         let viewW = max(200, (contentH * aspectRatio).rounded())
         return NSSize(width: viewW + toolbarWidth + chrome.width, height: contentH + chrome.height)
     }
@@ -1780,10 +1860,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func applyGuestAspect(w: Int, h: Int) {
         guard w > 0, h > 0 else { return }
-        let changedOrientation = (guestW > 0 && guestH > 0) && ((w > h) != (guestW > guestH))
+        let isLandscape = w > h
+        let changedOrientation = (guestW > 0 && guestH > 0) && (isLandscape != (guestW > guestH))
         guestW = w
         guestH = h
+        landscape = isLandscape
         aspectRatio = CGFloat(w) / CGFloat(h)
+        window.minSize = isLandscape
+            ? NSSize(width: 360 + toolbarWidth, height: 220)
+            : NSSize(width: 240 + toolbarWidth, height: 320)
         let curContent = window.contentRect(forFrameRect: window.frame)
         let curViewW = max(200, curContent.width - toolbarWidth)
         let curViewH = max(200, curContent.height)
@@ -1800,6 +1885,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.setFrame(newFrame, display: true, animate: changedOrientation)
         layoutSubviews()
         scheduleRender(force: true)
+        saveBounds()
+        viewIPC?.sendEvent(["ev": "orientation", "landscape": isLandscape, "w": w, "h": h])
     }
 
     private func saveBounds() {
@@ -1810,8 +1897,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let y = Int(max(0, screenH - content.origin.y - content.height).rounded())
         let w = Int(max(200, content.width - toolbarWidth).rounded())
         let h = Int(content.height.rounded())
-        guard w >= 200, h >= 200 else { return }
-        let obj: [String: Any] = ["x": x, "y": y, "w": w, "h": h, "onTop": onTop, "unpinned": !onTop, "muted": muted, "minimized": minimized]
+        guard w >= 200, h >= 180 else { return }
+        let obj: [String: Any] = ["x": x, "y": y, "w": w, "h": h, "onTop": onTop, "unpinned": !onTop, "muted": muted, "minimized": minimized, "landscape": landscape]
         if let out = try? JSONSerialization.data(withJSONObject: obj) {
             try? out.write(to: URL(fileURLWithPath: boundsFile), options: .atomic)
         }
@@ -1821,12 +1908,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         minimized = false
         cameraFeeder.stopAll()
         if !closingFromSignal {
-            if appMode {
-                // Standalone APK mode: freeze vCPUs immediately for ~0% idle CPU.
+            if closingForAFK || afkMode || keepRunning {
+                // Keep-Alive AFK: never pause vCPUs, drop rendering to 1 FPS for ~0% GPU.
+                client.sendSyncNow("resume")
+                client.sendSyncNow("fps \(hiddenFPS)")
+            } else if appMode {
+                // Standalone APK mode (non-AFK): freeze vCPUs immediately for ~0% idle CPU.
                 client.sendSyncNow("pause")
             } else {
+                // Closing a regular Mobile window drops to 1 FPS until idle-freeze or reopen.
                 client.sendSyncNow("resume")
-                client.sendSyncNow("fps 0")
+                client.sendSyncNow("fps \(hiddenFPS)")
             }
         }
         passFocusToCurrentDesktop()
@@ -1946,6 +2038,7 @@ var winH: Double = 720
 var onTop = false
 var muted = false
 var appMode = false
+var keepRunning = false
 var ownerPID: pid_t = 0
 var noFocus = false
 var boundsFile = ""
@@ -1956,28 +2049,29 @@ var i = 1
 let args = CommandLine.arguments
 while i < args.count {
     switch args[i] {
-    case "--control":     if i + 1 < args.count { controlPath = args[i + 1]; i += 1 }
-    case "--view-sock":   if i + 1 < args.count { viewSockPath = args[i + 1]; i += 1 }
-    case "--title":       if i + 1 < args.count { title = args[i + 1]; i += 1 }
-    case "--x":           if i + 1 < args.count { winX = Double(args[i + 1]) ?? winX; i += 1 }
-    case "--y":           if i + 1 < args.count { winY = Double(args[i + 1]) ?? winY; i += 1 }
-    case "--w":           if i + 1 < args.count { winW = Double(args[i + 1]) ?? winW; i += 1 }
-    case "--h":           if i + 1 < args.count { winH = Double(args[i + 1]) ?? winH; i += 1 }
-    case "--bounds-file": if i + 1 < args.count { boundsFile = args[i + 1]; i += 1 }
-    case "--adb-bin":     if i + 1 < args.count { adbBin = args[i + 1]; i += 1 }
-    case "--adb-serial":  if i + 1 < args.count { adbSerial = args[i + 1]; i += 1 }
-    case "--owner-pid":   if i + 1 < args.count { ownerPID = pid_t(Int32(args[i + 1]) ?? 0); i += 1 }
-    case "--on-top":      onTop = true
-    case "--muted":       muted = true
-    case "--app-mode":    appMode = true
-    case "--no-focus":    noFocus = true
+    case "--control":      if i + 1 < args.count { controlPath = args[i + 1]; i += 1 }
+    case "--view-sock":    if i + 1 < args.count { viewSockPath = args[i + 1]; i += 1 }
+    case "--title":        if i + 1 < args.count { title = args[i + 1]; i += 1 }
+    case "--x":            if i + 1 < args.count { winX = Double(args[i + 1]) ?? winX; i += 1 }
+    case "--y":            if i + 1 < args.count { winY = Double(args[i + 1]) ?? winY; i += 1 }
+    case "--w":            if i + 1 < args.count { winW = Double(args[i + 1]) ?? winW; i += 1 }
+    case "--h":            if i + 1 < args.count { winH = Double(args[i + 1]) ?? winH; i += 1 }
+    case "--bounds-file":  if i + 1 < args.count { boundsFile = args[i + 1]; i += 1 }
+    case "--adb-bin":      if i + 1 < args.count { adbBin = args[i + 1]; i += 1 }
+    case "--adb-serial":   if i + 1 < args.count { adbSerial = args[i + 1]; i += 1 }
+    case "--owner-pid":    if i + 1 < args.count { ownerPID = pid_t(Int32(args[i + 1]) ?? 0); i += 1 }
+    case "--on-top":       onTop = true
+    case "--muted":        muted = true
+    case "--app-mode":     appMode = true
+    case "--keep-running": keepRunning = true
+    case "--no-focus":     noFocus = true
     default: break
     }
     i += 1
 }
 
 guard !controlPath.isEmpty else {
-    fputs("usage: anyprofile-view --control <control.sock> [--title TITLE] [--x X --y Y --w W --h H] [--bounds-file PATH] [--adb-bin PATH --adb-serial SERIAL] [--owner-pid PID] [--on-top] [--muted] [--app-mode] [--no-focus]\n", stderr)
+    fputs("usage: anyprofile-view --control <control.sock> [--title TITLE] [--x X --y Y --w W --h H] [--bounds-file PATH] [--adb-bin PATH --adb-serial SERIAL] [--owner-pid PID] [--on-top] [--muted] [--app-mode] [--keep-running] [--no-focus]\n", stderr)
     exit(2)
 }
 
@@ -1986,8 +2080,8 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = AppDelegate(controlPath: controlPath, viewSockPath: viewSockPath, title: title,
                            rect: NSRect(x: winX, y: winY, width: winW, height: winH),
-                           onTop: onTop, muted: muted, appMode: appMode, ownerPID: ownerPID,
-                           noFocus: noFocus, boundsFile: boundsFile,
+                           onTop: onTop, muted: muted, appMode: appMode, keepRunning: keepRunning,
+                           ownerPID: ownerPID, noFocus: noFocus, boundsFile: boundsFile,
                            adbBin: adbBin, adbSerial: adbSerial)
 app.delegate = delegate
 app.run()

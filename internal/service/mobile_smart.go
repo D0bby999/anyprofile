@@ -15,6 +15,7 @@ import (
 
 const (
 	mobileEcoModeKey    = "mobile_eco_mode"
+	mobilePerfModeKey   = "mobile_perf_mode"
 	mobileFocusAudioKey = "mobile_focus_audio"
 	mobileHotkeysKey    = "mobile_global_hotkeys"
 )
@@ -25,30 +26,136 @@ type followerGesture struct {
 	dy    float64
 }
 
-// MobileEcoMode reports whether Multi-instance Eco Mode is enabled.
+// MobilePerfMode returns the active mobile performance tier: "normal", "eco", or "afk".
+func (s *Service) MobilePerfMode() string {
+	if v, err := s.Store.GetSetting(mobilePerfModeKey); err == nil {
+		switch v {
+		case "normal", "eco", "afk":
+			return v
+		}
+	}
+	if v, err := s.Store.GetSetting(mobileEcoModeKey); err == nil && v == "1" {
+		return "eco"
+	}
+	return "normal"
+}
+
+// SetMobilePerfMode switches all open mobile viewports between "normal", "eco", and "afk".
+func (s *Service) SetMobilePerfMode(mode string) error {
+	switch mode {
+	case "normal", "eco", "afk":
+	default:
+		mode = "normal"
+	}
+	if err := s.Store.SetSetting(mobilePerfModeKey, mode); err != nil {
+		return err
+	}
+	ecoVal := "0"
+	if mode != "normal" {
+		ecoVal = "1"
+	}
+	_ = s.Store.SetSetting(mobileEcoModeKey, ecoVal)
+	if mode == "afk" {
+		// Cancel any pending idle freeze timers so AFK games never disconnect.
+		s.pauseMu.Lock()
+		for id, t := range s.pauseTimers {
+			if t != nil {
+				t.Stop()
+			}
+			delete(s.pauseTimers, id)
+		}
+		s.pauseMu.Unlock()
+	}
+	if s.Mobile != nil {
+		if drv, ok := s.Mobile.Driver().(interface{ SetPerfMode(string) }); ok {
+			drv.SetPerfMode(mode)
+		} else if drv, ok := s.Mobile.Driver().(interface{ SetEcoFPS(bool) }); ok {
+			drv.SetEcoFPS(mode != "normal")
+		}
+	}
+	s.notify("mobile")
+	s.notify("apk")
+	s.notify("settings")
+	return nil
+}
+
+// MobileEcoMode reports whether Multi-instance Eco or AFK Farm Mode is enabled.
 func (s *Service) MobileEcoMode() bool {
-	v, err := s.Store.GetSetting(mobileEcoModeKey)
-	return err == nil && v == "1"
+	return s.MobilePerfMode() != "normal"
 }
 
 // SetMobileEcoMode toggles Multi-instance Eco Mode and pushes updated FPS caps
 // to every currently open phone viewport.
 func (s *Service) SetMobileEcoMode(on bool) error {
-	v := "0"
 	if on {
-		v = "1"
+		return s.SetMobilePerfMode("eco")
 	}
-	if err := s.Store.SetSetting(mobileEcoModeKey, v); err != nil {
-		return err
+	return s.SetMobilePerfMode("normal")
+}
+
+// MobileKeepAlive reports whether id must stay awake (never vCPU-frozen while idle).
+func (s *Service) MobileKeepAlive(id string) bool {
+	if s.MobilePerfMode() == "afk" {
+		return true
+	}
+	s.smartMu.Lock()
+	defer s.smartMu.Unlock()
+	return s.afkKeepAlive[id]
+}
+
+// SetMobileKeepAlive enables or disables AFK Keep-Alive for one device.
+func (s *Service) SetMobileKeepAlive(id string, on bool) {
+	s.smartMu.Lock()
+	if s.afkKeepAlive == nil {
+		s.afkKeepAlive = make(map[string]bool)
+	}
+	if on {
+		s.afkKeepAlive[id] = true
+	} else {
+		delete(s.afkKeepAlive, id)
+		delete(s.afkBackground, id)
+	}
+	s.smartMu.Unlock()
+	if on {
+		s.forgetMobilePause(id)
 	}
 	if s.Mobile != nil {
-		if drv, ok := s.Mobile.Driver().(interface{ SetEcoFPS(bool) }); ok {
-			drv.SetEcoFPS(on)
+		if drv, ok := s.Mobile.Driver().(interface{ SetKeepRunning(string, bool) }); ok {
+			drv.SetKeepRunning(id, on)
 		}
 	}
-	s.notify("mobile")
-	s.notify("settings")
-	return nil
+}
+
+func (s *Service) setMobileAFKBackground(id string, on bool) {
+	s.smartMu.Lock()
+	if s.afkBackground == nil {
+		s.afkBackground = make(map[string]bool)
+	}
+	if on {
+		s.afkBackground[id] = true
+	} else {
+		delete(s.afkBackground, id)
+	}
+	s.smartMu.Unlock()
+}
+
+// MobileAFKBackground reports whether id is currently farming in background (window hidden, 1 FPS).
+func (s *Service) MobileAFKBackground(id string) bool {
+	s.smartMu.Lock()
+	defer s.smartMu.Unlock()
+	return s.afkBackground[id]
+}
+
+func (s *Service) countAFKBackground() int {
+	s.smartMu.Lock()
+	defer s.smartMu.Unlock()
+	n := 0
+	for id, on := range s.afkBackground {
+		if on && s.mobileRunning(id) {
+			n++
+		}
+	}
+	return n
 }
 
 // MobileFocusAudio reports whether background phones auto-mute on focus change.
@@ -107,14 +214,18 @@ func (s *Service) SetMobileHotkeysEnabled(ctx context.Context, on bool) error {
 // mobile instances the machine can safely open without heavy swapping.
 func (s *Service) MobileHostStats() mobile.HostStats {
 	totalB, usedB, availB, _ := mobile.HostMemory()
-	eco := s.MobileEcoMode()
+	perf := s.MobilePerfMode()
+	eco := perf != "normal"
 	running := 0
 	if s.Mobile != nil {
 		running = s.Mobile.Running()
 	}
 	const hostReserveMB int64 = 3072
 	perVMMB := int64(3840)
-	if eco {
+	switch perf {
+	case "afk":
+		perVMMB = 2048
+	case "eco":
 		perVMMB = 2560
 	}
 	availMB := availB >> 20
@@ -132,21 +243,25 @@ func (s *Service) MobileHostStats() mobile.HostStats {
 		CPUPercent:       mobile.HostCPUPercent(),
 		CPUCores:         runtime.NumCPU(),
 		RunningDevices:   running,
+		AFKDevices:       s.countAFKBackground(),
 		RecommendedExtra: extra,
 		EcoMode:          eco,
+		PerfMode:         perf,
 		FocusAudio:       s.MobileFocusAudio(),
 		HotkeysEnabled:   s.MobileHotkeysEnabled(),
 	}
 }
 
-// InitMobileRuntimeHooks applies persisted Eco/FocusAudio/Hotkey settings and
-// connects Master-Window Sync input forwarding from native viewports.
+// InitMobileRuntimeHooks applies persisted PerfMode/FocusAudio/Hotkey settings and
+// connects Master-Window Sync + viewport state forwarding from native viewports.
 func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 	if s.Mobile == nil {
 		return
 	}
 	drv := s.Mobile.Driver()
-	if ecoDrv, ok := drv.(interface{ SetEcoFPS(bool) }); ok {
+	if perfDrv, ok := drv.(interface{ SetPerfMode(string) }); ok {
+		perfDrv.SetPerfMode(s.MobilePerfMode())
+	} else if ecoDrv, ok := drv.(interface{ SetEcoFPS(bool) }); ok {
 		ecoDrv.SetEcoFPS(s.MobileEcoMode())
 	}
 	if audioDrv, ok := drv.(interface{ SetFocusAudio(bool) }); ok {
@@ -157,6 +272,18 @@ func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 	}); ok {
 		syncDrv.SetMasterInputHandler(func(devID string, ev mobile.ViewInputEvent) {
 			s.handleMasterViewInput(ctx, devID, ev)
+		})
+	}
+	if stateDrv, ok := drv.(interface {
+		SetViewStateHandler(func(string, string, bool))
+	}); ok {
+		stateDrv.SetViewStateHandler(func(devID, ev string, _ bool) {
+			if ev == "afk-background" {
+				s.SetMobileKeepAlive(devID, true)
+				s.setMobileAFKBackground(devID, true)
+			}
+			s.notify("mobile")
+			s.notify("apk")
 		})
 	}
 	s.applyMobileHotkeys(ctx, s.MobileHotkeysEnabled())

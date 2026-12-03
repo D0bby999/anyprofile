@@ -86,4 +86,40 @@ func TestViewIPCZeroFlickerArrangeAndEvents(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for focus event")
 	}
+
+	// Verify SetPerfMode("afk") sends 15/5/1 + afk:true + keepRunning:true.
+	d.SetPerfMode("afk")
+	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
+	rd := bufio.NewReader(client)
+	line2, err := rd.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read set-fps: %v", err)
+	}
+	var fpsCmd map[string]any
+	if err := json.Unmarshal(line2, &fpsCmd); err != nil {
+		t.Fatalf("unmarshal fps cmd: %v", err)
+	}
+	if fpsCmd["cmd"] != "set-fps" || fpsCmd["fg"] != float64(15) || fpsCmd["bg"] != float64(5) || fpsCmd["afk"] != true {
+		t.Fatalf("unexpected afk set-fps cmd: %v", fpsCmd)
+	}
+
+	// Verify SetDisplayOrientation sends set-orientation over IPC and updates DisplayDims.
+	if err := d.SetDisplayOrientation(context.Background(), dev, true); err != nil {
+		t.Fatalf("SetDisplayOrientation: %v", err)
+	}
+	line3, err := rd.ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("read set-orientation: %v", err)
+	}
+	var oriCmd map[string]any
+	if err := json.Unmarshal(line3, &oriCmd); err != nil {
+		t.Fatalf("unmarshal ori cmd: %v", err)
+	}
+	if oriCmd["cmd"] != "set-orientation" || oriCmd["landscape"] != true {
+		t.Fatalf("unexpected set-orientation cmd: %v", oriCmd)
+	}
+	w, h, land := d.DisplayDims(dev)
+	if !land || w <= h {
+		t.Fatalf("expected landscape DisplayDims, got %dx%d land=%v", w, h, land)
+	}
 }

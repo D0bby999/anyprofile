@@ -29,7 +29,7 @@ func (d *Driver) loadWindow(dev mobile.Device) (vm.WindowState, bool) {
 		return vm.WindowState{}, false
 	}
 	var s vm.WindowState
-	if json.Unmarshal(b, &s) != nil || s.W < 200 || s.H < 300 {
+	if json.Unmarshal(b, &s) != nil || s.W < 200 || s.H < 180 {
 		return vm.WindowState{}, false
 	}
 	s.OnTop = !s.Unpinned
@@ -130,22 +130,26 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 	}
 
 	saved, ok := d.loadWindow(dev)
+	effW, effH := d.effectiveDimsLocked(dev, saved, ok)
 	var pos vm.WindowState
 	switch {
 	case forced != nil:
 		pos = *forced
 	default:
-		if next, hasOthers := d.nextCleanSlotLocked(dev.ID, dev.ScreenW, dev.ScreenH); hasOthers {
+		if next, hasOthers := d.nextCleanSlotLocked(dev.ID, effW, effH); hasOthers {
 			// When other phones are already open, snap cleanly into the next free
 			// MuMu slot so windows line up side-by-side instead of piling up.
 			pos = next
 			if ok {
 				pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
 			}
-		} else if ok {
+		} else if ok && (saved.W > saved.H) == (effW > effH) {
 			pos = saved
 		} else {
-			pos = vm.DefaultWindow(0, dev.ScreenW, dev.ScreenH)
+			pos = vm.DefaultWindow(0, effW, effH)
+			if ok {
+				pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
+			}
 		}
 	}
 	// Reserve this slot immediately under d.mu so concurrent device boots
@@ -163,11 +167,12 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		viewSock = filepath.Join(p.rtDir, "view.sock")
 		if v, err := startViewIPC(viewSock, func(v *viewIPC) {
 			d.mu.Lock()
-			fg, bg := d.fpsLimitsLocked()
+			fg, bg, hid, afk := d.fpsLimitsLocked()
+			kr := dev.KeepRunning || d.keepRunning[dev.ID] || afk
 			badge, hasBadge := d.badges[dev.ID]
 			sr, hasSync := d.syncRoles[dev.ID]
 			d.mu.Unlock()
-			v.send(map[string]any{"cmd": "set-fps", "fg": fg, "bg": bg})
+			v.send(map[string]any{"cmd": "set-fps", "fg": fg, "bg": bg, "hidden": hid, "afk": afk, "keepRunning": kr})
 			if hasBadge {
 				v.send(map[string]any{"cmd": "badge", "country": badge.Country, "status": badge.Status, "label": badge.Label})
 			}
@@ -204,6 +209,9 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 	}
 	if dev.AppMode {
 		args = append(args, "--app-mode")
+	}
+	if dev.KeepRunning {
+		args = append(args, "--keep-running")
 	}
 	if dev.NoFocus {
 		args = append(args, "--no-focus")
@@ -410,12 +418,16 @@ func (d *Driver) ArrangeWindows(ctx context.Context, layout string, devs []mobil
 	if len(open) == 0 {
 		return 0
 	}
-	slots := vm.ArrangeLayout(a, layout, len(open), open[0].ScreenW, open[0].ScreenH)
+	d.mu.Lock()
+	s0, ok0 := d.loadWindow(open[0])
+	baseW, baseH := d.effectiveDimsLocked(open[0], s0, ok0)
+	d.mu.Unlock()
+	slots := vm.ArrangeLayout(a, layout, len(open), baseW, baseH)
 	for i, dev := range open {
 		prev, ok := d.loadWindow(dev)
 		s := slots[i]
 		if ok {
-			s.OnTop, s.Unpinned, s.Muted = prev.OnTop, prev.Unpinned, prev.Muted
+			s.OnTop, s.Unpinned, s.Muted, s.Landscape = prev.OnTop, prev.Unpinned, prev.Muted, prev.Landscape
 		} else {
 			s.OnTop = true
 		}

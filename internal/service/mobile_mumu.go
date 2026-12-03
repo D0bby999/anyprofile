@@ -70,8 +70,19 @@ func (t *syncTarget) PressKey(ctx context.Context, key string) error {
 }
 
 func (s *Service) deviceDims(id string) (int, int) {
-	if d, err := s.Store.GetMobileDevice(id); err == nil && d.ScreenW > 0 && d.ScreenH > 0 {
-		return d.ScreenW, d.ScreenH
+	if d, err := s.Store.GetMobileDevice(id); err == nil {
+		if s.Mobile != nil {
+			if dd, ok := s.Mobile.Driver().(interface {
+				DisplayDims(mobile.Device) (int, int, bool)
+			}); ok {
+				if w, h, _ := dd.DisplayDims(mobileDevice(d)); w > 0 && h > 0 {
+					return w, h
+				}
+			}
+		}
+		if d.ScreenW > 0 && d.ScreenH > 0 {
+			return d.ScreenW, d.ScreenH
+		}
 	}
 	return 780, 1688
 }
@@ -113,8 +124,23 @@ func (s *Service) SwipeMobileDevice(ctx context.Context, id string, x1, y1, x2, 
 	return nil
 }
 
-// RotateMobileDevice toggles portrait / landscape orientation on a running device.
+// RotateMobileDevice toggles portrait / landscape orientation on a running device,
+// resizing both the native scanout/window (on AVO) and Android user_rotation.
 func (s *Service) RotateMobileDevice(ctx context.Context, id string) error {
+	d, err := s.liveMobile(id)
+	if err != nil {
+		return err
+	}
+	if s.Mobile != nil {
+		if rot, ok := s.Mobile.Driver().(interface {
+			RotateDisplay(context.Context, mobile.Device) (bool, error)
+		}); ok {
+			if _, err := rot.RotateDisplay(ctx, mobileDevice(d)); err == nil {
+				s.notify("mobile")
+				return nil
+			}
+		}
+	}
 	c, err := s.MobileControl(id)
 	if err != nil {
 		return err
@@ -128,7 +154,129 @@ func (s *Service) RotateMobileDevice(ctx context.Context, id string) error {
 		next = "0"
 	}
 	_, err = c.ADB.Shell(ctx, "settings put system accelerometer_rotation 0; settings put system user_rotation "+next)
+	if err == nil {
+		s.notify("mobile")
+	}
 	return err
+}
+
+// SetMobileOrientation explicitly sets a running device to "landscape" or "portrait".
+func (s *Service) SetMobileOrientation(ctx context.Context, id, orientation string) error {
+	wantLandscape := orientation == "landscape"
+	if orientation != "landscape" && orientation != "portrait" {
+		return apperr.New("mobile_orientation", "orientation must be portrait or landscape")
+	}
+	d, err := s.liveMobile(id)
+	if err != nil {
+		return err
+	}
+	if s.Mobile != nil {
+		if rot, ok := s.Mobile.Driver().(interface {
+			SetDisplayOrientation(context.Context, mobile.Device, bool) error
+		}); ok {
+			if err := rot.SetDisplayOrientation(ctx, mobileDevice(d), wantLandscape); err == nil {
+				s.notify("mobile")
+				return nil
+			}
+		}
+	}
+	c, err := s.MobileControl(id)
+	if err != nil {
+		return err
+	}
+	rot := "0"
+	if wantLandscape {
+		rot = "1"
+	}
+	_, err = c.ADB.Shell(ctx, "settings put system accelerometer_rotation 0; settings put system user_rotation "+rot)
+	if err == nil {
+		s.notify("mobile")
+	}
+	return err
+}
+
+// BulkRotateMobileDevices rotates multiple running devices to "landscape", "portrait", or toggles when empty.
+func (s *Service) BulkRotateMobileDevices(ctx context.Context, ids []string, orientation string) BulkMobileResult {
+	var res BulkMobileResult
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(devID string) {
+			defer wg.Done()
+			var err error
+			if orientation == "landscape" || orientation == "portrait" {
+				err = s.SetMobileOrientation(ctx, devID, orientation)
+			} else {
+				err = s.RotateMobileDevice(ctx, devID)
+			}
+			mu.Lock()
+			if err != nil {
+				res.Failed++
+				res.Errors = append(res.Errors, devID+": "+err.Error())
+			} else {
+				res.OK++
+			}
+			mu.Unlock()
+		}(id)
+	}
+	wg.Wait()
+	return res
+}
+
+// SendMobileToAFK hides a running phone window, mutes audio, drops rendering to 1 FPS,
+// and keeps its vCPUs alive so online games keep farming in the background.
+func (s *Service) SendMobileToAFK(ctx context.Context, id string) error {
+	d, err := s.liveMobile(id)
+	if err != nil {
+		return err
+	}
+	if !s.mobileRunning(id) {
+		return apperr.New("mobile_not_running", "open the device first")
+	}
+	s.SetMobileKeepAlive(id, true)
+	s.setMobileAFKBackground(id, true)
+	if s.Mobile != nil {
+		if hider, ok := s.Mobile.Driver().(interface {
+			HideToAFK(context.Context, mobile.Device) error
+		}); ok {
+			if err := hider.HideToAFK(ctx, mobileDevice(d)); err != nil {
+				return err
+			}
+			s.notify("mobile")
+			return nil
+		}
+		if h, ok := s.Mobile.Driver().(interface{ Hide(string) }); ok {
+			h.Hide(id)
+		}
+	}
+	_ = s.SetMobileWindowMuted(ctx, id, true)
+	s.notify("mobile")
+	return nil
+}
+
+// BulkSendMobileToAFK sends multiple running devices to background AFK farming concurrently.
+func (s *Service) BulkSendMobileToAFK(ctx context.Context, ids []string) BulkMobileResult {
+	var res BulkMobileResult
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func(devID string) {
+			defer wg.Done()
+			err := s.SendMobileToAFK(ctx, devID)
+			mu.Lock()
+			if err != nil {
+				res.Failed++
+				res.Errors = append(res.Errors, devID+": "+err.Error())
+			} else {
+				res.OK++
+			}
+			mu.Unlock()
+		}(id)
+	}
+	wg.Wait()
+	return res
 }
 
 // ArrangeMobileWindows tiles all open phone windows using layout

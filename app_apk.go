@@ -122,6 +122,27 @@ func (a *App) APKHostStatus() (service.APKHostInfo, error) {
 	return a.svc.APKHostStatus(), nil
 }
 
+func (a *App) APKHostConfig() (service.APKHostConfig, error) {
+	if err := a.ready(); err != nil {
+		return service.APKHostConfig{}, err
+	}
+	return a.svc.APKHostConfig(), nil
+}
+
+func (a *App) UpdateAPKHostConfig(cfg service.APKHostConfig) (service.APKHostConfig, error) {
+	if err := a.ready(); err != nil {
+		return service.APKHostConfig{}, err
+	}
+	return a.svc.UpdateAPKHostConfig(a.ctx, cfg)
+}
+
+func (a *App) CloneAPKToMobile(pkg, baseName string, count int, withGMS bool) ([]store.MobileDevice, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	return a.svc.CloneAPKToMobile(a.ctx, pkg, baseName, count, withGMS)
+}
+
 func (a *App) StopAPKHost() error {
 	return a.must(func() error { return a.svc.StopAPKHost(a.ctx) })
 }

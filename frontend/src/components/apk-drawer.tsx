@@ -18,6 +18,7 @@ type Props = {
   hostRunning?: boolean
   onClose: () => void
   onOpen: (app: store.MobileAPK) => void
+  onMultiAcc?: (app: store.MobileAPK) => void
   onCloseApp?: (app: store.MobileAPK) => void
   onClearCache?: (app: store.MobileAPK) => void
   onClearData?: (app: store.MobileAPK) => void
@@ -28,7 +29,7 @@ type Props = {
 
 /** Standalone APK editor panel: mirrors ProfileDrawer's split-drawer design next to the table. */
 export function ApkDrawer({
-  app, proxies, canUse, working, hostRunning = false, onClose, onOpen, onCloseApp, onClearCache, onClearData, onCreateShortcut, onRemove, onChanged,
+  app, proxies, canUse, working, hostRunning = false, onClose, onOpen, onMultiAcc, onCloseApp, onClearCache, onClearData, onCreateShortcut, onRemove, onChanged,
 }: Props) {
   const toast = useToast()
   const [proxyId, setProxyId] = useState(app.proxyId || '')
@@ -90,6 +91,17 @@ export function ApkDrawer({
             >
               <Icon name="stop" className="icon sm" />
               {t.apk.closeApp}
+            </button>
+          )}
+          {onMultiAcc && (
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!canUse || working}
+              onClick={() => onMultiAcc(app)}
+            >
+              <Icon name="copy" className="icon sm" />
+              {t.apk.multiAccBtn}
             </button>
           )}
           <button

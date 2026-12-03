@@ -6,6 +6,10 @@ export function APIStatus() {
   return window['go']['main']['App']['APIStatus']();
 }
 
+export function APKHostConfig() {
+  return window['go']['main']['App']['APKHostConfig']();
+}
+
 export function APKHostStatus() {
   return window['go']['main']['App']['APKHostStatus']();
 }
@@ -50,6 +54,14 @@ export function BulkInstallMobileApps(arg1) {
   return window['go']['main']['App']['BulkInstallMobileApps'](arg1);
 }
 
+export function BulkRotateMobileDevices(arg1, arg2) {
+  return window['go']['main']['App']['BulkRotateMobileDevices'](arg1, arg2);
+}
+
+export function BulkSendMobileToAFK(arg1) {
+  return window['go']['main']['App']['BulkSendMobileToAFK'](arg1);
+}
+
 export function BulkStartMobileDevices(arg1) {
   return window['go']['main']['App']['BulkStartMobileDevices'](arg1);
 }
@@ -92,6 +104,10 @@ export function ClearTOTP(arg1, arg2) {
 
 export function ClearUploads() {
   return window['go']['main']['App']['ClearUploads']();
+}
+
+export function CloneAPKToMobile(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['CloneAPKToMobile'](arg1, arg2, arg3, arg4);
 }
 
 export function CloneMobileDevice(arg1, arg2, arg3, arg4) {
@@ -594,6 +610,10 @@ export function SearchAPKStore(arg1, arg2) {
   return window['go']['main']['App']['SearchAPKStore'](arg1, arg2);
 }
 
+export function SendMobileToAFK(arg1) {
+  return window['go']['main']['App']['SendMobileToAFK'](arg1);
+}
+
 export function Sessions(arg1) {
   return window['go']['main']['App']['Sessions'](arg1);
 }
@@ -656,6 +676,14 @@ export function SetMobileHotkeysEnabled(arg1) {
 
 export function SetMobileLocation(arg1, arg2, arg3) {
   return window['go']['main']['App']['SetMobileLocation'](arg1, arg2, arg3);
+}
+
+export function SetMobileOrientation(arg1, arg2) {
+  return window['go']['main']['App']['SetMobileOrientation'](arg1, arg2);
+}
+
+export function SetMobilePerfMode(arg1) {
+  return window['go']['main']['App']['SetMobilePerfMode'](arg1);
 }
 
 export function SetMobileWindowMuted(arg1, arg2) {
@@ -812,6 +840,10 @@ export function TrashProfile(arg1) {
 
 export function UpdateAPK(arg1) {
   return window['go']['main']['App']['UpdateAPK'](arg1);
+}
+
+export function UpdateAPKHostConfig(arg1) {
+  return window['go']['main']['App']['UpdateAPKHostConfig'](arg1);
 }
 
 export function UpdateMobileDevice(arg1, arg2) {

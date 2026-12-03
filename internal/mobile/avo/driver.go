@@ -68,10 +68,20 @@ type Driver struct {
 	focusAudio    bool
 	userMuted     map[string]bool
 	ecoMode       bool
+	perfMode      string // "normal", "eco", "afk"
+	keepRunning   map[string]bool
+	orientations  map[string]viewOrientation
 	windowsHidden bool
 	badges        map[string]ViewBadge
 	syncRoles     map[string]syncRoleState
 	onMasterInput func(deviceID string, ev ViewInputEvent)
+	onViewState   func(deviceID, ev string, landscape bool)
+}
+
+type viewOrientation struct {
+	W         int
+	H         int
+	Landscape bool
 }
 
 // New creates an Avo Metal mobile driver rooted at avoRoot (or RootFor(qemuRuntime)).
@@ -80,17 +90,20 @@ func New(qemuRuntime, devicesDir string, log *slog.Logger) *Driver {
 		log = slog.Default()
 	}
 	return &Driver{
-		avoRoot:     RootFor(qemuRuntime),
-		qemuRuntime: qemuRuntime,
-		devices:     devicesDir,
-		log:         log,
-		procs:       make(map[string]*proc),
-		views:       make(map[string]vm.WindowState),
-		metrics:     make(map[string]mobile.Metrics),
-		focusAudio:  true,
-		userMuted:   make(map[string]bool),
-		badges:      make(map[string]ViewBadge),
-		syncRoles:   make(map[string]syncRoleState),
+		avoRoot:      RootFor(qemuRuntime),
+		qemuRuntime:  qemuRuntime,
+		devices:      devicesDir,
+		log:          log,
+		procs:        make(map[string]*proc),
+		views:        make(map[string]vm.WindowState),
+		metrics:      make(map[string]mobile.Metrics),
+		focusAudio:   true,
+		perfMode:     "normal",
+		userMuted:    make(map[string]bool),
+		keepRunning:  make(map[string]bool),
+		orientations: make(map[string]viewOrientation),
+		badges:       make(map[string]ViewBadge),
+		syncRoles:    make(map[string]syncRoleState),
 	}
 }
 
@@ -266,20 +279,24 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 	}
 	applyCloneReinit(ctx, p.adb, instDir, d.log)
 	applyPlayProtectReinit(ctx, p.adb, instDir, d.log)
+	applyAutoInstallAPK(ctx, p.adb, instDir, d.log)
 	startHomePinWatcher(ctx, p.adb, d.log)
 	if err := vm.ApplyLocale(ctx, p.adb, o.Timezone, o.Locale); err != nil {
 		d.log.Warn("avo locale", "device", dev.ID, "err", err)
 	}
 	// Batch clock, automation settings, GPU layer props, lockscreen, spoofing, mute, and initial Wi-Fi kick into one shell call.
 	timeout, stayon, anim := "2147483647", "true", "0.5"
-	if o.Headless {
+	if o.Headless && dev.Preset != "afk" {
 		timeout, stayon, anim = "15000", "false", "0"
-	} else if dev.Preset == "automation" {
+	} else if dev.Preset == "automation" || dev.Preset == "afk" {
 		anim = "0"
 	}
 	var batch strings.Builder
 	fmt.Fprintf(&batch, "settings put global auto_time 0; cmd alarm set-time %d\n", time.Now().UnixMilli())
 	fmt.Fprintf(&batch, "settings put global window_animation_scale %s\nsettings put global transition_animation_scale %s\nsettings put global animator_duration_scale %s\nsettings put system screen_off_timeout %s\nsvc power stayon %s\n", anim, anim, anim, timeout, stayon)
+	if dev.Preset == "afk" {
+		batch.WriteString("dumpsys deviceidle unforce >/dev/null 2>&1 || true\n")
+	}
 	if layersReady {
 		batch.WriteString(gpuLayerPropsScript)
 		batch.WriteByte('\n')
@@ -304,6 +321,31 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 			d.log.Warn("avo gps", "device", dev.ID, "err", err)
 		}
 	}
+}
+
+// applyAutoInstallAPK installs a queued APK file (written by CloneAPKToMobile)
+// once on the device's first boot and removes the marker.
+func applyAutoInstallAPK(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
+	if instDir == "" {
+		return
+	}
+	marker := filepath.Join(instDir, ".auto_install_apk")
+	b, err := os.ReadFile(marker)
+	if err != nil {
+		return
+	}
+	apkPath := strings.TrimSpace(string(b))
+	_ = os.Remove(marker)
+	if apkPath == "" || !exists(apkPath) {
+		return
+	}
+	go func() {
+		c, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		if _, err := a.Run(c, "install", "-r", apkPath); err != nil {
+			log.Warn("auto install apk", "path", apkPath, "err", err)
+		}
+	}()
 }
 
 func (d *Driver) applySIM(ctx context.Context, dev mobile.Device, o mobile.StartOptions, p *proc) {

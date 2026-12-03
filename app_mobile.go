@@ -409,6 +409,37 @@ func (a *App) SetMobileEcoMode(on bool) error {
 	return a.must(func() error { return a.svc.SetMobileEcoMode(on) })
 }
 
+// SetMobilePerfMode switches mobile performance between "normal", "eco", and "afk".
+func (a *App) SetMobilePerfMode(mode string) error {
+	return a.must(func() error { return a.svc.SetMobilePerfMode(mode) })
+}
+
+// SetMobileOrientation explicitly sets a running device to "portrait" or "landscape".
+func (a *App) SetMobileOrientation(id, orientation string) error {
+	return a.must(func() error { return a.svc.SetMobileOrientation(a.ctx, id, orientation) })
+}
+
+// BulkRotateMobileDevices rotates multiple running devices concurrently.
+func (a *App) BulkRotateMobileDevices(ids []string, orientation string) (service.BulkMobileResult, error) {
+	if err := a.ready(); err != nil {
+		return service.BulkMobileResult{}, err
+	}
+	return a.svc.BulkRotateMobileDevices(a.ctx, ids, orientation), nil
+}
+
+// SendMobileToAFK hides a running phone to 1 FPS background farming with Keep-Alive.
+func (a *App) SendMobileToAFK(id string) error {
+	return a.must(func() error { return a.svc.SendMobileToAFK(a.ctx, id) })
+}
+
+// BulkSendMobileToAFK sends multiple running devices to 1 FPS background farming.
+func (a *App) BulkSendMobileToAFK(ids []string) (service.BulkMobileResult, error) {
+	if err := a.ready(); err != nil {
+		return service.BulkMobileResult{}, err
+	}
+	return a.svc.BulkSendMobileToAFK(a.ctx, ids), nil
+}
+
 // SetMobileFocusAudio toggles automatic background phone muting on focus switch.
 func (a *App) SetMobileFocusAudio(on bool) error {
 	return a.must(func() error { return a.svc.SetMobileFocusAudio(on) })

@@ -256,8 +256,10 @@ export namespace mobile {
 	    cpuPercent: number;
 	    cpuCores: number;
 	    runningDevices: number;
+	    afkDevices: number;
 	    recommendedExtra: number;
 	    ecoMode: boolean;
+	    perfMode: string;
 	    focusAudio: boolean;
 	    hotkeysEnabled: boolean;
 	
@@ -273,8 +275,10 @@ export namespace mobile {
 	        this.cpuPercent = source["cpuPercent"];
 	        this.cpuCores = source["cpuCores"];
 	        this.runningDevices = source["runningDevices"];
+	        this.afkDevices = source["afkDevices"];
 	        this.recommendedExtra = source["recommendedExtra"];
 	        this.ecoMode = source["ecoMode"];
+	        this.perfMode = source["perfMode"];
 	        this.focusAudio = source["focusAudio"];
 	        this.hotkeysEnabled = source["hotkeysEnabled"];
 	    }
@@ -482,10 +486,35 @@ export namespace service {
 	        this.agentManage = source["agentManage"];
 	    }
 	}
+	export class APKHostConfig {
+	    profile: string;
+	    ramMb: number;
+	    cpus: number;
+	    withGms: boolean;
+	    keepRunning: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new APKHostConfig(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profile = source["profile"];
+	        this.ramMb = source["ramMb"];
+	        this.cpus = source["cpus"];
+	        this.withGms = source["withGms"];
+	        this.keepRunning = source["keepRunning"];
+	    }
+	}
 	export class APKHostInfo {
 	    hostId: string;
 	    state: string;
 	    diskMb: number;
+	    profile: string;
+	    ramMb: number;
+	    cpus: number;
+	    withGms: boolean;
+	    keepRunning: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new APKHostInfo(source);
@@ -496,6 +525,11 @@ export namespace service {
 	        this.hostId = source["hostId"];
 	        this.state = source["state"];
 	        this.diskMb = source["diskMb"];
+	        this.profile = source["profile"];
+	        this.ramMb = source["ramMb"];
+	        this.cpus = source["cpus"];
+	        this.withGms = source["withGms"];
+	        this.keepRunning = source["keepRunning"];
 	    }
 	}
 	export class APKImportInput {
@@ -1124,6 +1158,8 @@ export namespace service {
 	    state: string;
 	    error: string;
 	    adbPort?: number;
+	    landscape?: boolean;
+	    afkBackground?: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new MobileRow(source);
@@ -1158,6 +1194,8 @@ export namespace service {
 	        this.state = source["state"];
 	        this.error = source["error"];
 	        this.adbPort = source["adbPort"];
+	        this.landscape = source["landscape"];
+	        this.afkBackground = source["afkBackground"];
 	    }
 	}
 	export class MobileStart {

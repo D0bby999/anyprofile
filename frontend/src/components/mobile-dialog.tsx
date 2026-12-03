@@ -81,6 +81,32 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
         {proxyError && proxyId === 'auto' && <span className="hint" role="status">{t.mobile.quickProxyError}</span>}
       </div>
       {proxyId === '' && <RealIpWarning text={t.mobile.realIpWarning} />}
+      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+        <div className="seg" role="group" aria-label={t.mobile.preset}>
+          {(['balanced', 'afk', 'automation'] as const).map((p) => (
+            <button key={p} type="button" disabled={busy} aria-pressed={preset === p} onClick={() => {
+              const wasLand = screenW > screenH
+              const base = PRESETS[p]
+              setPreset(p)
+              setHardware({
+                ...base,
+                screenW: wasLand ? Math.max(base.screenW, base.screenH) : Math.min(base.screenW, base.screenH),
+                screenH: wasLand ? Math.min(base.screenW, base.screenH) : Math.max(base.screenW, base.screenH),
+              })
+            }}>
+              {p === 'balanced' ? t.mobile.presetBalanced : p === 'afk' ? t.mobile.presetAfk : t.mobile.presetAutomation}
+            </button>
+          ))}
+        </div>
+        <div className="seg" role="group" aria-label={t.mobile.orientationLabel}>
+          <button type="button" disabled={busy} aria-pressed={screenW <= screenH} onClick={() => setHardware({ ...hardware, screenW: Math.min(screenW, screenH), screenH: Math.max(screenW, screenH) })}>
+            {t.mobile.oriPortrait}
+          </button>
+          <button type="button" disabled={busy} aria-pressed={screenW > screenH} onClick={() => setHardware({ ...hardware, screenW: Math.max(screenW, screenH), screenH: Math.min(screenW, screenH) })}>
+            {t.mobile.oriLandscape}
+          </button>
+        </div>
+      </div>
       <div className="mobile-spec-strip" aria-label={t.mobile.preset}>
         <div className="mobile-spec-cell">
           <span className="mobile-spec-label">CPU · RAM</span>
@@ -106,6 +132,7 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
               setHardware({ ...PRESETS[p] })
             }}>
               <option value="balanced">{t.mobile.presetBalanced}</option>
+              <option value="afk">{t.mobile.presetAfk}</option>
               <option value="automation">{t.mobile.presetAutomation}</option>
               <option value="interactive">{t.mobile.presetInteractive}</option>
             </select>
@@ -136,6 +163,8 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
               <option value="iphone3x">{t.mobile.screenIphone3x}</option>
               <option value="qhd">{t.mobile.screenQhd}</option>
               <option value="light">{t.mobile.screenLight}</option>
+              <option value="game720">{t.mobile.screenGame720}</option>
+              <option value="game900">{t.mobile.screenGame900}</option>
             </select>
           </label>
           <label className="row checkrow">

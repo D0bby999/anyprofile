@@ -67,3 +67,20 @@ func TestArrangeLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestLandscapeWindowSizingAndGrid(t *testing.T) {
+	area := windowRect{X: 0, Y: 30, W: 1440, H: 870}
+	win := defaultWindowIn(area, 0, 1280, 720)
+	if !win.Landscape || win.W < 600 || win.H < 300 {
+		t.Fatalf("landscape defaultWindow crushed: %+v", win)
+	}
+	slots := arrangeLayout(area, "grid2x2", 4, 1280, 720)
+	if len(slots) != 4 {
+		t.Fatalf("expected 4 landscape grid slots, got %d", len(slots))
+	}
+	for i, s := range slots {
+		if !s.Landscape || s.W < 480 || s.H < 240 {
+			t.Fatalf("landscape grid2x2[%d] too small: %+v", i, s)
+		}
+	}
+}
