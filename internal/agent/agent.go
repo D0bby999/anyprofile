@@ -67,9 +67,11 @@ type Browser struct {
 }
 
 type tab struct {
-	targetID string
-	session  string
-	net      *netLog
+	targetID     string
+	session      string
+	net          *netLog
+	logs         *consoleLog
+	lastSnapshot string
 	// The isolated world the agent reads the page in, for one document.
 	worldLoader string
 	worldID     int
@@ -202,6 +204,15 @@ func (b *Browser) listen(events <-chan cdppipe.Event, cancel func()) {
 			if t != nil {
 				go b.answerDialog(t, ev.SessionID, ev.Params)
 			}
+		case ev.Method == "Log.entryAdded":
+			b.mu.Lock()
+			for _, t := range b.tabs {
+				if t.session == ev.SessionID && t.logs != nil {
+					t.logs.add(ev.Params)
+					break
+				}
+			}
+			b.mu.Unlock()
 		case len(ev.Method) > 8 && ev.Method[:8] == "Network.":
 			b.mu.Lock()
 			for _, t := range b.tabs {

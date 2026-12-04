@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/D0bby999/anyprofile/internal/imgmark"
 )
 
 // MaxText caps what one snapshot or read returns, in characters.
@@ -98,12 +100,57 @@ func (b *Browser) Snapshot(ctx context.Context, id, ref string) (string, error) 
 		}
 	}
 	body := b.subtree(ctx, t, f, r.Nodes, root, MaxText)
+	if ref == "" {
+		b.mu.Lock()
+		t.lastSnapshot = body
+		b.mu.Unlock()
+	}
 	page := b.describe(ctx, t)
 	head := fmt.Sprintf("Tab %s: %s\nURL: %s\n", page.ID, page.Title, page.URL)
 	if page.Dialog != "" {
 		head += "Dialog: " + page.Dialog + "\n"
 	}
 	return head + "\n" + body, nil
+}
+
+// SnapshotMode returns Snapshot filtered by mode: ""/"full", "interactive"
+// (only lines with refs), or "diff" (line diff against the tab's previous
+// full snapshot, falling back to full on first call or major navigation).
+func (b *Browser) SnapshotMode(ctx context.Context, id, ref, mode string) (string, error) {
+	if mode == "" || mode == "full" {
+		return b.Snapshot(ctx, id, ref)
+	}
+	if mode == "interactive" {
+		out, err := b.Snapshot(ctx, id, ref)
+		if err != nil {
+			return "", err
+		}
+		return Interactive(out), nil
+	}
+	if mode != "diff" {
+		return b.Snapshot(ctx, id, ref)
+	}
+	t, err := b.tab(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	b.mu.Lock()
+	prev := t.lastSnapshot
+	b.mu.Unlock()
+
+	full, err := b.Snapshot(ctx, id, ref)
+	if err != nil {
+		return "", err
+	}
+	head, body, ok := strings.Cut(full, "\n\n")
+	if !ok {
+		return full, nil
+	}
+	diff, isDiff := imgmark.SnapshotDiff(prev, body)
+	if !isDiff {
+		return full, nil
+	}
+	return head + "\n\n" + diff, nil
 }
 
 // outline renders the tree under root as indented lines, at most limit

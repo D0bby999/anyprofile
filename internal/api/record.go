@@ -55,3 +55,9 @@ type mcpRecordIn struct {
 	Profile string `json:"profile,omitempty" jsonschema:"profile to record"`
 	Device  string `json:"device,omitempty" jsonschema:"device to record instead of a profile"`
 }
+
+type recordStopIn struct {
+	SaveAs string `json:"save_as,omitempty" jsonschema:"optional flow name to cache for 0-token replay"`
+}
+
+func (recordStopIn) who() string { return "" }

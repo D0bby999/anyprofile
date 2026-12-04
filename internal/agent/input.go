@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"math"
 	"math/rand/v2"
 	"runtime"
 	"strings"
@@ -89,6 +90,64 @@ func (b *Browser) Click(ctx context.Context, id, ref string) (Tab, error) {
 	return b.describe(ctx, t), nil
 }
 
+// moveMouse moves the pointer from its last position to (x, y) along a cubic
+// Bézier curve with smoothstep easing and occasional micro-overshoot so
+// behavioral anti-bot detectors do not see a constant-velocity straight line.
+func (b *Browser) moveMouse(ctx context.Context, t *tab, x, y float64, extra map[string]any) error {
+	b.mu.Lock()
+	fx, fy := t.mouseX, t.mouseY
+	b.mu.Unlock()
+	dx, dy := x-fx, y-fy
+	dist := math.Hypot(dx, dy)
+	steps := int(dist/45) + 6
+	if steps < 6 {
+		steps = 6
+	}
+	if steps > 20 {
+		steps = 20
+	}
+	// Perpendicular unit vector for subtle human arc.
+	var px, py float64
+	if dist > 1 {
+		px, py = -dy/dist, dx/dist
+	}
+	spread := min(dist*0.22, 60.0)
+	c1x := fx + dx*0.3 + px*(rand.Float64()*2-1)*spread
+	c1y := fy + dy*0.3 + py*(rand.Float64()*2-1)*spread
+	c2x := fx + dx*0.7 + px*(rand.Float64()*2-1)*spread
+	c2y := fy + dy*0.7 + py*(rand.Float64()*2-1)*spread
+
+	// Optional slight overshoot on longer moves (when not dragging).
+	tx, ty := x, y
+	overshoot := extra == nil && dist > 150 && rand.IntN(4) == 0
+	if overshoot {
+		tx = x + (dx/dist)*(2+rand.Float64()*3)
+		ty = y + (dy/dist)*(2+rand.Float64()*3)
+	}
+	for i := 1; i <= steps; i++ {
+		u := float64(i) / float64(steps)
+		// Smoothstep easing: slower start & finish, faster middle.
+		s := u * u * (3 - 2*u)
+		inv := 1 - s
+		mx := inv*inv*inv*fx + 3*inv*inv*s*c1x + 3*inv*s*s*c2x + s*s*s*tx
+		my := inv*inv*inv*fy + 3*inv*inv*s*c1y + 3*inv*s*s*c2y + s*s*s*ty
+		if err := b.mouse(ctx, t, "mouseMoved", mx, my, extra); err != nil {
+			return err
+		}
+		pause(6*time.Millisecond, 18*time.Millisecond)
+	}
+	if overshoot {
+		pause(15*time.Millisecond, 35*time.Millisecond)
+		if err := b.mouse(ctx, t, "mouseMoved", x, y, extra); err != nil {
+			return err
+		}
+	}
+	b.mu.Lock()
+	t.mouseX, t.mouseY = x, y
+	b.mu.Unlock()
+	return nil
+}
+
 func (b *Browser) clickRef(ctx context.Context, t *tab, ref string) error {
 	x, y, err := b.point(ctx, t, ref)
 	if err != nil {
@@ -97,26 +156,60 @@ func (b *Browser) clickRef(ctx context.Context, t *tab, ref string) error {
 	// Aim near the centre, not at it to the pixel.
 	x += rand.Float64()*4 - 2
 	y += rand.Float64()*4 - 2
-	b.mu.Lock()
-	fx, fy := t.mouseX, t.mouseY
-	b.mu.Unlock()
-	const steps = 6
-	for i := 1; i <= steps; i++ {
-		f := float64(i) / steps
-		if err := b.mouse(ctx, t, "mouseMoved", fx+(x-fx)*f, fy+(y-fy)*f, nil); err != nil {
-			return err
-		}
-		pause(8*time.Millisecond, 20*time.Millisecond)
+	if err := b.moveMouse(ctx, t, x, y, nil); err != nil {
+		return err
 	}
-	b.mu.Lock()
-	t.mouseX, t.mouseY = x, y
-	b.mu.Unlock()
 	press := map[string]any{"button": "left", "buttons": 1, "clickCount": 1}
 	if err := b.mouse(ctx, t, "mousePressed", x, y, press); err != nil {
 		return err
 	}
 	pause(50*time.Millisecond, 120*time.Millisecond)
 	return b.mouse(ctx, t, "mouseReleased", x, y, map[string]any{"button": "left", "buttons": 0, "clickCount": 1})
+}
+
+// ClickAt moves the mouse to CSS viewport coordinates (x, y) and clicks.
+// Useful for canvas, WebGL, video players, and custom widgets without ARIA refs.
+func (b *Browser) ClickAt(ctx context.Context, id string, x, y float64, button string, double bool) (Tab, error) {
+	t, err := b.tab(ctx, id)
+	if err != nil {
+		return Tab{}, err
+	}
+	if err := b.activate(ctx, t); err != nil {
+		return Tab{}, err
+	}
+	if x < 0 || y < 0 {
+		return Tab{}, apperr.New("agent_bad_point", "x and y must be non-negative viewport CSS coordinates").Never()
+	}
+	if button == "" {
+		button = "left"
+	}
+	buttons := 1
+	if button == "right" {
+		buttons = 2
+	} else if button != "left" {
+		return Tab{}, apperr.New("agent_bad_button", "button must be left or right").Never()
+	}
+	if err := b.moveMouse(ctx, t, x, y, nil); err != nil {
+		return Tab{}, err
+	}
+	clicks := 1
+	if double && button == "left" {
+		clicks = 2
+	}
+	for n := 1; n <= clicks; n++ {
+		if err := b.mouse(ctx, t, "mousePressed", x, y, map[string]any{"button": button, "buttons": buttons, "clickCount": n}); err != nil {
+			return Tab{}, err
+		}
+		pause(45*time.Millisecond, 100*time.Millisecond)
+		if err := b.mouse(ctx, t, "mouseReleased", x, y, map[string]any{"button": button, "buttons": 0, "clickCount": n}); err != nil {
+			return Tab{}, err
+		}
+		if n < clicks {
+			pause(40*time.Millisecond, 85*time.Millisecond)
+		}
+	}
+	pause(200*time.Millisecond, 400*time.Millisecond)
+	return b.describe(ctx, t), nil
 }
 
 // key is one key for Input.dispatchKeyEvent.
@@ -227,7 +320,11 @@ func (b *Browser) Type(ctx context.Context, id, ref, text string, replace, submi
 		if err != nil {
 			return Tab{}, err
 		}
-		pause(25*time.Millisecond, 80*time.Millisecond)
+		if r == ' ' || r == '.' || r == ',' || r == '!' || r == '?' || r == '\n' {
+			pause(65*time.Millisecond, 140*time.Millisecond)
+		} else {
+			pause(20*time.Millisecond, 65*time.Millisecond)
+		}
 	}
 	for i, line := range strings.Split(rest, "\n") {
 		if i > 0 {
@@ -312,7 +409,7 @@ func (b *Browser) Scroll(ctx context.Context, id, ref string, pages float64) (Ta
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
-	if ref != "" {
+	if ref != "" && pages == 0 {
 		if _, _, err := b.point(ctx, t, ref); err != nil {
 			return Tab{}, err
 		}
@@ -331,6 +428,15 @@ func (b *Browser) Scroll(ctx context.Context, id, ref string, pages float64) (Ta
 		return Tab{}, err
 	}
 	w, h := m.CSSLayoutViewport.ClientWidth, m.CSSLayoutViewport.ClientHeight
+	wx, wy := w/2, h/2
+	if ref != "" {
+		// Container scroll: wheel over the target element's centre so modals/drawers scroll.
+		cx, cy, err := b.point(ctx, t, ref)
+		if err != nil {
+			return Tab{}, err
+		}
+		wx, wy = cx, cy
+	}
 	total := pages * h * 0.85
 	const step = 120.0
 	for done := 0.0; done < abs(total); done += step {
@@ -338,7 +444,7 @@ func (b *Browser) Scroll(ctx context.Context, id, ref string, pages float64) (Ta
 		if total < 0 {
 			d = -d
 		}
-		if err := b.mouse(ctx, t, "mouseWheel", w/2, h/2, map[string]any{"deltaX": 0, "deltaY": d}); err != nil {
+		if err := b.mouse(ctx, t, "mouseWheel", wx, wy, map[string]any{"deltaX": 0, "deltaY": d}); err != nil {
 			return Tab{}, err
 		}
 		pause(15*time.Millisecond, 35*time.Millisecond)

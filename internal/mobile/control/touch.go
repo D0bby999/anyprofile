@@ -5,12 +5,36 @@ package control
 import (
 	"context"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
+
+// DoubleTap taps twice on ref or (x, y) with natural 70-110ms spacing.
+func (d *Device) DoubleTap(ctx context.Context, ref string, x, y int) error {
+	d.wake(ctx)
+	if ref != "" {
+		r, err := d.rect(ref)
+		if err != nil {
+			return err
+		}
+		x, y = pointIn(r)
+	}
+	if x < 0 || y < 0 {
+		return apperr.New("mobile_point", "x and y must be on the screen")
+	}
+	if err := d.Tap(ctx, "", x, y); err != nil {
+		return err
+	}
+	time.Sleep(time.Duration(70+rand.IntN(41)) * time.Millisecond)
+	jx := max(0, x+rand.IntN(5)-2)
+	jy := max(0, y+rand.IntN(5)-2)
+	return d.Tap(ctx, "", jx, jy)
+}
 
 // LongPress holds a finger on a ref or a point long enough for Android to
 // open a context menu. 700-900 ms is the reliable range; 3000 ms is the cap.

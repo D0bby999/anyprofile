@@ -14,14 +14,14 @@ import (
 // Target is what to act on. All fields are optional, but at least one must be
 // set. Resolution order: Ref, TestID, Label/Desc, Role+Name, Text, Point.
 type Target struct {
-	Ref    string `json:"ref,omitempty" jsonschema:"element ref from snapshot/find, like e123 or m12"`
-	Text   string `json:"text,omitempty" jsonschema:"visible text, exact first then contains"`
-	Role   string `json:"role,omitempty" jsonschema:"role or class, like button or Button"`
-	Name   string `json:"name,omitempty" jsonschema:"accessible name used with role"`
-	TestID string `json:"testId,omitempty" jsonschema:"data-testid (web) or resource-id (mobile)"`
-	Label  string `json:"label,omitempty" jsonschema:"form label or aria-label"`
-	Desc   string `json:"desc,omitempty" jsonschema:"content description (mobile)"`
-	Point  *Point `json:"point,omitempty" jsonschema:"last resort: absolute screen point"`
+	Ref    string `json:"ref,omitempty" jsonschema:"ref e.g. e12/m12"`
+	Text   string `json:"text,omitempty" jsonschema:"visible text"`
+	Role   string `json:"role,omitempty" jsonschema:"role/class"`
+	Name   string `json:"name,omitempty" jsonschema:"accessible name"`
+	TestID string `json:"testId,omitempty" jsonschema:"data-testid/resource-id"`
+	Label  string `json:"label,omitempty" jsonschema:"label/aria-label"`
+	Desc   string `json:"desc,omitempty" jsonschema:"content-desc"`
+	Point  *Point `json:"point,omitempty" jsonschema:"screen x,y"`
 }
 
 type Point struct {

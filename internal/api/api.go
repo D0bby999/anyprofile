@@ -83,7 +83,9 @@ type Server struct {
 	App         AppBackend
 	AgentManage bool
 	// Traces is where the MCP tool trace JSONL is written; "" disables it.
-	Traces  string
+	Traces string
+	// Flows is where cached self-healing replay flows are stored; "" disables flow persistence.
+	Flows   string
 	traceMu sync.Mutex
 	leases  leaseStore
 }
@@ -129,6 +131,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/sessions/{id}/heartbeat", s.sessionHeartbeat)
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.releaseSession)
 	mux.HandleFunc("GET /v1/sessions/{id}/record", s.sessionRecord)
+	mux.HandleFunc("GET /v1/flows", s.listFlows)
+	mux.HandleFunc("POST /v1/flows", s.saveFlow)
+	mux.HandleFunc("DELETE /v1/flows/{name}", s.deleteFlow)
+	mux.HandleFunc("POST /v1/flows/{name}/run", s.runFlowHTTP)
 	if s.Agent != nil {
 		mux.Handle("/mcp", s.mcpHandler())
 	}

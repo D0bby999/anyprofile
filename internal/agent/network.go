@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
@@ -34,12 +35,62 @@ type Request struct {
 // netLog keeps the newest requests of a tab in memory only. The browser's
 // lock guards it.
 type netLog struct {
-	max   int
-	order []string
-	byID  map[string]*Request
+	max          int
+	order        []string
+	byID         map[string]*Request
+	lastActivity time.Time
 }
 
-func newNetLog(max int) *netLog { return &netLog{max: max, byID: map[string]*Request{}} }
+func newNetLog(max int) *netLog {
+	return &netLog{max: max, byID: map[string]*Request{}, lastActivity: time.Now()}
+}
+
+func (l *netLog) inFlight() int {
+	n := 0
+	for _, id := range l.order {
+		if r := l.byID[id]; r != nil && !r.Done {
+			n++
+		}
+	}
+	return n
+}
+
+type consoleEntry struct {
+	Source string
+	Level  string
+	Text   string
+	URL    string
+}
+
+type consoleLog struct {
+	max     int
+	entries []consoleEntry
+}
+
+func newConsoleLog(max int) *consoleLog { return &consoleLog{max: max} }
+
+func (c *consoleLog) add(params json.RawMessage) {
+	var p struct {
+		Entry struct {
+			Source string `json:"source"`
+			Level  string `json:"level"`
+			Text   string `json:"text"`
+			URL    string `json:"url"`
+		} `json:"entry"`
+	}
+	if json.Unmarshal(params, &p) != nil || p.Entry.Text == "" {
+		return
+	}
+	c.entries = append(c.entries, consoleEntry{
+		Source: p.Entry.Source,
+		Level:  p.Entry.Level,
+		Text:   p.Entry.Text,
+		URL:    p.Entry.URL,
+	})
+	if len(c.entries) > c.max {
+		c.entries = c.entries[len(c.entries)-c.max:]
+	}
+}
 
 func (l *netLog) add(method string, params json.RawMessage) {
 	var p struct {
@@ -60,6 +111,7 @@ func (l *netLog) add(method string, params json.RawMessage) {
 		return
 	}
 	r := l.byID[p.RequestID]
+	l.lastActivity = time.Now()
 	switch method {
 	case "Network.requestWillBeSent":
 		if strings.HasPrefix(p.Request.URL, "data:") {
@@ -209,4 +261,51 @@ func (b *Browser) ResponseBody(ctx context.Context, id, requestID string, offset
 		out += fmt.Sprintf("\n… %d more bytes; call response_body with offset=%d.", len(data)-end, end)
 	}
 	return out, nil
+}
+
+// ConsoleErrors reports browser log errors/warnings (from Log.entryAdded,
+// without enabling Runtime) and failed or >=400 HTTP requests in this tab.
+func (b *Browser) ConsoleErrors(ctx context.Context, id string, limit int) (string, error) {
+	t, err := b.tab(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	b.mu.Lock()
+	var logLines []string
+	if t.logs != nil {
+		for _, e := range t.logs.entries {
+			if e.Level == "error" || e.Level == "warning" {
+				line := fmt.Sprintf("[%s/%s] %s", e.Level, e.Source, clean(e.Text))
+				if e.URL != "" {
+					line += " (" + e.URL + ")"
+				}
+				logLines = append(logLines, line)
+			}
+		}
+	}
+	var netLines []string
+	for _, rid := range t.net.order {
+		r := t.net.byID[rid]
+		if r == nil {
+			continue
+		}
+		if r.Failed != "" {
+			netLines = append(netLines, fmt.Sprintf("[net/failed] %s %s (%s)", r.Method, r.URL, r.Failed))
+		} else if r.Status >= 400 {
+			netLines = append(netLines, fmt.Sprintf("[http/%d] %s %s", r.Status, r.Method, r.URL))
+		}
+	}
+	b.mu.Unlock()
+
+	all := append(logLines, netLines...)
+	if len(all) > limit {
+		all = all[len(all)-limit:]
+	}
+	if len(all) == 0 {
+		return "No console or HTTP errors recorded in this tab.", nil
+	}
+	return strings.Join(all, "\n") + "\n", nil
 }

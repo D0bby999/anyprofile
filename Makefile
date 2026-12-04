@@ -12,7 +12,11 @@ MOBILE_RUNTIME ?= $(HOME)/Library/Application Support/AnyProfile/mobile/runtime
 BENCH_RUNS     ?= 3
 BENCH_OUT      ?= build/mobile-bench
 
-.PHONY: dev build build-windows fury-config anyprofile-view test test-integration lint mobile-bench mobile-faststart
+.PHONY: dev build build-windows fury-config anyprofile-view cli test test-integration lint mobile-bench mobile-faststart
+
+cli:
+	@mkdir -p build
+	go build -o build/anyprofile-cli ./cmd/anyprofile-cli
 
 fury-config:
 	cd tools/fury-config && cargo build --release --locked

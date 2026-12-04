@@ -23,11 +23,8 @@ func (b *Browser) Hover(ctx context.Context, id, ref string) (Tab, error) {
 	if err != nil {
 		return Tab{}, err
 	}
-	for i := 1; i <= 3; i++ {
-		f := float64(i) / 3
-		if err := b.mouse(ctx, t, "mouseMoved", x*f, y*f, nil); err != nil {
-			return Tab{}, err
-		}
+	if err := b.moveMouse(ctx, t, x, y, nil); err != nil {
+		return Tab{}, err
 	}
 	pause(150*time.Millisecond, 300*time.Millisecond)
 	return b.describe(ctx, t), nil
@@ -81,7 +78,7 @@ func (b *Browser) RightClick(ctx context.Context, id, ref string) (Tab, error) {
 	if err != nil {
 		return Tab{}, err
 	}
-	if err := b.mouse(ctx, t, "mouseMoved", x, y, nil); err != nil {
+	if err := b.moveMouse(ctx, t, x, y, nil); err != nil {
 		return Tab{}, err
 	}
 	if err := b.mouse(ctx, t, "mousePressed", x, y, map[string]any{"button": "right", "buttons": 2, "clickCount": 1}); err != nil {

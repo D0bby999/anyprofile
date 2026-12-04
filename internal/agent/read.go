@@ -97,3 +97,67 @@ func (b *Browser) callOn(ctx context.Context, t *tab, ref, fn string, args []any
 	}
 	return json.Unmarshal(r.Result.Value, out)
 }
+
+const extractJS = `function(sel, attrs, limit) {
+  const root = this === window || this === undefined ? document : this;
+  let els;
+  try { els = [...root.querySelectorAll(sel)]; } catch (e) { return {error: String(e)}; }
+  const out = [];
+  for (const el of els.slice(0, limit)) {
+    const item = {
+      tag: (el.tagName || '').toLowerCase(),
+      text: (el.innerText ?? el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 500)
+    };
+    if (Array.isArray(attrs) && attrs.length) {
+      const a = {};
+      for (const name of attrs) {
+        const v = el.getAttribute ? el.getAttribute(name) : null;
+        if (v !== null) a[name] = String(v).slice(0, 1000);
+      }
+      if (Object.keys(a).length) item.attrs = a;
+    }
+    out.push(item);
+  }
+  return {total: els.length, items: out};
+}`
+
+// Extract runs a read-only CSS selector query in the isolated world and
+// returns clean JSON of matched elements' tag, text, and requested attributes.
+func (b *Browser) Extract(ctx context.Context, id, ref, selector string, attrs []string, limit int) (string, error) {
+	t, err := b.tab(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(selector) == "" {
+		return "", fmt.Errorf("selector is required")
+	}
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	var v struct {
+		Error string `json:"error"`
+		Total int    `json:"total"`
+		Items []any  `json:"items"`
+	}
+	if ref == "" {
+		selJSON, _ := json.Marshal(selector)
+		attrsJSON, _ := json.Marshal(attrs)
+		expr := fmt.Sprintf("(%s).call(undefined, %s, %s, %d)", extractJS, selJSON, attrsJSON, limit)
+		if err := b.evalJSON(ctx, t, expr, &v); err != nil {
+			return "", err
+		}
+	} else if err := b.callOn(ctx, t, ref, extractJS, []any{selector, attrs, limit}, &v); err != nil {
+		return "", err
+	}
+	if v.Error != "" {
+		return "", fmt.Errorf("invalid selector: %s", v.Error)
+	}
+	out, err := json.MarshalIndent(map[string]any{"total": v.Total, "items": v.Items}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	if len(out) > MaxText {
+		out = out[:MaxText]
+	}
+	return string(out) + "\n", nil
+}

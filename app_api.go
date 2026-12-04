@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +43,49 @@ type APIStatus struct {
 // apiBackend lets the API drive the service without knowing about Wails.
 type apiBackend struct{ svc *service.Service }
 
+// ResolveSecret implements api.VaultResolver so MCP agents can type stored
+// account logins, passwords, or live 2FA TOTP codes via vault:/totp: placeholders
+// without ever exposing raw secrets into the LLM context.
+func (b apiBackend) ResolveSecret(profileID, site, field string) (string, error) {
+	p, err := b.svc.Store.GetProfile(profileID)
+	if err != nil {
+		return "", err
+	}
+	targetSite := strings.ToLower(strings.TrimSpace(site))
+	if targetSite == "" {
+		if len(p.Accounts) == 1 {
+			targetSite = p.Accounts[0].Site
+		} else {
+			return "", fmt.Errorf("vault placeholder requires site name (profile has %d accounts); use vault:<site>:%s", len(p.Accounts), field)
+		}
+	}
+	switch field {
+	case "login":
+		a, err := b.svc.Store.Account(profileID, targetSite)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(a.Login) == "" {
+			return "", fmt.Errorf("no login saved for %s", targetSite)
+		}
+		return a.Login, nil
+	case "password":
+		pw, err := b.svc.AccountPassword(profileID, targetSite)
+		if err != nil {
+			return "", err
+		}
+		return string(pw), nil
+	case "totp":
+		code, err := b.svc.TOTPCode(profileID, targetSite)
+		if err != nil {
+			return "", err
+		}
+		return code.Code, nil
+	default:
+		return "", fmt.Errorf("unknown vault field %q (use login, password, or totp)", field)
+	}
+}
+
 func (b apiBackend) Profiles() ([]api.Profile, error) {
 	rows, err := b.svc.LiveProfiles()
 	if err != nil {
@@ -76,6 +120,14 @@ func (b apiBackend) Pipe(id string) (agent.Conn, bool) {
 func (b apiBackend) Stop(id string) error {
 	b.svc.Log.Info("api asked to stop", "profile", id)
 	return b.svc.Launcher.Stop(id)
+}
+
+func (b apiBackend) Show(id string) error {
+	b.svc.Log.Info("api asked to show", "profile", id)
+	if !b.svc.Launcher.Focus(id) {
+		return apperr.New("agent_show_failed", "could not show profile window")
+	}
+	return nil
 }
 
 // apiMobile lets agents drive mobile devices through the service.
@@ -128,6 +180,51 @@ func (m apiMobile) MobileControl(id string) (api.DeviceControl, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+func (m apiMobile) RotateMobile(ctx context.Context, id, orientation string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(orientation)) {
+	case "auto":
+		return false, m.svc.SetMobileOrientation(ctx, id, "auto")
+	case "landscape":
+		return true, m.svc.SetMobileOrientation(ctx, id, "landscape")
+	case "portrait":
+		return false, m.svc.SetMobileOrientation(ctx, id, "portrait")
+	default:
+		if err := m.svc.RotateMobileDevice(ctx, id); err != nil {
+			return false, err
+		}
+		if c, err := m.svc.MobileControl(id); err == nil {
+			if st, serr := c.CurrentApp(ctx); serr == nil {
+				return st.Orientation == "landscape", nil
+			}
+		}
+		return true, nil
+	}
+}
+
+func (m apiMobile) ConfigureMobileAFK(ctx context.Context, id, perfMode string, keepAlive *bool, hideToAFK bool) (string, error) {
+	var parts []string
+	if perfMode != "" {
+		if err := m.svc.SetMobilePerfMode(perfMode); err != nil {
+			return "", err
+		}
+		parts = append(parts, "perf_mode="+perfMode)
+	}
+	if keepAlive != nil {
+		m.svc.SetMobileKeepAlive(id, *keepAlive)
+		parts = append(parts, "keep_alive="+strconv.FormatBool(*keepAlive))
+	}
+	if hideToAFK {
+		if err := m.svc.SendMobileToAFK(ctx, id); err != nil {
+			return "", err
+		}
+		parts = append(parts, "hidden_to_afk=true")
+	}
+	if len(parts) == 0 {
+		return "No AFK settings changed.", nil
+	}
+	return "Updated AFK: " + strings.Join(parts, ", ") + ".", nil
 }
 
 func (m apiMobile) proxyCountry(proxyID string) string {
@@ -343,6 +440,28 @@ func (a apiAPK) APKControl(pkg string) (api.DeviceControl, error) {
 	return a.svc.APKControl(pkg)
 }
 
+func (a apiAPK) RotateAPK(ctx context.Context, pkg, orientation string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(orientation)) {
+	case "landscape":
+		return true, a.svc.SetAPKOrientation(pkg, "landscape")
+	case "portrait":
+		return false, a.svc.SetAPKOrientation(pkg, "portrait")
+	default:
+		// Toggle based on current foreground screen geometry if available.
+		landscape := true
+		if c, err := a.svc.APKControl(pkg); err == nil {
+			if st, serr := c.CurrentApp(ctx); serr == nil && st.Orientation == "landscape" {
+				landscape = false
+			}
+		}
+		ori := "portrait"
+		if landscape {
+			ori = "landscape"
+		}
+		return landscape, a.svc.SetAPKOrientation(pkg, ori)
+	}
+}
+
 func (a apiAPK) AddAPK(ctx context.Context, in api.APKCreate) (api.APKApp, error) {
 	rec, err := a.svc.AddAPK(ctx, service.APKInput{
 		FilePath: in.FilePath, Label: in.Label, ProxyID: in.ProxyID,
@@ -415,6 +534,7 @@ func (a *App) restartAPI() {
 	srv.Uploads, srv.Recipes = a.svc.Dirs.Uploads(), a.svc.Dirs.Recipes()
 	srv.ProRecipes = pro.Recipes(a.svc.Dirs.Pro())
 	srv.Traces = filepath.Join(a.svc.Dirs.Logs(), "traces")
+	srv.Flows = filepath.Join(filepath.Dir(a.svc.Dirs.Uploads()), "flows")
 	if a.svc.Mobile != nil {
 		srv.Mobile = apiMobile{a.svc}
 		srv.APK = apiAPK{a.svc}

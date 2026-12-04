@@ -182,20 +182,21 @@ func (b *Browser) attach(ctx context.Context, targetID string) (*tab, error) {
 	if err := b.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": targetID, "flatten": true}, &r); err != nil {
 		return nil, err
 	}
-	t = &tab{targetID: targetID, session: r.SessionID, net: newNetLog(maxRequests)}
+	t = &tab{targetID: targetID, session: r.SessionID, net: newNetLog(maxRequests), logs: newConsoleLog(100)}
 	b.mu.Lock()
 	b.tabs[targetID] = t
 	b.mu.Unlock()
 	// Network events start the log. Page reports browser dialogs, which
 	// otherwise block the page and every call after them; like Network it
-	// leaves nothing a page script can see. Runtime stays off: a page can
-	// notice that one.
+	// leaves nothing a page script can see. Log.enable reports browser/security
+	// console entries without enabling Runtime (which pages can detect).
 	if err := b.call(ctx, t.session, "Network.enable", map[string]any{}, nil); err != nil {
 		return nil, err
 	}
 	if err := b.call(ctx, t.session, "Page.enable", map[string]any{}, nil); err != nil {
 		return nil, err
 	}
+	_ = b.call(ctx, t.session, "Log.enable", map[string]any{}, nil)
 	return t, nil
 }
 
@@ -473,6 +474,34 @@ func (b *Browser) evalJSON(ctx context.Context, t *tab, expr string, out any) er
 		return json.Unmarshal(r.Result.Value, out)
 	}
 	return fmt.Errorf("page script: no context")
+}
+
+// WaitForNetworkIdle waits until the tab has no in-flight network requests for
+// at least quiet (default 500ms), up to timeout.
+func (b *Browser) WaitForNetworkIdle(ctx context.Context, id string, quiet, timeout time.Duration) (Tab, error) {
+	t, err := b.tab(ctx, id)
+	if err != nil {
+		return Tab{}, err
+	}
+	if quiet <= 0 {
+		quiet = 500 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for {
+		b.mu.Lock()
+		inFlight := t.net.inFlight()
+		idleFor := time.Since(t.net.lastActivity)
+		b.mu.Unlock()
+		if inFlight == 0 && idleFor >= quiet {
+			return b.describe(ctx, t), nil
+		}
+		select {
+		case <-ctx.Done():
+			return b.describe(ctx, t), nil
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
 }
 
 // WaitFor waits until text shows on the page (or, with gone, until it is no
