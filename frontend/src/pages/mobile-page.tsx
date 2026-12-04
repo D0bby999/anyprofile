@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Api, mobile as mobileModels, onEngineProgress, openExternal, service, type EngineProgress } from '../api'
 import { language, t } from '../i18n'
-import { errorText, fold, relativeTime } from '../lib/format'
+import { errorText, fold, relativeTime, sinceSpan } from '../lib/format'
 import { countryFlag, countryName } from '../lib/flags'
 import { groupOf, mergeOrder, moveTo, rank } from '../lib/profile-order'
 import { rangeSelect } from '../lib/selection'
@@ -25,7 +25,7 @@ import { useConfirm } from '../components/confirm'
 import { useRowDrag } from '../components/use-row-drag'
 import { PopMenu } from '../components/pop-menu'
 
-type Props = { mobile: ReturnType<typeof useMobile>; onOpenPro: () => void; onOpenSettings: () => void }
+type Props = { mobile: ReturnType<typeof useMobile>; createSeq?: number; onOpenPro: () => void; onOpenSettings: () => void }
 
 const busyStates = ['provisioning', 'starting', 'stopping', 'working']
 const installReasons = ['anymobile_runtime_missing', 'anymobile_image_missing']
@@ -61,7 +61,7 @@ function writeMobileOrder(order: string[]) {
 
 /** Android devices: an AnyProfile Pro feature. Without Pro the page explains
  *  it, and a lapsed subscription still lists, backs up and deletes devices. */
-export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
+export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }: Props) {
   const { rows, avail, error, setError, reload } = mobile
   const [proxies, setProxies] = useState<service.ProxyRow[]>([])
   const [editing, setEditing] = useState<'new' | null>(null)
@@ -206,11 +206,38 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
   useEffect(() => { Api.ListProxies().then((p) => setProxies(p ?? [])).catch(() => {}) }, [rows])
 
   const canUse = !!avail?.pro && !!avail?.ready
+  const lastCreateSeq = useRef(createSeq)
+  useEffect(() => {
+    if (createSeq === lastCreateSeq.current) return
+    lastCreateSeq.current = createSeq
+    if (canUse) setEditing('new')
+    else if (avail && !avail.pro) onOpenPro()
+  }, [createSeq, canUse, avail, onOpenPro])
   const canOpen = (_r: service.MobileRow) => canUse
   // Nothing installed and nothing in the signed list: the runtime is not out yet.
   const unpublished = !!avail?.install && !avail.install.runtime.installed && !avail.install.runtime.latest
   const update = avail?.engines?.find((st) => st.canUpdate) ?? (avail?.install?.canUpdate ? avail.install : undefined)
   const needsEngineUpdate = !!avail?.pro && avail.ready && !!update
+  const proxyCell = (r: service.MobileRow) => {
+    if (!r.proxyId) return <span className="cellproxy muted"><Icon name="direct" className="icon sm" />{t.common.direct}</span>
+    const p = proxies.find((x) => x.id === r.proxyId)
+    if (!p) return <span className="cellproxy muted"><Icon name="proxy" className="icon sm" />…</span>
+    const flag = countryFlag(p.country)
+    const errText = p.failedAt ? (r.state === 'running' ? t.mobile.proxyDown : t.proxies.failed) : ''
+    return (
+      <span className="cellproxy">
+        <span className={`cc${p.failedAt ? ' danger' : ''}`} title={p.country ? countryName(p.country) : undefined}>
+          {flag && <span className="cc-flag" aria-hidden="true">{flag}</span>}
+          {p.country || '?'}
+        </span>
+        <span>
+          {p.exitIp ? <span className="mono selectable">{p.exitIp}</span> : <span className="faint">{t.proxies.unchecked}</span>}
+          <small className={errText ? 'danger' : undefined} title={p.label}>{errText || p.label}</small>
+        </span>
+      </span>
+    )
+  }
+
   const proxyLabel = (r: service.MobileRow) => {
     if (!r.proxyId) return <span className="proxy-pill"><Icon name="direct" className="icon xs" /><span className="faint">{t.common.direct}</span></span>
     const p = proxies.find((x) => x.id === r.proxyId)
@@ -349,6 +376,7 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
   }
 
   const runningRows = rows.filter((r) => r.state === 'running')
+  const runningSig = rows.map((r) => `${r.id}:${r.state}:${r.afkBackground ? 1 : 0}:${r.landscape ? 1 : 0}`).join('|')
 
   const refreshHostStats = () => {
     Api.MobileHostStats?.().then((st) => { if (st && st.totalRamMb > 0) setHostStats(st) }).catch(() => {})
@@ -358,6 +386,10 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
     const timer = window.setInterval(refreshHostStats, 4000)
     return () => window.clearInterval(timer)
   }, [])
+  // Keep top governor stats bar locked in sync with every start/stop/AFK/rotate change.
+  useEffect(() => {
+    refreshHostStats()
+  }, [runningSig])
 
   const setPerfMode = async (mode: 'normal' | 'eco' | 'afk') => {
     if (!hostStats) return
@@ -414,6 +446,7 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
     const model = modelOf(r.identityJson)
     const lastOpen = r.lastOpenAt ? relativeTime(r.lastOpenAt) : t.mobile.never
     const proxy = proxyLabel(r)
+    const assignedProxy = r.proxyId ? proxies.find((x) => x.id === r.proxyId) : undefined
     const cls = [selected.has(r.id) && 'selected', isActive && 'active', running && 'running',
       (card ? draggedCard?.id === r.id : dragging === r.id) && 'dragging'].filter(Boolean).join(' ')
     const details = () => setActiveId((cur) => (cur === r.id ? null : r.id))
@@ -437,10 +470,13 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
     const tags = r.tags.map((tag) => <span key={tag} className={card ? 'chip mumu-tag' : 'tag'}>
       {card && <span className="tagdot" style={{ background: `var(--tag-${tagColor(tag)})` }} />}{tag}
     </span>)
-    const status = <span role={phase ? 'status' : undefined} className="mobile-device-status">
-      <span className={`mobile-state-dot${running ? ' is-running' : working ? ' is-busy' : ''}`} />
-      {phase || t.mobile.state[r.state] || r.state}
-    </span>
+    const statusChip = running ? (!r.lastOpenAt && <span className="chip ok"><span className="dot" />{t.mobile.state.running}</span>)
+      : working ? <span role={phase ? 'status' : undefined} className="chip warn"><span className="dot" />{phase || t.mobile.state[r.state] || r.state}</span>
+        : r.error ? <span className="chip danger" title={r.error}><span className="dot" />{t.mobile.state.error}</span>
+          : <span className="chip">{t.mobile.state[r.state] || r.state}</span>
+    const statusTime = running && r.lastOpenAt
+      ? <span className="lastopen running"><span className="live on" />{t.profiles.runningFor(sinceSpan(r.lastOpenAt))}</span>
+      : !running ? <span className="lastopen muted" title={r.lastOpenAt || undefined}>{lastOpen}</span> : null
     const error = r.error && <small className="danger mobile-device-error">{r.error}</small>
     const specs = t.mobile.deviceSpecs(r.cpus, r.ramMb / 1024)
     const actions = card ? <>
@@ -448,14 +484,9 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
         <button type="button" className="iconbtn sm mumu-quick-btn" aria-label={t.mobile.show}
           title={t.mobile.show} disabled={working}
           onClick={() => run(r.id, () => Api.ShowMobileDevice(r.id))}><Icon name="monitor" /></button>
-        <button type="button" className="iconbtn sm mumu-quick-btn" aria-label={t.mobile.rotate}
-          title={t.mobile.rotate} disabled={working}
-          onClick={() => rotateDevice(r.id)}><Icon name="rotate" /></button>
         <button type="button" className={`iconbtn sm mumu-quick-btn${r.afkBackground ? ' on' : ''}`} aria-label={t.mobile.afkBg}
           title={t.mobile.afkBg} disabled={working}
           onClick={() => sendToAfk(r.id)}><Icon name="moon" /></button>
-        <button type="button" className="iconbtn sm mumu-quick-btn" disabled={working}
-          onClick={() => installApps(r.id)} aria-label={t.mobile.installApps} title={t.mobile.installApps}><Icon name="download" /></button>
       </>}
       <button type="button" className={`mumu-power-btn ${stopping ? 'is-stop' : 'is-play'}${working ? ' busy' : ''}`}
         aria-label={stopping ? t.mobile.close : t.mobile.open} title={stopping ? t.mobile.close : t.mobile.open}
@@ -476,13 +507,8 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
         onTrash={() => trash(r)} />
     </> : <>
       <button type="button" className={`iconbtn sm${running ? '' : ' slot'}`} aria-label={t.mobile.show}
-        title={running ? t.mobile.show : undefined} disabled={!running || working} aria-hidden={!running || undefined}
+        title={running ? t.mobile.show : undefined} disabled={!running || working} aria-hidden={!running || undefined} tabIndex={running ? undefined : -1}
         onClick={() => run(r.id, () => Api.ShowMobileDevice(r.id))}><Icon name="monitor" /></button>
-      {running && (
-        <button type="button" className="iconbtn sm" aria-label={t.mobile.rotate}
-          title={t.mobile.rotate} disabled={working}
-          onClick={() => rotateDevice(r.id)}><Icon name="rotate" /></button>
-      )}
       <MobileRowMenu row={r} running={running} busy={working} recording={recording.has(r.id)}
         onRotate={() => rotateDevice(r.id)} onAfk={() => sendToAfk(r.id)}
         onAurora={() => installAurora(r.id)} onApps={() => installApps(r.id)}
@@ -497,7 +523,11 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
       <button type="button" className={`btn sm actbtn ${stopping ? 'stop' : 'open'}${working ? ' busy' : ''}`}
         aria-busy={working} disabled={working || (!stopping && !canOpen(r))}
         onClick={() => stopping ? run(r.id, () => Api.StopMobileDevice(r.id)) : open(r)}>
-        <Icon name={working ? 'refresh' : stopping ? 'stop' : 'play'} className="icon sm" />{stopping ? t.mobile.close : t.mobile.open}
+        <Icon name={working ? 'refresh' : stopping ? 'stop' : 'play'} className="icon sm" />
+        <span className="actlabel">
+          <span className={stopping ? 'off' : undefined} aria-hidden={stopping || undefined}>{t.mobile.open}</span>
+          <span className={stopping ? undefined : 'off'} aria-hidden={!stopping || undefined}>{t.mobile.close}</span>
+        </span>
       </button>
     </>
     if (card) {
@@ -552,21 +582,43 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
         <div className="row mobile-actions mumu-card-actions">{actions}</div>
       </div>
     }
-    return <tr key={r.id} data-id={r.id} className={cls} onClick={onClick} aria-current={isActive || undefined}
+    const specLine = [specs, model].filter(Boolean).join(' · ')
+    return <tr key={r.id} data-id={r.id} className={cls || undefined} onClick={onClick} aria-current={isActive ? 'true' : undefined}
+      onDoubleClick={(e) => { if (!(e.target as Element).closest(CONTROLS)) (running ? run(r.id, () => Api.ShowMobileDevice(r.id)) : !working && canOpen(r) && open(r)) }}
       onPointerDown={(e) => { if (!(e.target as Element).closest(CONTROLS) || (e.target as Element).closest('.grip')) press(e, r.id) }}>
       <td className="col-check">{checkbox}</td>
-      <td className="col-no"><span className="serialcell">{grip}{i + 1}</span></td>
+      <td className="col-no"><span className="serialcell">{grip}{i + 1}{pin}</span></td>
       <td className="cellname">
-        <div className="mobile-list-title">{name}{pin}</div>
-        <span className="sub"><span>{specs}</span>{model && <span>{model}</span>}{r.withGms && <span>Google Play</span>}{r.landscape && <span>{t.mobile.oriLandscape}</span>}{r.afkBackground && <span className="chip ok">{t.mobile.afkBgShort}</span>}{tags}</span>
-        <div className="mobile-proxy-inline">{proxy}</div>
-        <span className="mobile-state-inline">{status}</span>
+        <div className="mobile-list-title">{name}<span className="mobile-state-inline"><span className={`mobile-state-dot${running ? ' is-running' : working ? ' is-busy' : ''}`} /></span></div>
+        <span className="sub">
+          {assignedProxy && (
+            <span className="proxy-inline" title={`${t.mobile.colProxy}: ${assignedProxy.label}`}>
+              {assignedProxy.country && (
+                <em className="cc" title={countryName(assignedProxy.country)}>
+                  {countryFlag(assignedProxy.country) && <span className="cc-flag" aria-hidden="true">{countryFlag(assignedProxy.country)}</span>}
+                  {assignedProxy.country}
+                </em>
+              )}{assignedProxy.label}
+            </span>
+          )}
+          <span>{specLine}</span>
+          {r.withGms && <span className="chip engine-tag">Play</span>}
+          {tags}
+        </span>
         {error}
       </td>
-      <td className="mobile-proxy">{proxy}</td>
-      <td className="mobile-state">{status}</td>
-      <td className="mobile-last" title={r.lastOpenAt || undefined}>{lastOpen}</td>
-      <td className="col-actions"><div className="row mobile-actions">{actions}</div></td>
+      <td className="col-proxy">{proxyCell(r)}</td>
+      <td className="col-status">
+        <span className="cellstatus">
+          <span className="statuspills">
+            {statusChip}
+            {r.afkBackground && <span className="chip accent">{t.mobile.afkBgShort}</span>}
+            {r.landscape && <span className="chip">{t.mobile.oriLandscape}</span>}
+          </span>
+          {statusTime}
+        </span>
+      </td>
+      <td className="col-actions"><span className="row mobile-actions">{actions}</span></td>
     </tr>
   }
 
@@ -687,7 +739,7 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
         })()}
 
         <div className={`profiles-split mobile-split${active ? ' open' : ''}`}>
-          <section className="card fill" style={{ minHeight: 220 }}>
+          <section className="card fill">
             {rows.length > 0 && <div className={`toolbar mobile-toolbar${selected.size ? ' selecting' : ''}`}>
               {selected.size > 0 ? <div className="row mobile-bulk">
                 <span className="selcount">{t.profiles.selected(selected.size)}</span>
@@ -739,9 +791,8 @@ export function MobilePage({ mobile, onOpenPro, onOpenSettings }: Props) {
                     <th scope="col" className="col-check"><input type="checkbox" checked={allSelected} onChange={toggleAll} aria-label={t.profiles.selectAll(visibleRows.length)} /></th>
                     <th scope="col" className="col-no">{t.profiles.colNo}</th>
                     <th scope="col">{t.mobile.colName}</th>
-                    <th scope="col" className="mobile-proxy">{t.mobile.colProxy}</th>
-                    <th scope="col" className="mobile-state">{t.mobile.colState}</th>
-                    <th scope="col" className="mobile-last">{t.mobile.colLastOpen}</th>
+                    <th scope="col" className="col-proxy">{t.mobile.colProxy}</th>
+                    <th scope="col" className="col-status">{t.mobile.colState}</th>
                     <th scope="col" className="col-actions" />
                   </tr></thead>
                   <tbody ref={body}>{visibleRows.map(renderDevice)}</tbody>

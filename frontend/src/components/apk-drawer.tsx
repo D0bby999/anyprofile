@@ -80,7 +80,6 @@ export function ApkDrawer({
         </div>
         <div className="drawer-actions">
           <span className="chip">{app.abis?.length ? app.abis[0] : t.apk.universalAbi}</span>
-          {app.shortcutPath && <span className="chip ok">{t.apk.shortcutCreated}</span>}
           <span className="spacer" />
           {hostRunning && onCloseApp && (
             <button

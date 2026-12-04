@@ -22,7 +22,10 @@ export function useMobile() {
   useEffect(() => onMobileChanged((info) => {
     setPhases((cur) => ({ ...cur, [info.deviceId]: info.state === 'starting' ? info.phase ?? '' : '' }))
     setRows((cur) => cur.map((r) => (r.id !== info.deviceId ? r : service.MobileRow.createFrom({
-      ...r, state: info.state, error: info.error ?? '',
+      ...r,
+      state: info.state,
+      error: info.error ?? '',
+      afkBackground: info.state === 'stopped' ? false : r.afkBackground,
     }))))
   }), [])
 

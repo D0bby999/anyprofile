@@ -11,37 +11,43 @@ import { EmptyState } from '../components/empty-state'
 import { Icon } from '../components/icons'
 import { NewApkDialog, type PendingStoreConfig } from '../components/new-apk-dialog'
 import { PageHead } from '../components/page-head'
+import { PopMenu } from '../components/pop-menu'
 import { useConfirm } from '../components/confirm'
 import { useToast } from '../components/toast'
 
 type Props = {
   mobile: ReturnType<typeof useMobile>
+  createSeq?: number
   onOpenPro: () => void
   onOpenMobile: () => void
   onChanged?: () => void
 }
 
-type OriFilter = 'all' | 'portrait' | 'landscape'
-
 /** Standalone Android APK apps: an AnyProfile Pro feature with its own background Android host. */
-export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
+export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChanged }: Props) {
   const { avail } = mobile
   const [apps, setApps] = useState<store.MobileAPK[]>([])
   const [proxies, setProxies] = useState<service.ProxyRow[]>([])
   const [query, setQuery] = useState('')
-  const [oriFilter, setOriFilter] = useState<OriFilter>('all')
   const [activePkg, setActivePkg] = useState<string | null>(null)
+  const [editingPkg, setEditingPkg] = useState<string | null>(null)
+  const [editingLabel, setEditingLabel] = useState('')
   const [busyPkg, setBusyPkg] = useState('')
   const [hostBusy, setHostBusy] = useState(false)
   const [hostStats, setHostStats] = useState<mobileModels.HostStats | null>(null)
   const [apkHost, setApkHost] = useState<service.APKHostInfo | null>(null)
+  const [hostMenuOpen, setHostMenuOpen] = useState(false)
+  const hostMenuBtn = useRef<HTMLButtonElement>(null)
   const [error, setError] = useState('')
 
   // Unified New APK modal + Aurora Store auto-sync watcher.
   const [newOpen, setNewOpen] = useState(false)
   const [multiAccApp, setMultiAccApp] = useState<store.MobileAPK | null>(null)
+  const [multiAccName, setMultiAccName] = useState('')
   const [multiAccCount, setMultiAccCount] = useState(3)
   const [multiAccGms, setMultiAccGms] = useState(true)
+  const [multiAccMode, setMultiAccMode] = useState<'clean' | 'clone'>('clean')
+  const [multiAccAutoProxy, setMultiAccAutoProxy] = useState(true)
   const [multiAccBusy, setMultiAccBusy] = useState(false)
   const [storeWatching, setStoreWatching] = useState(false)
   const [syncing, setSyncing] = useState(false)
@@ -143,7 +149,8 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
     if (!multiAccApp || multiAccBusy) return
     setMultiAccBusy(true)
     try {
-      const created = await Api.CloneAPKToMobile(multiAccApp.package, multiAccApp.label, multiAccCount, multiAccGms)
+      const base = multiAccName.trim() || multiAccApp.label
+      const created = await Api.CloneAPKToMobile(multiAccApp.package, base, multiAccCount, multiAccGms, multiAccMode, multiAccAutoProxy)
       toast.success(t.apk.multiAccDone(created?.length ?? multiAccCount))
       setMultiAccApp(null)
       onOpenMobile()
@@ -293,11 +300,19 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
     }
   }, [storeWatching, syncFromStore])
 
-  const openNewDialog = () => {
+  const openNewDialog = useCallback(() => {
     setError('')
     setNewOpen(true)
     void syncFromStore(false)
-  }
+  }, [syncFromStore])
+
+  const lastCreateSeq = useRef(createSeq)
+  useEffect(() => {
+    if (createSeq === lastCreateSeq.current) return
+    lastCreateSeq.current = createSeq
+    if (canUse) openNewDialog()
+    else if (avail && !avail.pro) onOpenPro()
+  }, [createSeq, canUse, avail, onOpenPro, openNewDialog])
 
   const handleStoreOpened = async (cfg: PendingStoreConfig) => {
     pendingStoreCfgRef.current = cfg
@@ -322,7 +337,6 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
   const visible = useMemo(() => {
     const q = fold(query.trim())
     return apps.filter((a) => {
-      if (oriFilter !== 'all' && a.orientation !== oriFilter) return false
       if (!q) return true
       const p = a.proxyId ? proxyById.get(a.proxyId) : undefined
       return (
@@ -333,7 +347,7 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
         fold(p?.country || '').includes(q)
       )
     })
-  }, [apps, query, oriFilter, proxyById])
+  }, [apps, query, proxyById])
 
   const renderProxy = (proxyId: string) => {
     if (!proxyId) {
@@ -377,9 +391,19 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
     }
   }
 
-  const changeOrientation = async (pkg: string, orientation: string) => {
+  const saveInlineRename = async (app: store.MobileAPK) => {
+    const next = editingLabel.trim()
+    setEditingPkg(null)
+    if (!next || next === app.label) return
     try {
-      await Api.SetAPKOrientation(pkg, orientation)
+      await Api.UpdateAPK(service.APKUpdate.createFrom({
+        package: app.package,
+        label: next,
+        orientation: app.orientation || 'auto',
+        proxyId: app.proxyId || '',
+        notes: app.notes || '',
+        identityTemplate: '',
+      }))
       reload()
     } catch (e) {
       toast.error(errorText(e))
@@ -400,20 +424,18 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
   }
 
   const remove = async (app: store.MobileAPK) => {
-    const ok = await confirm({
-      title: t.apk.removeTitle(app.label),
-      body: t.apk.removeBody,
-      confirm: t.apk.remove,
-      danger: true,
-    })
-    if (!ok) return
     setBusyPkg(app.package)
     try {
-      await Api.DeleteAPK(app.package, true)
+      await Api.TrashAPK(app.package)
       storeBaselineRef.current.add(app.package)
       setDetected((cur) => cur.filter((x) => x.package !== app.package))
       if (activePkg === app.package) setActivePkg(null)
-      toast.success(t.apk.removed(app.label))
+      toast.success(t.apk.trashed(app.label), {
+        label: t.common.undo,
+        run: () => {
+          Api.RestoreAPK(app.package).then(reload).catch((e) => toast.error(errorText(e)))
+        },
+      })
       reload()
     } catch (e) {
       toast.error(errorText(e))
@@ -510,42 +532,76 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                     )
                   })}
                 </div>
-                {apkHost && (
-                  <>
-                    <span className="mobile-gov-sep" aria-hidden="true" />
-                    <div className="seg mobile-perf-seg" role="group" aria-label="APK Host profile">
-                      <button type="button" disabled={hostBusy} aria-pressed={(apkHost.profile || 'light') === 'light'}
-                        onClick={() => updateHostProfile('light')}>{t.apk.hostProfileLight}</button>
-                      <button type="button" disabled={hostBusy} aria-pressed={apkHost.profile === 'game'}
-                        onClick={() => updateHostProfile('game')}>{t.apk.hostProfileGame}</button>
-                    </div>
-                    <button type="button" className="mobile-gov-toggle" disabled={hostBusy} aria-pressed={!!apkHost.keepRunning}
-                      title={t.apk.hostKeepAliveTip} onClick={toggleHostKeepAlive}>
-                      <span className="mobile-gov-dot" aria-hidden="true" />{t.apk.hostKeepAlive}
+                <button
+                  ref={hostMenuBtn}
+                  type="button"
+                  className="mobile-gov-toggle"
+                  aria-haspopup="menu"
+                  aria-expanded={hostMenuOpen}
+                  onClick={() => setHostMenuOpen((v) => !v)}
+                >
+                  <Icon name="settings" className="icon xs" />
+                  <span>{apkHost ? (apkHost.profile === 'game' ? t.apk.hostProfileGame : t.apk.hostProfileLight) : t.apk.hostOptions}</span>
+                  <Icon name="sortDown" className="icon xs" />
+                </button>
+                <PopMenu anchor={hostMenuBtn} open={hostMenuOpen} onClose={() => setHostMenuOpen(false)} className="viewmenu">
+                  {apkHost && (
+                    <>
+                      <span className="menulabel">{t.apk.hostProfileLabel}</span>
+                      <button type="button" role="menuitemradio" disabled={hostBusy}
+                        aria-checked={(apkHost.profile || 'light') === 'light'}
+                        onClick={() => { setHostMenuOpen(false); updateHostProfile('light') }}>
+                        <Icon name="check" className={`icon sm${(apkHost.profile || 'light') === 'light' ? '' : ' invisible'}`} />
+                        {t.apk.hostProfileLight}
+                      </button>
+                      <button type="button" role="menuitemradio" disabled={hostBusy}
+                        aria-checked={apkHost.profile === 'game'}
+                        onClick={() => { setHostMenuOpen(false); updateHostProfile('game') }}>
+                        <Icon name="check" className={`icon sm${apkHost.profile === 'game' ? '' : ' invisible'}`} />
+                        {t.apk.hostProfileGame}
+                      </button>
+                      <hr />
+                    </>
+                  )}
+                  <span className="menulabel">{t.apk.hostOptions}</span>
+                  {apkHost && (
+                    <button type="button" role="menuitemcheckbox" disabled={hostBusy}
+                      aria-checked={!!apkHost.keepRunning} title={t.apk.hostKeepAliveTip}
+                      onClick={toggleHostKeepAlive}>
+                      <Icon name="check" className={`icon sm${apkHost.keepRunning ? '' : ' invisible'}`} />
+                      {t.apk.hostKeepAlive}
                     </button>
-                  </>
-                )}
-                <button type="button" className="mobile-gov-toggle" aria-pressed={hostStats.focusAudio}
-                  title={t.mobile.govFocusAudioTip} onClick={toggleFocusAudio}>
-                  <span className="mobile-gov-dot" aria-hidden="true" />{t.mobile.govFocusAudio}
-                </button>
-                <button type="button" className="mobile-gov-toggle" aria-pressed={hostStats.hotkeysEnabled}
-                  title={t.mobile.govHotkeysTip} onClick={toggleHotkeys}>
-                  <span className="mobile-gov-dot" aria-hidden="true" />{t.mobile.govHotkeys}
-                </button>
-                <span className="mobile-gov-sep" aria-hidden="true" />
-                <button type="button" className="btn sm" disabled={hostBusy} onClick={compactHost}>
-                  {t.mobile.compactDisk}
-                </button>
-                {hostRunning && (
-                  <>
-                    <button type="button" className="btn sm" disabled={hostBusy} title={t.mobile.fixPlayProtect} onClick={fixHostPlayProtect}>
+                  )}
+                  <button type="button" role="menuitemcheckbox"
+                    aria-checked={hostStats.focusAudio} title={t.mobile.govFocusAudioTip}
+                    onClick={toggleFocusAudio}>
+                    <Icon name="check" className={`icon sm${hostStats.focusAudio ? '' : ' invisible'}`} />
+                    {t.mobile.govFocusAudio}
+                  </button>
+                  <button type="button" role="menuitemcheckbox"
+                    aria-checked={hostStats.hotkeysEnabled} title={t.mobile.govHotkeysTip}
+                    onClick={toggleHotkeys}>
+                    <Icon name="check" className={`icon sm${hostStats.hotkeysEnabled ? '' : ' invisible'}`} />
+                    {t.mobile.govHotkeys}
+                  </button>
+                  <hr />
+                  <span className="menulabel">{t.apk.hostMaintenance}</span>
+                  <button type="button" role="menuitem" disabled={hostBusy}
+                    onClick={() => { setHostMenuOpen(false); compactHost() }}>
+                    {t.mobile.compactDisk}
+                  </button>
+                  {hostRunning && (
+                    <button type="button" role="menuitem" disabled={hostBusy} title={t.mobile.fixPlayProtect}
+                      onClick={() => { setHostMenuOpen(false); fixHostPlayProtect() }}>
                       Play Protect
                     </button>
-                    <button type="button" className="btn sm" disabled={hostBusy} onClick={stopHost}>
-                      {t.apk.hostStop}
-                    </button>
-                  </>
+                  )}
+                </PopMenu>
+                {hostRunning && (
+                  <button type="button" className="mobile-gov-toggle is-danger" disabled={hostBusy} onClick={stopHost}>
+                    <Icon name="power" className="icon xs" />
+                    <span>{t.apk.hostStop}</span>
+                  </button>
                 )}
               </div>
             </div>
@@ -553,7 +609,7 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
         })()}
 
         <div className={`profiles-split${active ? ' open' : ''}`}>
-          <section className="card fill" style={{ minHeight: 240 }}>
+          <section className="card fill">
             {apps.length > 0 && (
               <div className="toolbar">
                 <div className="searchfield">
@@ -572,14 +628,6 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                     <Icon name="x" className="icon xs" />
                   </button>
                 )}
-                <span className="spacer" />
-                <div className="seg" role="group" aria-label={t.apk.colOrientation}>
-                  {(['all', 'portrait', 'landscape'] as OriFilter[]).map((k) => (
-                    <button key={k} type="button" aria-pressed={oriFilter === k} onClick={() => setOriFilter(k)}>
-                      {k === 'all' ? t.apk.allTab : k === 'portrait' ? t.apk.portraitTab : t.apk.landscapeTab}
-                    </button>
-                  ))}
-                </div>
               </div>
             )}
 
@@ -601,7 +649,6 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                       <th scope="col" className="col-no">{t.profiles.colNo}</th>
                       <th scope="col">{t.apk.colApp}</th>
                       <th scope="col" className="apk-col-proxy">{t.apk.colProxy}</th>
-                      <th scope="col" className="apk-col-ori">{t.apk.colOrientation}</th>
                       <th scope="col" className="apk-col-abi">{t.apk.colAbi}</th>
                       <th scope="col" className="apk-col-shortcut">{t.apk.colShortcut}</th>
                       <th scope="col" className="col-actions" />
@@ -638,8 +685,34 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                                 )}
                               </div>
                               <div className="min0">
-                                <div className="apk-name">{app.label}</div>
-                                <div className="apk-meta">
+                                {editingPkg === app.package ? (
+                                  <input
+                                    className="input apk-name-input"
+                                    autoFocus
+                                    value={editingLabel}
+                                    aria-label={`${t.apk.renameApp} ${app.label}`}
+                                    onChange={(e) => setEditingLabel(e.target.value)}
+                                    onBlur={() => { void saveInlineRename(app) }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Enter') { e.preventDefault(); void saveInlineRename(app) }
+                                      if (e.key === 'Escape') { e.preventDefault(); setEditingPkg(null) }
+                                    }}
+                                  />
+                                ) : (
+                                  <div className="apk-name-row">
+                                    <div className="apk-name" title={app.label}>{app.label}</div>
+                                    <button
+                                      type="button"
+                                      className="iconbtn sm apk-rename-btn"
+                                      aria-label={`${t.apk.renameApp} ${app.label}`}
+                                      title={t.apk.renameApp}
+                                      onClick={() => { setEditingPkg(app.package); setEditingLabel(app.label) }}
+                                    >
+                                      <Icon name="pencil" className="icon xs" />
+                                    </button>
+                                  </div>
+                                )}
+                                <div className="apk-meta" title={`${app.package} · v${app.versionName}${app.notes ? ` · ${app.notes}` : ''}`}>
                                   {app.package} · v{app.versionName}
                                   {app.notes ? ` · ${app.notes}` : ''}
                                 </div>
@@ -647,19 +720,6 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                             </div>
                           </td>
                           <td className="apk-col-proxy">{renderProxy(app.proxyId)}</td>
-                          <td className="apk-col-ori">
-                            <select
-                              className="input apk-select"
-                              aria-label={`${app.label} ${t.apk.colOrientation}`}
-                              disabled={!canUse || working}
-                              value={app.orientation}
-                              onChange={(e) => changeOrientation(app.package, e.target.value)}
-                            >
-                              <option value="auto">{t.apk.oriAuto}</option>
-                              <option value="portrait">{t.apk.oriPortrait}</option>
-                              <option value="landscape">{t.apk.oriLandscape}</option>
-                            </select>
-                          </td>
                           <td className="apk-col-abi">
                             <div className="apk-meta" title={app.abis?.join(', ') || t.apk.universalAbi}>
                               {app.abis && app.abis.length > 0 ? app.abis.join(', ') : t.apk.universalAbi}
@@ -698,7 +758,7 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
                                 disabled={!canUse || working}
                                 aria-label={t.apk.multiAccTitle(app.label)}
                                 title={t.apk.multiAccTitle(app.label)}
-                                onClick={() => { setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(app) }}
+                                onClick={() => { setMultiAccName(app.label); setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(app) }}
                               >
                                 <Icon name="copy" className="icon sm" />
                               </button>
@@ -741,7 +801,7 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
               hostRunning={hostRunning}
               onClose={() => setActivePkg(null)}
               onOpen={launch}
-              onMultiAcc={(a) => { setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(a) }}
+              onMultiAcc={(a) => { setMultiAccName(a.label); setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(a) }}
               onCloseApp={closeApp}
               onClearCache={clearCache}
               onClearData={clearData}
@@ -786,22 +846,57 @@ export function ApkPage({ mobile, onOpenPro, onOpenMobile, onChanged }: Props) {
             </>
           }
         >
-          <p className="desc">{t.apk.multiAccHint}</p>
+          <p className="desc">{multiAccMode === 'clone' ? t.apk.multiAccCloneHint : t.apk.multiAccHint}</p>
+          <div className="field">
+            <span className="label">{t.apk.multiAccModeLabel}</span>
+            <div className="seg" role="group" aria-label={t.apk.multiAccModeLabel}>
+              <button type="button" disabled={multiAccBusy} aria-pressed={multiAccMode === 'clean'} onClick={() => setMultiAccMode('clean')}>
+                {t.apk.multiAccModeClean}
+              </button>
+              <button type="button" disabled={multiAccBusy} aria-pressed={multiAccMode === 'clone'} onClick={() => setMultiAccMode('clone')}>
+                {t.apk.multiAccModeClone}
+              </button>
+            </div>
+          </div>
           <label className="field">
-            <span className="label">{t.apk.multiAccCount}</span>
+            <span className="label">{t.apk.multiAccName}</span>
             <input
-              type="number"
+              type="text"
               className="input"
-              min={1}
-              max={10}
               disabled={multiAccBusy}
-              value={multiAccCount}
-              onChange={(e) => setMultiAccCount(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+              placeholder={t.apk.multiAccNamePlaceholder}
+              value={multiAccName}
+              onChange={(e) => setMultiAccName(e.target.value)}
             />
           </label>
+          <label className="field">
+            <span className="label">{t.apk.multiAccCount}</span>
+            <div className="row" style={{ gap: 6 }}>
+              <input
+                type="number"
+                className="input"
+                min={1}
+                max={10}
+                disabled={multiAccBusy}
+                value={multiAccCount}
+                onChange={(e) => setMultiAccCount(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                style={{ width: 84 }}
+              />
+              {[2, 3, 5].map((n) => (
+                <button key={n} type="button" className={`btn sm${multiAccCount === n ? ' primary' : ''}`}
+                  disabled={multiAccBusy} onClick={() => setMultiAccCount(n)}>{n}</button>
+              ))}
+            </div>
+          </label>
+          {multiAccMode === 'clean' && (
+            <label className="row checkrow">
+              <input type="checkbox" checked={multiAccGms} disabled={multiAccBusy} onChange={(e) => setMultiAccGms(e.target.checked)} />
+              {t.apk.multiAccGms}
+            </label>
+          )}
           <label className="row checkrow">
-            <input type="checkbox" checked={multiAccGms} disabled={multiAccBusy} onChange={(e) => setMultiAccGms(e.target.checked)} />
-            {t.apk.multiAccGms}
+            <input type="checkbox" checked={multiAccAutoProxy} disabled={multiAccBusy} onChange={(e) => setMultiAccAutoProxy(e.target.checked)} />
+            {t.apk.multiAccAutoProxy}
           </label>
         </Dialog>
       )}

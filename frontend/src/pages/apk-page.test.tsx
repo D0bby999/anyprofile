@@ -34,6 +34,12 @@ const mockApi = vi.hoisted(() => ({
   ListUncatalogedAPKs: vi.fn().mockResolvedValue([]),
   ImportInstalledAPK: vi.fn(),
   DownloadAPKFromURL: vi.fn(),
+  MobileHostStats: vi.fn().mockResolvedValue(null),
+  APKHostStatus: vi.fn().mockResolvedValue(null),
+  UpdateAPKHostConfig: vi.fn().mockResolvedValue({}),
+  SetMobileFocusAudio: vi.fn().mockResolvedValue(undefined),
+  CompactAPKHostDisk: vi.fn().mockResolvedValue({ beforeMb: 3200, afterMb: 2100, freedMb: 1100 }),
+  StopAPKHost: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('../api', () => ({
@@ -47,6 +53,7 @@ vi.mock('../api', () => ({
     APKStoreRequest: { createFrom: (x: unknown) => x },
     APKStoreInstallInput: { createFrom: (x: unknown) => x },
     APKImportInput: { createFrom: (x: unknown) => x },
+    APKHostConfig: { createFrom: (x: unknown) => x },
   },
   store: {},
 }))
@@ -165,10 +172,22 @@ describe('ApkPage', () => {
     expect(await screen.findByText('TikTok')).toBeTruthy()
     expect(screen.getByText('Clash of Clans')).toBeTruthy()
 
-    // Orientation filter
-    fireEvent.click(screen.getByRole('button', { name: t.apk.landscapeTab }))
+    // Search filter (orientation column & tabs removed; orientation is auto by default)
+    fireEvent.change(screen.getByLabelText(t.apk.search), { target: { value: 'Clash' } })
     expect(screen.queryByText('TikTok')).toBeNull()
     expect(screen.getByText('Clash of Clans')).toBeTruthy()
+
+    // Inline rename directly in the table row
+    fireEvent.click(screen.getByRole('button', { name: `${t.apk.renameApp} Clash of Clans` }))
+    const renameInput = screen.getByLabelText(`${t.apk.renameApp} Clash of Clans`)
+    fireEvent.change(renameInput, { target: { value: 'Clash Farm 1' } })
+    fireEvent.keyDown(renameInput, { key: 'Enter' })
+    await waitFor(() => {
+      expect(mockApi.UpdateAPK).toHaveBeenCalledWith(expect.objectContaining({
+        package: 'com.supercell.clashofclans',
+        label: 'Clash Farm 1',
+      }))
+    })
 
     // Launch app
     fireEvent.click(screen.getByRole('button', { name: t.apk.open }))
@@ -266,5 +285,34 @@ describe('ApkPage', () => {
         proxyId: 'px1',
       }))
     })
+  })
+
+  it('houses host profile, options, and maintenance inside the compact host menu', async () => {
+    mockApi.ListAPKs.mockResolvedValue([])
+    mockApi.MobileHostStats.mockResolvedValue({
+      totalRamMb: 16384, usedRamMb: 10752, cpuPercent: 15,
+      perfMode: 'eco', ecoMode: true, focusAudio: false, hotkeysEnabled: false,
+    })
+    mockApi.APKHostStatus.mockResolvedValue({
+      state: 'paused', profile: 'light', ramMb: 2048, cpus: 2,
+      withGms: false, keepRunning: false, diskMb: 3174,
+    })
+    render(
+      <ToastProvider>
+        <ConfirmProvider>
+          <ApkPage mobile={baseMobile(true)} onOpenPro={vi.fn()} onOpenMobile={vi.fn()} />
+        </ConfirmProvider>
+      </ToastProvider>,
+    )
+
+    const menuTrigger = await screen.findByRole('button', { name: t.apk.hostProfileLight })
+    expect(screen.getByRole('button', { name: t.apk.hostStop })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: t.mobile.compactDisk })).toBeNull()
+
+    fireEvent.click(menuTrigger)
+    expect(screen.getByRole('menuitemradio', { name: t.apk.hostProfileGame })).toBeTruthy()
+    expect(screen.getByRole('menuitemcheckbox', { name: t.apk.hostKeepAlive })).toBeTruthy()
+    fireEvent.click(screen.getByRole('menuitemcheckbox', { name: t.mobile.govFocusAudio }))
+    await waitFor(() => expect(mockApi.SetMobileFocusAudio).toHaveBeenCalledWith(true))
   })
 })

@@ -177,6 +177,10 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .pagehead h1 { font-size: var(--t-lg); font-weight: 700; letter-spacing: -0.035em; }
 .pagehead .sub { color: var(--faint); font-size: var(--t-sm); }
 .pagebody { position: relative; flex: 1; min-height: 0; padding: 10px 24px 24px; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+.pagebody:has(> .profiles-split) { overflow: hidden; overscroll-behavior: none; }
+@media (max-width: 960px), (max-height: 520px) {
+  .pagebody:has(> .profiles-split) { overflow: auto; }
+}
 /* A reading-width column centred in the page. The padding grows instead of the
    box shrinking, so the scrollbar stays at the window's edge and the title
    lines up with the column below it. */
@@ -208,7 +212,7 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .toolbar.selecting { background: var(--accent-soft); border-bottom-color: var(--accent-line); }
 .toolbar .selcount { color: var(--accent-ink); font-weight: 600; font-size: var(--t-sm); padding: 0 4px; }
 
-.tablewrap { flex: 1; min-height: 0; overflow: auto; }
+.tablewrap { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .table { width: 100%; border-collapse: separate; border-spacing: 0; }
 .table .tablecap { caption-side: top; text-align: left; padding: 14px 14px 6px; color: var(--muted); font-size: var(--t-xs); font-weight: 600; }
 .table th {
@@ -458,25 +462,26 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 @container (max-width: 420px) { .table .col-site { display: none; } .table .cellname { min-width: 100px; } }
 
 /* Profiles page with the detail drawer beside the table. */
-.profiles-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.profiles-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; overflow: hidden; }
 .profiles-split.open { grid-template-columns: minmax(0, 1fr) 400px; }
 @media (max-width: 1100px) { .profiles-split.open { grid-template-columns: minmax(0, 1fr) 360px; } }
 .profiles-split > .card.fill { min-width: 0; }
-.drawer { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.drawer { min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .drawer-head { flex: 0 0 auto; display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 0; border-bottom: 1px solid var(--line); }
+.drawer-head:not(:has(.tabs)) { padding-bottom: 14px; }
 .drawer-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .drawer-title .serial { color: var(--muted); font-size: var(--t-sm); font-variant-numeric: tabular-nums; }
 .drawer-name { min-width: 0; max-width: 100%; padding: 2px 6px; margin-left: -6px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; font-size: var(--t-md); font-weight: 650; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
 .drawer-name:hover { background: var(--surface-hover); }
 .drawer-name-input { flex: 1; min-width: 0; font-size: var(--t-md); font-weight: 650; }
 .drawer-sub { color: var(--muted); font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drawer-actions { display: flex; align-items: center; gap: 8px; }
+.drawer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 .drawer-actions .spacer, .drawer-title .spacer { flex: 1; }
 .tabs { display: flex; gap: 4px; margin: 4px 0 10px; }
 .tabs [role="tab"] { padding: 6px 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font: inherit; font-size: var(--t-sm); font-weight: 600; cursor: pointer; }
 .tabs [role="tab"]:hover { color: var(--ink); background: var(--surface-hover); }
 .tabs [role="tab"][aria-selected="true"] { color: var(--accent-ink); background: var(--accent-soft); }
-.drawer-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
+.drawer-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
 .checksummary { font-weight: 500; }
 .dotmark { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
 .dotmark.ok { background: var(--success); }
@@ -674,35 +679,27 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .mobile-view-switch { flex-shrink: 0; margin-inline-start: auto; }
 .mobile-view-switch button { min-height: 30px; }
 @media (max-width: 960px) {
-  .mobile-split.open { flex: 0 0 auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 42vh) auto; }
+  .mobile-split.open { flex: 0 0 auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 42vh) auto; overflow: visible; }
 }
 
-/* Match Web's table; keep status and actions visible when columns collapse. */
-.mobile-table { table-layout: fixed; }
-.table.mobile-table .col-no { display: table-cell; width: 58px; }
-.mobile-table .grip { visibility: visible; }
-.mobile-table .col-actions { width: 156px; }
-.mobile-table .mobile-proxy { width: 22%; }
-.mobile-table .mobile-state { width: 16%; }
-.mobile-table .mobile-last { width: 14%; font-size: var(--t-xs); }
+/* Match Web's profile table: sticky non-wrapping actions, hover grip, active edge, container collapse. */
+.table.mobile-table th.col-actions, .table.mobile-table td.col-actions { position: sticky; right: 0; }
+.table.mobile-table th.col-actions { z-index: 2; }
+:where(.table.mobile-table tbody) td.col-actions { z-index: 1; background: var(--surface); }
+.mobile-table .cellname { width: 32%; min-width: 180px; }
 .mobile-table tbody tr { cursor: pointer; }
-.mobile-table tbody tr.active td:first-child, .mobile-table tbody tr.dragging td:first-child { box-shadow: none; }
-.mobile-list-title { display: flex; align-items: center; gap: 4px; }
-.mobile-proxy-inline, .mobile-state-inline { display: none; }
-@container (max-width: 800px) {
-  .mobile-table .mobile-last { display: none; }
+.mobile-list-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mobile-state-inline { display: none; }
+@container (max-width: 780px) {
+  .table.mobile-table .col-proxy, .table.mobile-table .col-no { display: none; }
+  .table.mobile-table .cellname { width: auto; }
+  .table.mobile-table .proxy-inline { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-weight: 600; }
+  .table.mobile-table .proxy-inline .cc { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .02em; padding: 1px 3px; border-radius: 3px; background: var(--surface-active); color: var(--muted); }
 }
-@container (max-width: 640px) {
-  .mobile-table .mobile-proxy { display: none; }
-  .mobile-proxy-inline { display: block; }
-  .mobile-table .mobile-state { width: 22%; }
-}
-@container (max-width: 460px) {
-  .mobile-table .mobile-state { display: none; }
-  .mobile-state-inline { display: block; margin-top: 3px; }
-  .table.mobile-table .col-no { width: 44px; }
-  .mobile-table .col-actions { width: 138px; }
-  .mobile-table td, .mobile-table th { padding-inline: 6px; }
+@container (max-width: 600px) {
+  .table.mobile-table .col-status { display: none; }
+  .table.mobile-table .cellname { min-width: 120px; }
+  .mobile-state-inline { display: inline-flex; align-items: center; gap: 4px; }
 }
 .mobile-name { display: block; width: fit-content; max-width: 100%; min-width: 0; border: 0; padding: 0; background: none;
   text-align: start; color: var(--ink); font: inherit; font-weight: 600; cursor: pointer;
@@ -717,7 +714,7 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .proxy-pill .icon { color: var(--accent); }
 .proxy-pill .cc-flag { flex: 0 0 auto; }
 .proxy-pill .danger { flex-basis: 100%; }
-.mobile-actions { justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+.mobile-actions { justify-content: flex-end; gap: 6px; flex-wrap: nowrap; }
 .mobile-actions .actbtn { white-space: nowrap; }
 
 /* PhoneBox-inspired device deck: flat 1px instrument tiles, live status pills, tabular specs. */
@@ -740,9 +737,10 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 
 /* Live Host Resource Governor strip (flat 1px instrument bar, tabular numerals). */
 .mobile-gov-bar {
+  flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
   flex-wrap: wrap; gap: 8px 16px; min-width: 0;
-  padding: 7px 12px; margin-bottom: 10px;
+  padding: 7px 12px;
   background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
   font-size: var(--t-xs); color: var(--ink-soft);
   font-variant-numeric: tabular-nums;
@@ -770,12 +768,17 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
   display: inline-flex; align-items: center; gap: 5px;
   height: 24px; padding: 0 9px; border-radius: var(--r-pill);
   border: 1px solid var(--line); background: transparent;
-  color: var(--muted); font-size: 11px; font-weight: 500; cursor: pointer;
+  color: var(--muted); font-size: 11px; font-weight: 500; white-space: nowrap; cursor: pointer;
   transition: border-color .12s var(--ease), background .12s var(--ease), color .12s var(--ease);
 }
-.mobile-gov-toggle:hover { color: var(--ink); border-color: var(--line-strong); }
-.mobile-gov-toggle[aria-pressed="true"] {
+.mobile-gov-toggle:hover:not(:disabled) { color: var(--ink); border-color: var(--line-strong); }
+.mobile-gov-toggle:disabled { opacity: .5; cursor: not-allowed; }
+.mobile-gov-toggle[aria-pressed="true"],
+.mobile-gov-toggle[aria-expanded="true"] {
   background: var(--accent-soft); border-color: var(--accent); color: var(--accent);
+}
+.mobile-gov-toggle.is-danger:hover:not(:disabled) {
+  background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger-ink);
 }
 .mobile-gov-dot {
   width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .45;
@@ -974,7 +977,7 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 }
 
 /* App sources and installation guidance under the device table. */
-.mobile-foot { display: flex; flex-direction: column; gap: 4px; margin-top: -4px; }
+.mobile-foot { flex-shrink: 0; display: flex; flex-direction: column; gap: 4px; margin-top: -4px; }
 .mobile-help { color: var(--muted); font-size: var(--t-xs); line-height: 1.45; }
 .mobile-help > strong { color: var(--ink-soft); }
 .mobile-faststart { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1079,10 +1082,9 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 /* Pro APK tab */
 .apk-table { table-layout: fixed; }
 .apk-table td:not(.col-actions) { overflow: hidden; }
-.table.apk-table .col-no { display: table-cell; width: 48px; }
-.apk-table .apk-col-proxy { width: 19%; overflow: hidden; }
-.apk-table .apk-col-ori { width: 142px; }
-.apk-table .apk-col-abi { width: 12%; }
+.table.apk-table .col-no { display: table-cell; width: 44px; }
+.apk-table .apk-col-proxy { width: 16%; overflow: hidden; }
+.apk-table .apk-col-abi { width: 96px; }
 .apk-table .proxy-pill {
   display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
   width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden;
@@ -1091,8 +1093,8 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .apk-table .proxy-pill .cc-flag,
 .apk-table .proxy-pill svg { flex: 0 0 auto; }
 .apk-table .proxy-pill > span:not(.cc-flag) { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.apk-table .apk-col-shortcut { width: 122px; }
-.apk-table .col-actions { width: 194px; position: sticky; right: 0; }
+.apk-table .apk-col-shortcut { width: 104px; }
+.apk-table .col-actions { width: 184px; position: sticky; right: 0; }
 .apk-table th.col-actions { z-index: 2; }
 :where(.table.apk-table tbody) td.col-actions { z-index: 1; background: var(--surface); }
 .table.apk-table tbody tr:hover td.col-actions { background: var(--surface-hover); }
@@ -1108,19 +1110,23 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .apk-icon.lg { width: 48px; height: 48px; border-radius: 12px; font-size: 16px; }
 .apk-table tbody tr { cursor: pointer; }
 .apk-icon img { width: 100%; height: 100%; object-fit: cover; }
-.apk-name { font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.apk-name-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.apk-name { font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.apk-rename-btn { opacity: 0; flex: 0 0 auto; transition: opacity 120ms ease; }
+.apk-table tbody tr:hover .apk-rename-btn,
+.apk-rename-btn:focus-visible { opacity: 1; }
+.apk-name-input { height: 24px; padding: 0 6px; font-size: 13px; font-weight: 500; width: 100%; max-width: 260px; }
 .apk-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .apk-select { height: 28px; padding: 0 24px 0 9px; font-size: 12px; width: 100%; max-width: 100%; }
-@container (max-width: 860px) {
+@container (max-width: 820px) {
   .apk-table .apk-col-abi { display: none; }
 }
-@container (max-width: 700px) {
+@container (max-width: 680px) {
   .apk-table .apk-col-shortcut { display: none; }
 }
-@container (max-width: 580px) {
-  .apk-table .apk-col-proxy,
-  .apk-table .apk-col-ori { display: none; }
-  .table.apk-table .col-no { width: 40px; }
+@container (max-width: 560px) {
+  .apk-table .apk-col-proxy { display: none; }
+  .table.apk-table .col-no { width: 38px; }
 }
 .apk-dialog { width: min(490px, calc(100vw - 32px)); }
 .apk-step { display: flex; flex-direction: column; gap: 14px; }

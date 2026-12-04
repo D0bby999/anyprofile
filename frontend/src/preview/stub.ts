@@ -28,6 +28,7 @@ const unsubscribe = () => noop
 const previewProfiles = profiles.map((p) => ({ ...p }))
 const previewProxies = [...proxies]
 let previewAPKs = [...(mobileAPKs as unknown as Array<Record<string, unknown>>)]
+let previewTrashedAPKs: Array<Record<string, unknown>> = []
 let previewPerfMode: 'normal' | 'eco' | 'afk' = 'afk'
 let previewApkHost = { hostId: 'apk-host', state: 'running', diskMb: 2840, profile: 'game', ramMb: 4096, cpus: 4, withGms: true, keepRunning: true }
 const eventHandlers = new Map<string, Set<(...args: unknown[]) => void>>()
@@ -146,13 +147,13 @@ const answers: Record<string, unknown> = {
     previewApkHost = { ...previewApkHost, ...cfg }
     return previewApkHost
   },
-  CloneAPKToMobile: async (_pkg: string, baseName: string, count: number) => {
+  CloneAPKToMobile: async (_pkg: string, baseName: string, count: number, _withGms?: boolean, _mode?: string, autoProxy?: boolean) => {
     const made = []
     for (let i = 0; i < count; i++) {
       const copy = {
         ...previewMobileDevices[0],
         id: `afk-${Date.now()}-${i}`,
-        name: `${baseName} #${i + 1}`,
+        name: count > 1 ? `${baseName} #${i + 1}` : baseName,
         preset: 'afk',
         ramMb: 3072,
         cpus: 2,
@@ -160,6 +161,7 @@ const answers: Record<string, unknown> = {
         screenH: 720,
         density: 240,
         landscape: true,
+        proxyId: autoProxy && previewProxies[i] ? previewProxies[i].id : '',
         state: 'stopped',
       }
       previewMobileDevices.push(copy)
@@ -250,6 +252,26 @@ const answers: Record<string, unknown> = {
     return sc
   },
   DeleteAPK: async (pkg: string) => {
+    previewAPKs = previewAPKs.filter((a) => a.package !== pkg)
+    previewTrashedAPKs = previewTrashedAPKs.filter((a) => a.package !== pkg)
+  },
+  ListTrashedAPKs: async () => previewTrashedAPKs,
+  TrashAPK: async (pkg: string) => {
+    const found = previewAPKs.find((a) => a.package === pkg)
+    if (found) {
+      previewAPKs = previewAPKs.filter((a) => a.package !== pkg)
+      previewTrashedAPKs = [{ ...found, deletedAt: new Date().toISOString() }, ...previewTrashedAPKs]
+    }
+  },
+  RestoreAPK: async (pkg: string) => {
+    const found = previewTrashedAPKs.find((a) => a.package === pkg)
+    if (found) {
+      previewTrashedAPKs = previewTrashedAPKs.filter((a) => a.package !== pkg)
+      previewAPKs = [{ ...found, deletedAt: '' }, ...previewAPKs]
+    }
+  },
+  PurgeAPK: async (pkg: string) => {
+    previewTrashedAPKs = previewTrashedAPKs.filter((a) => a.package !== pkg)
     previewAPKs = previewAPKs.filter((a) => a.package !== pkg)
   },
   OpenAPKStore: async () => {},

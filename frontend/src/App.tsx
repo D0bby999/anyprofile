@@ -30,8 +30,12 @@ import { errorText } from './lib/format'
 
 export default function App() {
   const [page, setPage] = useState<Page>('profiles')
+  const pageRef = useRef<Page>(page)
+  pageRef.current = page
   const [view, setView] = useState<View>('all')
   const [creating, setCreating] = useState<number | false>(false) // false, or the count to start with
+  const [mobileCreateSeq, setMobileCreateSeq] = useState(0)
+  const [apkCreateSeq, setApkCreateSeq] = useState(0)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [onboarded, setOnboarded] = useState<boolean | null>(null)
   const [palette, setPalette] = useState(false)
@@ -101,10 +105,15 @@ export default function App() {
     setPage('settings')
     if (what === 'check-update') setCheckUpdate((n) => n + 1)
   }), [])
+  const createForCurrentTab = () => {
+    if (pageRef.current === 'mobile') setMobileCreateSeq((n) => n + 1)
+    else if (pageRef.current === 'apk') setApkCreateSeq((n) => n + 1)
+    else setCreating(1)
+  }
   // App-wide shortcuts; the profiles page adds its own for the table.
   useEffect(() => registerShortcuts([
     { combo: 'mod+k', global: true, run: () => setPalette(true) },
-    { combo: 'mod+n', run: () => setCreating(1) },
+    { combo: 'mod+n', run: createForCurrentTab },
     { combo: 'mod+f', run: focusSearch },
     { combo: '/', run: focusSearch },
     { combo: '?', run: () => setSheet(true) },
@@ -207,7 +216,7 @@ export default function App() {
         pro={pro}
         engineReady={engineReady}
         engineLabel={defaultEngine ? (engineReady ? t.engines.ready(engineName, defaultEngine.version) : t.engines.missing(engineName)) : ''}
-        onNavigate={navigate} onNewProfile={newProfile} />
+        onNavigate={navigate} onNewProfile={createForCurrentTab} />
       <main className="main">
         {page === 'profiles' && (
           <ProfilesPage rows={profiles.rows} sites={sites} view={view} engineReady={engines === null || engineReady}
@@ -215,10 +224,10 @@ export default function App() {
             onNew={newProfile} onNeedEngine={() => setPage('settings')} onOpenSettings={openSettings} onClearView={() => setView('all')} onView={setView}
             activeId={activeId} setActiveId={setActiveId} />
         )}
-        {page === 'mobile' && <MobilePage mobile={mobile} onOpenPro={() => openSettings('settings-pro')} onOpenSettings={() => openSettings()} />}
-        {page === 'apk' && <ApkPage mobile={mobile} onOpenPro={() => openSettings('settings-pro')} onOpenMobile={() => setPage('mobile')} onChanged={refreshAPKs} />}
+        {page === 'mobile' && <MobilePage mobile={mobile} createSeq={mobileCreateSeq} onOpenPro={() => openSettings('settings-pro')} onOpenSettings={() => openSettings()} />}
+        {page === 'apk' && <ApkPage mobile={mobile} createSeq={apkCreateSeq} onOpenPro={() => openSettings('settings-pro')} onOpenMobile={() => setPage('mobile')} onChanged={refreshAPKs} />}
         {page === 'proxies' && <ProxiesPage onChanged={() => { refreshProxies(); profiles.reload(); mobile.reload() }} />}
-        {page === 'trash' && <TrashPage onChanged={() => { profiles.reload(); mobile.reload() }} />}
+        {page === 'trash' && <TrashPage onChanged={() => { profiles.reload(); mobile.reload(); refreshAPKs() }} />}
         {page === 'settings' && (
           <SettingsPage mobile={mobile} engines={engines ?? []} engineCounts={engineCounts} defaults={defaults} onEnginesChanged={refreshEngines} theme={theme} onTheme={setTheme} fileVaultOn={fileVaultOn}
             lang={lang} onLanguage={changeLanguage} openProfiles={profiles.rows.filter((r) => r.state === 'running').length} checkUpdate={checkUpdate}

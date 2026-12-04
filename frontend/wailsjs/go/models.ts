@@ -1800,6 +1800,7 @@ export namespace store {
 	    shortcutPath: string;
 	    installedAt: string;
 	    lastOpenAt: string;
+	    deletedAt: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new MobileAPK(source);
@@ -1824,6 +1825,7 @@ export namespace store {
 	        this.shortcutPath = source["shortcutPath"];
 	        this.installedAt = source["installedAt"];
 	        this.lastOpenAt = source["lastOpenAt"];
+	        this.deletedAt = source["deletedAt"];
 	    }
 	}
 	export class MobileDevice {

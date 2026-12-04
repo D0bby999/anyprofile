@@ -63,7 +63,7 @@ export function ClearTOTP(arg1:string,arg2:string):Promise<void>;
 
 export function ClearUploads():Promise<number>;
 
-export function CloneAPKToMobile(arg1:string,arg2:string,arg3:number,arg4:boolean):Promise<Array<store.MobileDevice>>;
+export function CloneAPKToMobile(arg1:string,arg2:string,arg3:number,arg4:boolean,arg5:string,arg6:boolean):Promise<Array<store.MobileDevice>>;
 
 export function CloneMobileDevice(arg1:string,arg2:string,arg3:number,arg4:boolean):Promise<Array<store.MobileDevice>>;
 
@@ -100,6 +100,14 @@ export function CreateTemplate(arg1:store.Template):Promise<store.Template>;
 export function Defaults():Promise<service.Defaults>;
 
 export function DeleteAPK(arg1:string,arg2:boolean):Promise<void>;
+
+export function ListTrashedAPKs():Promise<Array<store.MobileAPK>>;
+
+export function TrashAPK(arg1:string):Promise<void>;
+
+export function RestoreAPK(arg1:string):Promise<void>;
+
+export function PurgeAPK(arg1:string):Promise<void>;
 
 export function DeleteAllSnapshots():Promise<void>;
 

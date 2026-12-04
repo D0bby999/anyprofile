@@ -742,6 +742,31 @@ export function NewApkDialog({
             <div className="banner danger" role="alert">
               <Icon name="alert" className="icon sm" />
               <span className="grow">{target.inspect.abiWarning}</span>
+              {target.inspect.package && (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  onClick={() => {
+                    const pkg = target.inspect.package
+                    const title = label.trim() || target.inspect.label || pkg
+                    setStoreFallback(false)
+                    setTarget({
+                      kind: 'store',
+                      app: service.APKStoreApp.createFrom({
+                        package: pkg,
+                        title,
+                        developer: '',
+                        iconUrl: target.inspect.iconData || '',
+                        rating: '',
+                        category: '',
+                      }),
+                    })
+                  }}
+                >
+                  <Icon name="download" className="icon xs" />
+                  {t.apk.get64BitFromStore}
+                </button>
+              )}
             </div>
           )}
 

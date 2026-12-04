@@ -95,7 +95,7 @@ input, textarea { caret-color: var(--accent); }
 .input:hover:not(:disabled), .select:hover:not(:disabled), .textarea:hover:not(:disabled) { border-color: var(--line-strong); }
 .input:focus, .select:focus, .textarea:focus { border-color: var(--accent); box-shadow: var(--sh-field), var(--ring); }
 .input[aria-invalid="true"] { border-color: var(--danger); }
-.select { padding-right: 28px; cursor: pointer; appearance: none; background-image: var(--chevron); background-repeat: no-repeat; background-position: right 7px center; }
+.select { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; padding-right: 28px; cursor: pointer; appearance: none; background-image: var(--chevron); background-repeat: no-repeat; background-position: right 7px center; }
 input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .searchfield { position: relative; display: flex; align-items: center; flex: 1; min-width: 160px; max-width: 420px; }
 .searchfield .icon { position: absolute; left: 10px; color: var(--faint); pointer-events: none; }

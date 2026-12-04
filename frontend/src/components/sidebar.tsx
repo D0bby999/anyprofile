@@ -68,6 +68,8 @@ export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCoun
     .sort((a, b) => (siteCounts.get(b.id)! - siteCounts.get(a.id)!) || a.name.localeCompare(b.name))
   const shownSites = allSites ? usedSites : usedSites.slice(0, SITES_SHOWN)
 
+  const newLabel = page === 'mobile' ? t.nav.newMobile : page === 'apk' ? t.nav.newApk : t.nav.newWeb
+
   return (
     <aside className="sidebar drag">
       <div className="brandrow">
@@ -89,9 +91,9 @@ export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCoun
           </span>
         )}
       </div>
-      <button className="btn primary block newbtn nodrag" onClick={onNewProfile} title={`${t.nav.newProfile} ${modLabel}N`}>
+      <button className="btn primary block newbtn nodrag" onClick={onNewProfile} title={`${newLabel} ${modLabel}N`}>
         <Icon name="plus" />
-        {t.nav.newProfile}
+        {newLabel}
       </button>
       <nav className="sidenav" aria-label={t.appName}>
         <div className="navprimary">

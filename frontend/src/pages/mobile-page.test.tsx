@@ -174,7 +174,8 @@ describe('MobilePage', () => {
 
   it('installs apps on a running device only', async () => {
     page([device({ state: 'running' })], avail())
-    fireEvent.click(screen.getByRole('button', { name: t.mobile.installApps }))
+    await openRowMenu()
+    fireEvent.click(screen.getByRole('menuitem', { name: t.mobile.installApps }))
     await waitFor(() => expect(api.InstallMobileApps).toHaveBeenCalledWith('d1'))
     expect(await screen.findByText(t.mobile.appsInstalled(2))).toBeTruthy()
     await openRowMenu()
@@ -183,7 +184,8 @@ describe('MobilePage', () => {
     expect(await screen.findByText(t.mobile.auroraInstalled)).toBeTruthy()
     cleanup()
     page([device()], avail())
-    expect(screen.queryByRole('button', { name: t.mobile.installApps })).toBeNull()
+    await openRowMenu()
+    expect(screen.queryByRole('menuitem', { name: t.mobile.installApps })).toBeNull()
   })
 
   it('shows the current startup phase', () => {

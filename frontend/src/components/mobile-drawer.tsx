@@ -65,6 +65,7 @@ export function MobileDrawer({
   const confirm = useConfirm()
   const [tab, setTab] = useState<Tab>('overview')
   const [advanced, setAdvanced] = useState(false)
+  const [oriMode, setOriMode] = useState<'auto' | 'portrait' | 'landscape'>('auto')
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ overview: null, hardware: null, activity: null })
 
   const running = row.state === 'running'
@@ -304,14 +305,17 @@ export function MobileDrawer({
             <section className="dgroup" aria-label={t.mobile.orientationLabel}>
               <h3>{t.mobile.orientationLabel}</h3>
               <div className="seg" role="group" aria-label={t.mobile.orientationLabel}>
-                {(['portrait', 'landscape'] as const).map((ori) => {
+                {(['auto', 'portrait', 'landscape'] as const).map((ori) => {
                   const isLand = row.state === 'running' ? !!row.landscape : (row.screenW > row.screenH)
-                  const active = (ori === 'landscape') === isLand
+                  const active = ori === 'auto'
+                    ? (row.state === 'running' && oriMode === 'auto')
+                    : (oriMode !== 'auto' ? oriMode === ori : (row.state !== 'running' && (ori === 'landscape') === isLand))
                   return (
                     <button key={ori} type="button" disabled={isBusy} aria-pressed={active} onClick={() => {
+                      setOriMode(ori)
                       if (row.state === 'running') {
                         void Api.SetMobileOrientation(row.id, ori).then(() => { toast.success(t.mobile.rotated); onChanged?.() }).catch((e) => toast.error(errorText(e)))
-                      } else {
+                      } else if (ori !== 'auto') {
                         const sw = row.screenW || 780
                         const sh = row.screenH || 1688
                         const nextW = ori === 'landscape' ? Math.max(sw, sh) : Math.min(sw, sh)
@@ -319,7 +323,7 @@ export function MobileDrawer({
                         void update({ screenW: nextW, screenH: nextH })
                       }
                     }}>
-                      {ori === 'portrait' ? t.mobile.oriPortrait : t.mobile.oriLandscape}
+                      {ori === 'auto' ? t.apk.oriAuto : ori === 'portrait' ? t.mobile.oriPortrait : t.mobile.oriLandscape}
                     </button>
                   )
                 })}
