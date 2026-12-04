@@ -40,9 +40,11 @@ vertex VSOut fullscreen_vs(uint vid [[vertex_id]]) {
 }
 
 fragment float4 fullscreen_fs(VSOut in [[stage_in]],
-                              texture2d<float, access::sample> tex [[texture(0)]]) {
+                              texture2d<float, access::sample> tex [[texture(0)]],
+                              constant uint &rot [[buffer(0)]]) {
     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
-    float4 c = tex.sample(s, in.uv);
+    float2 uv = (rot != 0u) ? float2(1.0 - in.uv.y, in.uv.x) : in.uv;
+    float4 c = tex.sample(s, uv);
     return float4(c.rgb, 1.0);
 }
 """
@@ -137,17 +139,27 @@ final class ViewIPCClient {
     func sendEvent(_ dict: [String: Any]) {
         guard !path.isEmpty else { return }
         writeQueue.async { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let sock = self.fd
-            self.lock.unlock()
-            guard sock >= 0,
-                  var data = try? JSONSerialization.data(withJSONObject: dict) else { return }
-            data.append(0x0A)
-            _ = data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return 0 }
-                return Darwin.write(sock, base, raw.count)
-            }
+            self?.writeEventNow(dict)
+        }
+    }
+
+    func sendEventSync(_ dict: [String: Any]) {
+        guard !path.isEmpty else { return }
+        writeQueue.sync {
+            self.writeEventNow(dict)
+        }
+    }
+
+    private func writeEventNow(_ dict: [String: Any]) {
+        self.lock.lock()
+        let sock = self.fd
+        self.lock.unlock()
+        guard sock >= 0,
+              var data = try? JSONSerialization.data(withJSONObject: dict) else { return }
+        data.append(0x0A)
+        _ = data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return 0 }
+            return Darwin.write(sock, base, raw.count)
         }
     }
 }
@@ -571,7 +583,7 @@ final class MetalRenderer {
 
     func render(fromShmBuffer shmBuf: MTLBuffer?, rawPtr: UnsafeRawPointer, offset: Int,
                 width: Int, height: Int, stride: Int, bufSize: Int, format: UInt32,
-                to layer: CAMetalLayer) -> Bool {
+                rotate90: Bool, to layer: CAMetalLayer) -> Bool {
         guard let drawable = layer.nextDrawable(),
               let cmdBuf = commandQueue.makeCommandBuffer() else { return false }
 
@@ -610,6 +622,8 @@ final class MetalRenderer {
         guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rp) else { return false }
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentTexture(targetTex, index: 0)
+        var rot: UInt32 = rotate90 ? 1 : 0
+        enc.setFragmentBytes(&rot, length: MemoryLayout<UInt32>.size, index: 0)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
 
@@ -673,7 +687,7 @@ final class ShmSurface {
         return true
     }
 
-    func renderLatestMetal(renderer: MetalRenderer, layer: CAMetalLayer, force: Bool = false) -> Bool {
+    func renderLatestMetal(renderer: MetalRenderer, layer: CAMetalLayer, rotate90: Bool = false, force: Bool = false) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard let base = ptr, width > 0, height > 0, bufSize > 0 else { return false }
@@ -688,7 +702,7 @@ final class ShmSurface {
 
         let ok = renderer.render(fromShmBuffer: shmBuffer, rawPtr: base, offset: off,
                                  width: width, height: height, stride: stride, bufSize: bufSize,
-                                 format: format, to: layer)
+                                 format: format, rotate90: rotate90, to: layer)
         OSMemoryBarrier()
         let seq2 = base.loadUnaligned(fromByteOffset: 48, as: UInt64.self)
         if ok && seq2 <= seq1 + 1 {
@@ -751,6 +765,7 @@ final class ViewportView: NSView {
     private let onShortcut: (String) -> Void
     var onMasterEvent: (([String: Any]) -> Void)?
     var syncMaster = false
+    var rotate90 = false
     let metalLayer: CAMetalLayer?
     private var touching = false
     private var wheelTimer: DispatchWorkItem?
@@ -821,9 +836,12 @@ final class ViewportView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
         let w = max(bounds.width, 1)
         let h = max(bounds.height, 1)
-        let nx = max(0.0, min(1.0, Double(pt.x / w)))
-        let ny = max(0.0, min(1.0, 1.0 - Double(pt.y / h)))
-        return (nx, ny)
+        let lx = max(0.0, min(1.0, Double(pt.x / w)))
+        let ly = max(0.0, min(1.0, 1.0 - Double(pt.y / h)))
+        if rotate90 {
+            return (1.0 - ly, lx)
+        }
+        return (lx, ly)
     }
 
     private func touchCoords(for event: NSEvent) -> (Int, Int) {
@@ -1270,6 +1288,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var guestW: Int = 0
     private var guestH: Int = 0
     private var landscape = false
+    private var autoRotate = true
+    private var orientTimer: DispatchSourceTimer?
+    private var orientPollBusy = false
 
     init(controlPath: String, viewSockPath: String, title: String, rect: NSRect, onTop: Bool, muted: Bool, appMode: Bool, keepRunning: Bool, ownerPID: pid_t, noFocus: Bool, boundsFile: String, adbBin: String, adbSerial: String) {
         self.controlPath = controlPath
@@ -1368,6 +1389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         client.sendBatch(["resume", "fps \(shouldFocus ? fgFPS : bgFPS)"])
         startFrameReader()
+        startAutoRotateMonitor()
     }
 
     private func installTitlebarAccessory() {
@@ -1521,8 +1543,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case "rotate":
             actionRotate()
         case "set-orientation":
-            if let wantLandscape = obj["landscape"] as? Bool {
-                applyOrientation(wantLandscape)
+            let silent = (obj["silent"] as? Bool) ?? false
+            if (obj["mode"] as? String) == "auto" {
+                autoRotate = true
+                if adb.available {
+                    adb.run(["shell", "settings put system accelerometer_rotation 1"])
+                }
+                if !silent { showToast("Auto-rotate") }
+                pollAndroidOrientation()
+            } else if let wantLandscape = obj["landscape"] as? Bool {
+                autoRotate = false
+                applyOrientation(wantLandscape, lockAndroid: true, silent: silent)
             }
         case "afk-hide":
             actionHideToAFK()
@@ -1652,7 +1683,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.addArrangedSubview(div1)
 
         _ = addBtn("rotate.right", "Rotate Screen (Cmd+R)", #selector(actionRotate))
-        afkBtn = addBtn("moon.zzz", "Farm in Background (1 FPS · Keep-Alive)", #selector(actionHideToAFK))
+        afkBtn = addBtn("moon.zzz", "Run in Background (1 FPS · Keep-Alive)", #selector(actionHideToAFK))
         if afkMode || keepRunning { afkBtn?.activeTint = NSColor.systemTeal }
         _ = addBtn("camera", "Screenshot to Desktop (Cmd+S)", #selector(actionScreenshot))
 
@@ -1731,28 +1762,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    @objc private func actionRotate() {
-        let (w, h) = surface.dimensions()
-        let curLandscape = (w > 0 && h > 0) ? (w > h) : landscape
-        applyOrientation(!curLandscape)
+    private func startAutoRotateMonitor() {
+        guard adb.available else { return }
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        t.schedule(deadline: .now() + .milliseconds(800), repeating: .milliseconds(1200), leeway: .milliseconds(250))
+        t.setEventHandler { [weak self] in
+            self?.pollAndroidOrientation()
+        }
+        t.resume()
+        orientTimer = t
     }
 
-    private func applyOrientation(_ wantLandscape: Bool) {
-        let (w, h) = surface.dimensions()
-        landscape = wantLandscape
-        if w > 0 && h > 0 {
-            let curLandscape = w > h
-            if curLandscape != wantLandscape {
-                let newW = wantLandscape ? max(w, h) : min(w, h)
-                let newH = wantLandscape ? min(w, h) : max(w, h)
-                client.send("display 0 \(newW) \(newH)")
+    private func pollAndroidOrientation() {
+        guard autoRotate, adb.available, !afkMode, !minimized, !isBossHidden, !orientPollBusy else { return }
+        orientPollBusy = true
+        adb.run(["shell", "dumpsys input 2>/dev/null | grep -m1 SurfaceOrientation"]) { [weak self] ok, out in
+            guard let self else { return }
+            self.orientPollBusy = false
+            guard ok, self.autoRotate else { return }
+            // SurfaceOrientation: 0|2 = portrait, 1|3 = landscape.
+            guard let colon = out.firstIndex(of: ":") else { return }
+            let val = out[out.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let rot = Int(val.prefix(1)) else { return }
+            let wantLandscape = (rot == 1 || rot == 3)
+            DispatchQueue.main.async {
+                guard self.autoRotate, wantLandscape != self.landscape else { return }
+                self.applyOrientation(wantLandscape, lockAndroid: false, silent: true)
             }
         }
-        if adb.available {
+    }
+
+    @objc private func actionRotate() {
+        autoRotate = false
+        applyOrientation(!landscape, lockAndroid: true)
+    }
+
+    private func applyOrientation(_ wantLandscape: Bool, lockAndroid: Bool = true, silent: Bool = false) {
+        let (rawW, rawH) = surface.dimensions()
+        let baseW = rawW > 0 ? rawW : (guestW > 0 ? guestW : 780)
+        let baseH = rawH > 0 ? rawH : (guestH > 0 ? guestH : 1688)
+        let changed = (landscape != wantLandscape)
+        landscape = wantLandscape
+        viewport.rotate90 = wantLandscape && (baseW <= baseH)
+        let effW = wantLandscape ? max(baseW, baseH) : min(baseW, baseH)
+        let effH = wantLandscape ? min(baseW, baseH) : max(baseW, baseH)
+        if lockAndroid && adb.available {
             let rot = wantLandscape ? "1" : "0"
             adb.run(["shell", "settings put system accelerometer_rotation 0; settings put system user_rotation \(rot)"])
         }
-        showToast(wantLandscape ? "Landscape" : "Portrait")
+        resizeWindowForAspect(w: effW, h: effH, animate: changed)
+        viewIPC?.sendEvent(["ev": "orientation", "landscape": wantLandscape, "w": effW, "h": effH])
+        if !silent {
+            showToast(wantLandscape ? "Landscape" : "Portrait")
+        }
     }
 
     @objc private func actionHideToAFK() {
@@ -1763,9 +1825,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if adb.available {
                 adb.run(["shell", "cmd media_session volume --stream 3 --set 0"])
             }
-            viewIPC?.sendEvent(["ev": "mute-toggle", "muted": true])
+            viewIPC?.sendEventSync(["ev": "mute-toggle", "muted": true])
         }
-        viewIPC?.sendEvent(["ev": "afk-background"])
+        viewIPC?.sendEventSync(["ev": "afk-background"])
         window.close()
     }
 
@@ -1860,11 +1922,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func applyGuestAspect(w: Int, h: Int) {
         guard w > 0, h > 0 else { return }
-        let isLandscape = w > h
-        let changedOrientation = (guestW > 0 && guestH > 0) && (isLandscape != (guestW > guestH))
         guestW = w
         guestH = h
-        landscape = isLandscape
+        if w > h {
+            // Native landscape framebuffer from VMM: no shader rotation needed.
+            landscape = true
+            viewport.rotate90 = false
+        } else {
+            viewport.rotate90 = landscape
+        }
+        let effW = landscape ? max(w, h) : min(w, h)
+        let effH = landscape ? min(w, h) : max(w, h)
+        resizeWindowForAspect(w: effW, h: effH, animate: false)
+        viewIPC?.sendEvent(["ev": "orientation", "landscape": landscape, "w": effW, "h": effH])
+    }
+
+    private func resizeWindowForAspect(w: Int, h: Int, animate: Bool) {
+        guard w > 0, h > 0 else { return }
+        let isLandscape = w > h
         aspectRatio = CGFloat(w) / CGFloat(h)
         window.minSize = isLandscape
             ? NSSize(width: 360 + toolbarWidth, height: 220)
@@ -1872,7 +1947,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let curContent = window.contentRect(forFrameRect: window.frame)
         let curViewW = max(200, curContent.width - toolbarWidth)
         let curViewH = max(200, curContent.height)
-        let targetH: CGFloat = changedOrientation ? curViewW : curViewH
+        let targetH: CGFloat = animate ? curViewW : curViewH
         let targetW: CGFloat = (targetH * aspectRatio).rounded()
         let vis = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let scale = min(1.0, min((vis.width - 40 - toolbarWidth) / max(targetW, 1), (vis.height - 60) / max(targetH, 1)))
@@ -1882,11 +1957,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         var newFrame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: finalContentW, height: finalContentH))
         newFrame.origin.x = max(vis.minX, min(vis.maxX - newFrame.width, center.x - newFrame.width / 2))
         newFrame.origin.y = max(vis.minY, min(vis.maxY - newFrame.height, center.y - newFrame.height / 2))
-        window.setFrame(newFrame, display: true, animate: changedOrientation)
+        window.setFrame(newFrame, display: true, animate: animate)
         layoutSubviews()
         scheduleRender(force: true)
         saveBounds()
-        viewIPC?.sendEvent(["ev": "orientation", "landscape": isLandscape, "w": w, "h": h])
     }
 
     private func saveBounds() {
@@ -1905,20 +1979,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        orientTimer?.cancel()
+        orientTimer = nil
         minimized = false
         cameraFeeder.stopAll()
         if !closingFromSignal {
-            if closingForAFK || afkMode || keepRunning {
-                // Keep-Alive AFK: never pause vCPUs, drop rendering to 1 FPS for ~0% GPU.
+            if closingForAFK {
+                // Dedicated Background/AFK rail button: keep VM alive at 1 FPS (~0% GPU).
                 client.sendSyncNow("resume")
                 client.sendSyncNow("fps \(hiddenFPS)")
             } else if appMode {
-                // Standalone APK mode (non-AFK): freeze vCPUs immediately for ~0% idle CPU.
-                client.sendSyncNow("pause")
+                if afkMode || keepRunning {
+                    client.sendSyncNow("resume")
+                    client.sendSyncNow("fps \(hiddenFPS)")
+                } else {
+                    // Standalone APK mode (non-AFK): freeze vCPUs immediately for ~0% idle CPU.
+                    client.sendSyncNow("pause")
+                }
             } else {
-                // Closing a regular Mobile window drops to 1 FPS until idle-freeze or reopen.
-                client.sendSyncNow("resume")
-                client.sendSyncNow("fps \(hiddenFPS)")
+                // Closing a Mobile window shuts down the VM completely (use the Background rail button to keep running).
+                viewIPC?.sendEventSync(["ev": "window-close"])
             }
         }
         passFocusToCurrentDesktop()
@@ -1955,7 +2035,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.pendingLock.unlock()
 
             if let renderer = self.metalRenderer, let ml = self.viewport.metalLayer {
-                _ = self.surface.renderLatestMetal(renderer: renderer, layer: ml, force: forceNow)
+                _ = self.surface.renderLatestMetal(renderer: renderer, layer: ml, rotate90: self.viewport.rotate90, force: forceNow)
             } else if let img = self.surface.latestCGImage(ignoreSeq: forceNow) {
                 DispatchQueue.main.async {
                     CATransaction.begin()

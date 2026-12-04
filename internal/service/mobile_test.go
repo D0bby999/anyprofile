@@ -85,6 +85,9 @@ func (f *fakeMobile) Adopt(ctx context.Context, d mobile.Device, l mobile.Launch
 // newMobileService is newService with a fake driver and, when paid, a Pro key in state.
 func newMobileService(t *testing.T, proState string) (*Service, *fakeMobile) {
 	t.Helper()
+	prevFree := mobileFreeBytes
+	mobileFreeBytes = func(string) (int64, error) { return 64 << 30, nil }
+	t.Cleanup(func() { mobileFreeBytes = prevFree })
 	s, sec := newService(t)
 	f := &fakeMobile{running: map[string]chan struct{}{}}
 	s.Mobile = mobile.NewManager(f, s.Store, s.Log, nil)

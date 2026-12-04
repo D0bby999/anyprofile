@@ -183,27 +183,36 @@ func TestSplitAPKBundles(t *testing.T) {
 	if err := os.MkdirAll(outDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	splits, err := extractSplitAPKs(apks, outDir)
-	if err != nil || len(splits) != 2 {
-		t.Fatalf("extractSplitAPKs = %v, %v", splits, err)
+	splits, obbs, err := extractBundle(apks, outDir)
+	if err != nil || len(splits) != 2 || len(obbs) != 0 {
+		t.Fatalf("extractBundle = %v, %v, %v", splits, obbs, err)
 	}
 
 	withOBB := writeZip("game.xapk", map[string]string{
 		"base.apk":                   "base",
 		"Android/obb/com.x/main.obb": "obb",
 	})
-	if _, err := extractSplitAPKs(withOBB, outDir); code(err) != "mobile_apk" {
-		t.Fatalf("expected mobile_apk for obb bundle, got %v", err)
+	splits, obbs, err = extractBundle(withOBB, outDir)
+	if err != nil || len(splits) != 1 || len(obbs) != 1 || obbs[0].pkg != "com.x" || obbs[0].name != "main.obb" {
+		t.Fatalf("extractBundle with OBB = %v, %+v, %v", splits, obbs, err)
+	}
+
+	badOBB := writeZip("bad-obb.xapk", map[string]string{
+		"base.apk":    "base",
+		"../evil.obb": "obb",
+	})
+	if _, _, err := extractBundle(badOBB, outDir); code(err) != "mobile_apk" {
+		t.Fatalf("expected mobile_apk for invalid obb path, got %v", err)
 	}
 
 	empty := writeZip("empty.apks", map[string]string{"manifest.json": "{}"})
-	if _, err := extractSplitAPKs(empty, outDir); code(err) != "mobile_apk" {
+	if _, _, err := extractBundle(empty, outDir); code(err) != "mobile_apk" {
 		t.Fatalf("expected mobile_apk for empty bundle, got %v", err)
 	}
 
 	bad := filepath.Join(dir, "encrypted.apkm")
 	os.WriteFile(bad, []byte("not-a-zip"), 0o600)
-	if _, err := extractSplitAPKs(bad, outDir); code(err) != "mobile_apk" {
+	if _, _, err := extractBundle(bad, outDir); code(err) != "mobile_apk" {
 		t.Fatalf("expected mobile_apk for non-zip bundle, got %v", err)
 	}
 }
@@ -292,5 +301,13 @@ func TestCheckAPKABI(t *testing.T) {
 	}
 	if err := checkAPKABI("x86.apk", apkNativeABIs([]string{x86Only}), []string{"x86_64", "arm64-v8a"}); err != nil {
 		t.Fatalf("x86_64 APK on x86_64 emulator should pass: %v", err)
+	}
+}
+
+func TestParseFocusApp(t *testing.T) {
+	dump := "  mCurrentFocus=Window{12ab34 u0 com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity}\n"
+	st := parseFocusApp(dump)
+	if st.Package != "com.zhiliaoapp.musically" || st.Activity != "com.ss.android.ugc.aweme.splash.SplashActivity" {
+		t.Fatalf("parseFocusApp got %+v", st)
 	}
 }

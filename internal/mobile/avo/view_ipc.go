@@ -262,6 +262,10 @@ func (d *Driver) HideToAFK(ctx context.Context, dev mobile.Device) error {
 	d.SetKeepRunning(dev.ID, true)
 	_ = d.SetWindowMuted(ctx, dev, true)
 	d.mu.Lock()
+	if d.orientModes == nil {
+		d.orientModes = make(map[string]string)
+	}
+	d.orientModes[dev.ID] = "auto"
 	ipc := p.ipc
 	d.mu.Unlock()
 	if ipc != nil && ipc.send(map[string]any{"cmd": "afk-hide"}) {
@@ -318,7 +322,15 @@ func (d *Driver) SetDisplayOrientation(ctx context.Context, dev mobile.Device, l
 	if d.orientations == nil {
 		d.orientations = make(map[string]viewOrientation)
 	}
+	if d.orientModes == nil {
+		d.orientModes = make(map[string]string)
+	}
 	d.orientations[dev.ID] = viewOrientation{W: newW, H: newH, Landscape: landscape}
+	if landscape {
+		d.orientModes[dev.ID] = "landscape"
+	} else {
+		d.orientModes[dev.ID] = "portrait"
+	}
 	ipc := p.ipc
 	d.mu.Unlock()
 
@@ -335,6 +347,29 @@ func (d *Driver) SetDisplayOrientation(ctx context.Context, dev mobile.Device, l
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	_, err := p.adb.Shell(c, "settings put system accelerometer_rotation 0; settings put system user_rotation "+rot)
+	return err
+}
+
+// SetDisplayAutoOrientation unlocks Android auto-rotation so the window
+// automatically follows each foreground app's preferred orientation (MuMu-style).
+func (d *Driver) SetDisplayAutoOrientation(ctx context.Context, dev mobile.Device) error {
+	p := d.proc(dev.ID)
+	if p == nil {
+		return os.ErrNotExist
+	}
+	d.mu.Lock()
+	if d.orientModes == nil {
+		d.orientModes = make(map[string]string)
+	}
+	d.orientModes[dev.ID] = "auto"
+	ipc := p.ipc
+	d.mu.Unlock()
+	if ipc != nil && ipc.send(map[string]any{"cmd": "set-orientation", "mode": "auto"}) {
+		return nil
+	}
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := p.adb.Shell(c, "settings put system accelerometer_rotation 1")
 	return err
 }
 
@@ -510,6 +545,14 @@ func (d *Driver) handleViewEvent(devID string, ev viewEvent) {
 		d.mu.Unlock()
 		if fn != nil {
 			fn(devID, "afk-background", false)
+		}
+	case "window-close":
+		d.mu.Lock()
+		delete(d.keepRunning, devID)
+		fn := d.onViewState
+		d.mu.Unlock()
+		if fn != nil {
+			fn(devID, "window-close", false)
 		}
 	case "touch", "scroll", "key", "text":
 		d.mu.Lock()

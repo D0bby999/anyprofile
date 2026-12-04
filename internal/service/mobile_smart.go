@@ -278,9 +278,35 @@ func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 		SetViewStateHandler(func(string, string, bool))
 	}); ok {
 		stateDrv.SetViewStateHandler(func(devID, ev string, _ bool) {
-			if ev == "afk-background" {
+			switch ev {
+			case "window-opened":
+				if hostID, ok := s.apkHostID(""); ok && hostID == devID {
+					s.cancelAPKIdleStop()
+				}
+			case "window-closed":
+				if hostID, ok := s.apkHostID(""); ok && hostID == devID {
+					if cfg := s.APKHostConfig(); !cfg.KeepRunning && s.MobilePerfMode() != "afk" {
+						s.scheduleAPKIdleStop(devID)
+					}
+				}
+			case "afk-background":
 				s.SetMobileKeepAlive(devID, true)
 				s.setMobileAFKBackground(devID, true)
+			case "window-close":
+				// Closing a Mobile window directly shuts the VM down completely
+				// (users click the dedicated Background/AFK rail button to keep running).
+				s.SetMobileKeepAlive(devID, false)
+				s.setMobileAFKBackground(devID, false)
+				go func() {
+					stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					if err := s.StopMobileDevice(stopCtx, devID); err == mobile.ErrBusy {
+						// Closed while still booting: stop the underlying VMM directly so boot aborts cleanly.
+						if d, derr := s.Store.GetMobileDevice(devID); derr == nil {
+							_ = drv.Stop(stopCtx, mobileDevice(d))
+						}
+					}
+				}()
 			}
 			s.notify("mobile")
 			s.notify("apk")

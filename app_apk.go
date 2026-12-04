@@ -68,6 +68,25 @@ func (a *App) CreateAPKShortcut(pkg string) (string, error) {
 	return a.svc.CreateAPKShortcut(pkg)
 }
 
+func (a *App) ListTrashedAPKs() ([]store.MobileAPK, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	return a.svc.ListTrashedAPKs()
+}
+
+func (a *App) TrashAPK(pkg string) error {
+	return a.must(func() error { return a.svc.TrashAPK(a.ctx, pkg) })
+}
+
+func (a *App) RestoreAPK(pkg string) error {
+	return a.must(func() error { return a.svc.RestoreAPK(pkg) })
+}
+
+func (a *App) PurgeAPK(pkg string) error {
+	return a.must(func() error { return a.svc.PurgeAPK(a.ctx, pkg) })
+}
+
 func (a *App) DeleteAPK(pkg string, uninstall bool) error {
 	return a.must(func() error { return a.svc.DeleteAPK(a.ctx, pkg, uninstall) })
 }
@@ -136,11 +155,11 @@ func (a *App) UpdateAPKHostConfig(cfg service.APKHostConfig) (service.APKHostCon
 	return a.svc.UpdateAPKHostConfig(a.ctx, cfg)
 }
 
-func (a *App) CloneAPKToMobile(pkg, baseName string, count int, withGMS bool) ([]store.MobileDevice, error) {
+func (a *App) CloneAPKToMobile(pkg, baseName string, count int, withGMS bool, mode string, autoProxy bool) ([]store.MobileDevice, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
 	}
-	return a.svc.CloneAPKToMobile(a.ctx, pkg, baseName, count, withGMS)
+	return a.svc.CloneAPKToMobile(a.ctx, pkg, baseName, count, withGMS, mode, autoProxy)
 }
 
 func (a *App) StopAPKHost() error {

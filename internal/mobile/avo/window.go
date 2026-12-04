@@ -32,7 +32,7 @@ func (d *Driver) loadWindow(dev mobile.Device) (vm.WindowState, bool) {
 	if json.Unmarshal(b, &s) != nil || s.W < 200 || s.H < 180 {
 		return vm.WindowState{}, false
 	}
-	s.OnTop = !s.Unpinned
+	s.OnTop = s.OnTop && !s.Unpinned
 	if a, ok := vm.ScreenWorkArea(); ok {
 		if s.X+s.W < a.X+40 || s.X > a.X+a.W-40 || s.Y+s.H < a.Y+40 || s.Y > a.Y+a.H-40 {
 			return vm.WindowState{}, false
@@ -54,7 +54,8 @@ func (d *Driver) saveWindow(dev mobile.Device, s vm.WindowState) error {
 }
 
 func rectsOverlap(a, b vm.WindowState) bool {
-	return a.X < b.X+b.W && b.X < a.X+a.W && a.Y < b.Y+b.H && b.Y < a.Y+a.H
+	const railW = 36
+	return a.X < b.X+b.W+railW && b.X < a.X+a.W+railW && a.Y < b.Y+b.H && b.Y < a.Y+a.H
 }
 
 // nextCleanSlotLocked picks the first left-to-right MuMu slot that does not
@@ -171,8 +172,14 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 			kr := dev.KeepRunning || d.keepRunning[dev.ID] || afk
 			badge, hasBadge := d.badges[dev.ID]
 			sr, hasSync := d.syncRoles[dev.ID]
+			omode := d.orientModes[dev.ID]
 			d.mu.Unlock()
 			v.send(map[string]any{"cmd": "set-fps", "fg": fg, "bg": bg, "hidden": hid, "afk": afk, "keepRunning": kr})
+			if omode == "landscape" || omode == "portrait" {
+				v.send(map[string]any{"cmd": "set-orientation", "landscape": omode == "landscape", "silent": true})
+			} else {
+				v.send(map[string]any{"cmd": "set-orientation", "mode": "auto", "silent": true})
+			}
 			if hasBadge {
 				v.send(map[string]any{"cmd": "badge", "country": badge.Country, "status": badge.Status, "label": badge.Label})
 			}
@@ -236,7 +243,11 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 	p.viewTitle = title
 	p.viewAppMode = dev.AppMode
 	p.ipc = ipc
+	openFn := d.onViewState
 	d.mu.Unlock()
+	if openFn != nil {
+		openFn(dev.ID, "window-opened", pos.Landscape)
+	}
 	go func() {
 		_ = cmd.Wait()
 		ipc.close()
@@ -250,7 +261,11 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 			p.ipc = nil
 			delete(d.views, dev.ID)
 		}
+		closeFn := d.onViewState
 		d.mu.Unlock()
+		if closeFn != nil {
+			closeFn(dev.ID, "window-closed", false)
+		}
 	}()
 	_ = ctx
 }
@@ -344,11 +359,11 @@ func (d *Driver) SetWindowOnTop(ctx context.Context, dev mobile.Device, on bool)
 	return nil
 }
 
-// WindowOnTop reports the stored always-on-top flag (defaults to true).
+// WindowOnTop reports the stored always-on-top flag (defaults to false so users pin on demand).
 func (d *Driver) WindowOnTop(dev mobile.Device) bool {
 	s, ok := d.loadWindow(dev)
 	if !ok {
-		return true
+		return false
 	}
 	return s.OnTop
 }
@@ -428,8 +443,6 @@ func (d *Driver) ArrangeWindows(ctx context.Context, layout string, devs []mobil
 		s := slots[i]
 		if ok {
 			s.OnTop, s.Unpinned, s.Muted, s.Landscape = prev.OnTop, prev.Unpinned, prev.Muted, prev.Landscape
-		} else {
-			s.OnTop = true
 		}
 		_ = d.saveWindow(dev, s)
 		if p := d.proc(dev.ID); p != nil {

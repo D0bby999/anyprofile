@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/store"
@@ -528,5 +529,156 @@ func TestResolveStoreAPKPartsAndFallback(t *testing.T) {
 	fdParts, err := s.resolveStoreAPKParts(ctx, client, "org.example.foss")
 	if err != nil || len(fdParts) != 1 || fdParts[0].url != srvURL+"/fdroid/repo/org.example.foss_42.apk" {
 		t.Fatalf("F-Droid fallback = %+v, %v", fdParts, err)
+	}
+}
+
+func TestPruneAPKCacheCopiesAndIdleStopCancel(t *testing.T) {
+	s, _ := newMobileService(t, "pro")
+	cacheDir := s.apkCacheDir()
+	if err := os.MkdirAll(filepath.Join(cacheDir, "icons"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Cached installers must be pruned while icons/ subdirectory is preserved.
+	if err := os.WriteFile(filepath.Join(cacheDir, "com.demo.game.xapk"), make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "icons", "icon.png"), []byte("png"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	freed := s.pruneAPKCacheCopies()
+	if freed != 4096 {
+		t.Fatalf("pruneAPKCacheCopies() = %d, want 4096", freed)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "com.demo.game.xapk")); !os.IsNotExist(err) {
+		t.Fatal("expected cached .xapk to be removed")
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "icons", "icon.png")); err != nil {
+		t.Fatalf("expected icons/ to be preserved: %v", err)
+	}
+
+	// Idle-stop timer schedules and cancels cleanly without panicking.
+	s.apkIdleTimeout = 40 * time.Millisecond
+	s.scheduleAPKIdleStop("nonexistent-host")
+	s.cancelAPKIdleStop()
+	s.apkIdleMu.Lock()
+	hasTimer := s.apkIdleTimer != nil
+	s.apkIdleMu.Unlock()
+	if hasTimer {
+		t.Fatal("expected cancelAPKIdleStop to clear apkIdleTimer")
+	}
+}
+
+func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
+	s, _ := newMobileService(t, "active")
+	ctx := context.Background()
+
+	// Seed a cached .xapk bundle and register the APK in the store.
+	cacheDir := s.apkCacheDir()
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cachedXAPK := filepath.Join(cacheDir, "com.farm.game.xapk")
+	if err := os.WriteFile(cachedXAPK, make([]byte, 2048), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreferencedAPK := filepath.Join(cacheDir, "com.old.unused.apk")
+	if err := os.WriteFile(unreferencedAPK, make([]byte, 1024), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{
+		Package:     "com.farm.game",
+		Label:       "Farm Game",
+		VersionName: "1.0",
+		Orientation: "landscape",
+		FilePath:    cachedXAPK,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Add 1 free proxy while creating 2 accounts: account #1 gets the proxy,
+	// account #2 falls back gracefully to direct without failing.
+	p1 := store.Proxy{
+		ID: "px-farm-1", Label: "US-1", Scheme: "http", Host: "127.0.0.1", Port: 8080,
+		ExitIP: "198.51.100.1", Country: "US", Timezone: "America/New_York", CheckedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	if err := s.Store.CreateProxy(&p1); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.SaveProxyCheck(p1); err != nil {
+		t.Fatal(err)
+	}
+
+	devs, err := s.CloneAPKToMobile(ctx, "com.farm.game", "Farm", 2, true, "clean", true)
+	if err != nil {
+		t.Fatalf("CloneAPKToMobile(clean): %v", err)
+	}
+	if len(devs) != 2 {
+		t.Fatalf("created %d devices, want 2", len(devs))
+	}
+	if devs[0].ProxyID != "px-farm-1" || devs[1].ProxyID != "" {
+		t.Fatalf("proxy assignment = [%q, %q], want [px-farm-1, \"\"]", devs[0].ProxyID, devs[1].ProxyID)
+	}
+	if devs[0].ScreenW != 1280 || devs[0].ScreenH != 720 {
+		t.Fatalf("expected landscape dimensions 1280x720, got %dx%d", devs[0].ScreenW, devs[0].ScreenH)
+	}
+
+	// Verify JSON .auto_install_apk marker has path, package, and autoLaunch.
+	raw, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(devs[0].ID), "instance", ".auto_install_apk"))
+	if err != nil {
+		t.Fatalf("read .auto_install_apk: %v", err)
+	}
+	if !strings.Contains(string(raw), `"autoLaunch":true`) || !strings.Contains(string(raw), `"package":"com.farm.game"`) {
+		t.Fatalf("unexpected .auto_install_apk payload: %s", raw)
+	}
+
+	// pruneAPKCacheCopies must delete com.old.unused.apk but keep com.farm.game.xapk
+	// because it is still referenced by pending .auto_install_apk markers.
+	freed := s.pruneAPKCacheCopies()
+	if freed != 1024 {
+		t.Fatalf("pruneAPKCacheCopies() = %d, want 1024", freed)
+	}
+	if _, err := os.Stat(cachedXAPK); err != nil {
+		t.Fatalf("expected queued cachedXAPK to be protected from pruning: %v", err)
+	}
+	if _, err := os.Stat(unreferencedAPK); !os.IsNotExist(err) {
+		t.Fatal("expected unreferencedAPK to be pruned")
+	}
+}
+
+func TestTrashRestorePurgeAPK(t *testing.T) {
+	s, _ := newMobileService(t, "active")
+	ctx := context.Background()
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{
+		Package: "com.trash.demo", Label: "Trash Demo", VersionName: "2.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.TrashAPK(ctx, "com.trash.demo"); err != nil {
+		t.Fatalf("TrashAPK: %v", err)
+	}
+	live, err := s.ListAPKs()
+	if err != nil || len(live) != 0 {
+		t.Fatalf("ListAPKs after trash = %v, %v", live, err)
+	}
+	trashed, err := s.ListTrashedAPKs()
+	if err != nil || len(trashed) != 1 || trashed[0].Package != "com.trash.demo" || trashed[0].DeletedAt == "" {
+		t.Fatalf("ListTrashedAPKs = %+v, %v", trashed, err)
+	}
+	if err := s.RestoreAPK("com.trash.demo"); err != nil {
+		t.Fatalf("RestoreAPK: %v", err)
+	}
+	live, err = s.ListAPKs()
+	if err != nil || len(live) != 1 || live[0].Package != "com.trash.demo" {
+		t.Fatalf("ListAPKs after restore = %+v, %v", live, err)
+	}
+	if err := s.TrashAPK(ctx, "com.trash.demo"); err != nil {
+		t.Fatalf("TrashAPK 2: %v", err)
+	}
+	if err := s.PurgeAPK(ctx, "com.trash.demo"); err != nil {
+		t.Fatalf("PurgeAPK: %v", err)
+	}
+	trashed, _ = s.ListTrashedAPKs()
+	if len(trashed) != 0 {
+		t.Fatalf("expected 0 trashed APKs after purge, got %d", len(trashed))
 	}
 }

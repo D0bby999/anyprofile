@@ -31,7 +31,7 @@ import (
 const (
 	defaultMobileRAMMB = 4096
 	defaultMobileCPUs  = 3
-	minMobileRAMMB     = 2048
+	minMobileRAMMB     = 1536
 	maxMobileRAMMB     = 8192
 	maxMobileCPUs      = 8
 	minScreenW         = 360
@@ -44,6 +44,8 @@ const (
 	// device: a real Android 16 VM quickly grows to 5-7 GB after setup and apps.
 	mobileDiskNeed = 6 << 30
 )
+
+var mobileFreeBytes = mobile.FreeBytes
 
 // MobileAvailability tells the UI what stands between the user and a device.
 type MobileAvailability struct {
@@ -378,7 +380,7 @@ func (s *Service) CreateMobileDevice(ctx context.Context, in MobileInput) (store
 	if err := s.mobileReady(); err != nil {
 		return store.MobileDevice{}, err
 	}
-	if free, err := mobile.FreeBytes(s.Dirs.Mobile()); err == nil && free < mobileDiskNeed {
+	if free, err := mobileFreeBytes(s.Dirs.Mobile()); err == nil && free < mobileDiskNeed {
 		return store.MobileDevice{}, apperr.New("disk_full", "free at least 6 GB of disk space first")
 	}
 	if in.ProxyID == AutoProxy {
@@ -1182,6 +1184,14 @@ func (s *Service) MobileControl(id string) (*control.Device, error) {
 	}
 	// shortcut: a device adopted after an app restart has no locale here, so new apps stay in English until its next open.
 	c := &control.Device{ADB: a, Runtime: s.Dirs.MobileRuntime(), Locale: s.mobileLocale[id]}
+	if fastDrv, ok := s.Mobile.Driver().(interface {
+		FastScreenshot(context.Context, mobile.Device) ([]byte, int, int, error)
+	}); ok {
+		devSpec := mobileDevice(d)
+		c.FastScreenshot = func(ctx context.Context) ([]byte, int, int, error) {
+			return fastDrv.FastScreenshot(ctx, devSpec)
+		}
+	}
 	s.controls[id] = c
 	return c, nil
 }

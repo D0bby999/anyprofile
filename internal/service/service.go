@@ -78,8 +78,11 @@ type Service struct {
 	mobileLocale map[string]string          // the proxy's language set at each device's last open
 	snapLocks    map[string]profileLock     // one per profile: snapshots and launches take turns
 
-	pauseMu     sync.Mutex
-	pauseTimers map[string]*time.Timer // freeze a headless device after a quiet period
+	pauseMu        sync.Mutex
+	pauseTimers    map[string]*time.Timer // freeze a headless device after a quiet period
+	apkIdleMu      sync.Mutex
+	apkIdleTimer   *time.Timer   // power off paused APK host after idle timeout to reclaim RAM
+	apkIdleTimeout time.Duration // 0 = default 3m; tests may override
 
 	recMu      sync.Mutex
 	recordings map[string]*mobileRecording

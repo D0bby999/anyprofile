@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,6 +26,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/launcher"
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
+	"github.com/D0bby999/anyprofile/internal/mobile/control"
 	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 	"github.com/D0bby999/anyprofile/internal/mobile/vm/vnet"
 	"github.com/D0bby999/anyprofile/internal/netproxy"
@@ -71,6 +73,7 @@ type Driver struct {
 	perfMode      string // "normal", "eco", "afk"
 	keepRunning   map[string]bool
 	orientations  map[string]viewOrientation
+	orientModes   map[string]string // "auto" (default), "portrait", "landscape"
 	windowsHidden bool
 	badges        map[string]ViewBadge
 	syncRoles     map[string]syncRoleState
@@ -102,6 +105,7 @@ func New(qemuRuntime, devicesDir string, log *slog.Logger) *Driver {
 		userMuted:    make(map[string]bool),
 		keepRunning:  make(map[string]bool),
 		orientations: make(map[string]viewOrientation),
+		orientModes:  make(map[string]string),
 		badges:       make(map[string]ViewBadge),
 		syncRoles:    make(map[string]syncRoleState),
 	}
@@ -227,6 +231,9 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 	phase("boot")
 	dev.NoFocus = o.NoFocus
 	onReady := func(p *proc) {
+		d.mu.Lock()
+		d.procs[dev.ID] = p
+		d.mu.Unlock()
 		if dev.IdentityJSON != "" {
 			d.applySIM(ctx, dev, o, p)
 		}
@@ -237,6 +244,9 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 	}
 	p, err := d.launchVMM(ctx, rt, dev, inst, vm.DialerFor(o.Upstream), bootTimeout, onReady)
 	if err != nil {
+		d.mu.Lock()
+		delete(d.procs, dev.ID)
+		d.mu.Unlock()
 		return mobile.Run{}, err
 	}
 
@@ -269,22 +279,40 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 }
 
 func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.StartOptions, p *proc, instDir string) {
-	// Only push GPU layers if the host marker is missing; otherwise activate props in the single batch below.
 	layersReady := p.rt.LayersDir != "" && instDir != "" && exists(filepath.Join(instDir, ".gpu_layers_ready"))
-	if !layersReady {
-		ensureGPULayers(ctx, p.rt, p.adb, instDir, d.log)
+	runSlow := func() {
+		select {
+		case <-p.exited:
+			return
+		default:
+		}
+		bgCtx := context.Background()
+		if !layersReady {
+			ensureGPULayers(bgCtx, p.rt, p.adb, instDir, d.log)
+		}
+		if !homeLayoutReady(instDir) {
+			configureLauncherHome(bgCtx, p.adb, instDir, d.log)
+		}
+		applyCloneReinit(bgCtx, p.adb, instDir, d.log)
+		applyPlayProtectReinit(bgCtx, p.adb, instDir, d.log)
+		applyAutoInstallAPK(bgCtx, p.adb, instDir, d.log)
+		startHomePinWatcher(bgCtx, p.adb, d.log)
+		c, cancel := context.WithTimeout(bgCtx, 12*time.Second)
+		_, _ = p.adb.Shell(c, virtWifiScript)
+		cancel()
+		if o.Lat != nil && o.Lon != nil && vm.ValidCoords(*o.Lat, *o.Lon) {
+			jLat, jLon := vm.JitterCoords(dev.ID, *o.Lat, *o.Lon)
+			_, _ = sendControl(bgCtx, p.ctrlSock, fmt.Sprintf("location %.6f %.6f", jLat, jLon))
+			if err := vm.ApplyLocation(bgCtx, p.adb, jLat, jLon); err != nil {
+				d.log.Warn("avo gps", "device", dev.ID, "err", err)
+			}
+		}
 	}
-	if !homeLayoutReady(instDir) {
-		configureLauncherHome(ctx, p.adb, instDir, d.log)
-	}
-	applyCloneReinit(ctx, p.adb, instDir, d.log)
-	applyPlayProtectReinit(ctx, p.adb, instDir, d.log)
-	applyAutoInstallAPK(ctx, p.adb, instDir, d.log)
-	startHomePinWatcher(ctx, p.adb, d.log)
+
 	if err := vm.ApplyLocale(ctx, p.adb, o.Timezone, o.Locale); err != nil {
 		d.log.Warn("avo locale", "device", dev.ID, "err", err)
 	}
-	// Batch clock, automation settings, GPU layer props, lockscreen, spoofing, mute, and initial Wi-Fi kick into one shell call.
+	// Fast essential shell setup (~150ms): clock, animation scale, stayon, keyguard, battery, mute.
 	timeout, stayon, anim := "2147483647", "true", "0.5"
 	if o.Headless && dev.Preset != "afk" {
 		timeout, stayon, anim = "15000", "false", "0"
@@ -309,22 +337,46 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 	if d.WindowMuted(dev) {
 		batch.WriteString("cmd media_session volume --stream 3 --set 0\n")
 	}
-	batch.WriteString(virtWifiScript)
-	c, cancel := context.WithTimeout(ctx, 20*time.Second)
+	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	_, _ = p.adb.Shell(c, batch.String())
 	cancel()
 
-	if o.Lat != nil && o.Lon != nil && vm.ValidCoords(*o.Lat, *o.Lon) {
-		jLat, jLon := vm.JitterCoords(dev.ID, *o.Lat, *o.Lon)
-		_, _ = sendControl(ctx, p.ctrlSock, fmt.Sprintf("location %.6f %.6f", jLat, jLon))
-		if err := vm.ApplyLocation(ctx, p.adb, jLat, jLon); err != nil {
-			d.log.Warn("avo gps", "device", dev.ID, "err", err)
-		}
+	// For interactive windowed launches, offload slow Wi-Fi polling / first-boot
+	// setup so AnyProfile's UI transitions to Running in lockstep with the phone window.
+	if o.Headless {
+		runSlow()
+	} else {
+		go runSlow()
 	}
 }
 
-// applyAutoInstallAPK installs a queued APK file (written by CloneAPKToMobile)
-// once on the device's first boot and removes the marker.
+// autoInstallSpec is the JSON payload stored inside .auto_install_apk.
+// Plain single-line path strings remain supported for backward compatibility.
+type autoInstallSpec struct {
+	Path       string `json:"path"`
+	Package    string `json:"package,omitempty"`
+	AutoLaunch bool   `json:"autoLaunch,omitempty"`
+}
+
+func parseAutoInstallMarker(raw []byte) autoInstallSpec {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return autoInstallSpec{}
+	}
+	if strings.HasPrefix(s, "{") {
+		var spec autoInstallSpec
+		if json.Unmarshal([]byte(s), &spec) == nil && strings.TrimSpace(spec.Path) != "" {
+			spec.Path = strings.TrimSpace(spec.Path)
+			spec.Package = strings.TrimSpace(spec.Package)
+			return spec
+		}
+	}
+	return autoInstallSpec{Path: s}
+}
+
+// applyAutoInstallAPK installs a queued APK or split bundle (.apk/.xapk/.apks/.apkm,
+// written by CloneAPKToMobile) once on the device's first boot, removes the marker
+// only after installation succeeds, and optionally launches the app.
 func applyAutoInstallAPK(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
 	if instDir == "" {
 		return
@@ -334,16 +386,24 @@ func applyAutoInstallAPK(ctx context.Context, a adb.Client, instDir string, log 
 	if err != nil {
 		return
 	}
-	apkPath := strings.TrimSpace(string(b))
-	_ = os.Remove(marker)
-	if apkPath == "" || !exists(apkPath) {
+	spec := parseAutoInstallMarker(b)
+	if spec.Path == "" || !exists(spec.Path) {
+		_ = os.Remove(marker)
 		return
 	}
 	go func() {
-		c, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		if _, err := a.Run(c, "install", "-r", apkPath); err != nil {
-			log.Warn("auto install apk", "path", apkPath, "err", err)
+		dev := &control.Device{ADB: a}
+		if err := dev.Install(c, spec.Path); err != nil {
+			log.Warn("auto install apk", "path", spec.Path, "err", err)
+			return
+		}
+		_ = os.Remove(marker)
+		if spec.AutoLaunch && mobile.ValidPackage(spec.Package) {
+			lctx, lcancel := context.WithTimeout(context.Background(), 15*time.Second)
+			_ = dev.Launch(lctx, spec.Package)
+			lcancel()
 		}
 	}()
 }

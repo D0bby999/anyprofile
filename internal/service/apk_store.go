@@ -131,7 +131,7 @@ type apkSearchCacheEntry struct {
 
 const (
 	auroraStorePkg   = "com.aurora.store"
-	maxAPKURLBytes   = 2 << 30 // 2 GiB safety cap for direct URL downloads
+	maxAPKURLBytes   = 6 << 30 // 6 GiB safety cap for direct URL/split downloads (modern AAA games)
 	apkDownloadsSubd = ".downloads"
 )
 
@@ -295,6 +295,11 @@ func (s *Service) ListUncatalogedAPKs(ctx context.Context, deviceID string) ([]U
 	known := make(map[string]bool, len(existing))
 	for _, a := range existing {
 		known[a.Package] = true
+	}
+	if trashed, terr := s.Store.ListTrashedMobileAPKs(); terr == nil {
+		for _, a := range trashed {
+			known[a.Package] = true
+		}
 	}
 	for _, p := range s.pendingAPKUninstalls() {
 		known[p] = true
@@ -616,7 +621,7 @@ func (s *Service) DownloadAPKFromURL(ctx context.Context, rawURL, proxyID string
 	}
 	if written > maxAPKURLBytes-4 {
 		cleanup()
-		return APKInspect{}, apperr.New("mobile_apk", "APK file exceeds the 2 GB download limit")
+		return APKInspect{}, apperr.New("mobile_apk", "APK file exceeds the 6 GB download limit")
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmpPath)
@@ -883,19 +888,27 @@ func (s *Service) fetchAptoideAPKParts(ctx context.Context, client *http.Client,
 	}
 	parts := []storeAPKPart{{name: "base.apk", url: baseURL, altURL: altURL, size: parsed.Data.File.FileSize}}
 	if parsed.Data.AAB != nil {
+		var sawABI, matchedABI bool
 		for i, sp := range parsed.Data.AAB.Splits {
 			spURL := strings.TrimSpace(sp.Path)
 			if !isHTTPSURL(spURL) {
 				continue
 			}
-			if strings.EqualFold(sp.Type, "ABI") && !splitABIMatches(sp.Name, abis) {
-				continue
+			if strings.EqualFold(sp.Type, "ABI") {
+				sawABI = true
+				if !splitABIMatches(sp.Name, abis) {
+					continue
+				}
+				matchedABI = true
 			}
 			safe := sanitizeAPKPartName(sp.Name)
 			if safe == "" {
 				safe = fmt.Sprintf("split_%d", i)
 			}
 			parts = append(parts, storeAPKPart{name: safe + ".apk", url: spURL, size: sp.FileSize})
+		}
+		if sawABI && !matchedABI {
+			return nil, false
 		}
 	}
 	return parts, true

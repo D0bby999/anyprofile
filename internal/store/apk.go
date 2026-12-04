@@ -28,16 +28,17 @@ type MobileAPK struct {
 	ShortcutPath   string   `json:"shortcutPath"`
 	InstalledAt    string   `json:"installedAt"`
 	LastOpenAt     string   `json:"lastOpenAt"`
+	DeletedAt      string   `json:"deletedAt"`
 }
 
-const apkCols = `package, label, version_name, version_code, launch_activity, orientation, abis_json, file_path, icon_data, device_id, proxy_id, notes, identity_json, android_id, shortcut_path, installed_at, last_open_at`
+const apkCols = `package, label, version_name, version_code, launch_activity, orientation, abis_json, file_path, icon_data, device_id, proxy_id, notes, identity_json, android_id, shortcut_path, installed_at, last_open_at, deleted_at`
 
 func scanAPK(row interface{ Scan(...any) error }) (MobileAPK, error) {
 	var a MobileAPK
 	var abisJSON string
 	err := row.Scan(&a.Package, &a.Label, &a.VersionName, &a.VersionCode, &a.LaunchActivity, &a.Orientation,
 		&abisJSON, &a.FilePath, &a.IconData, &a.DeviceID, &a.ProxyID, &a.Notes, &a.IdentityJSON, &a.AndroidID,
-		&a.ShortcutPath, &a.InstalledAt, &a.LastOpenAt)
+		&a.ShortcutPath, &a.InstalledAt, &a.LastOpenAt, &a.DeletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, ErrNotFound
 	}
@@ -52,7 +53,15 @@ func scanAPK(row interface{ Scan(...any) error }) (MobileAPK, error) {
 }
 
 func (s *Store) ListMobileAPKs() ([]MobileAPK, error) {
-	rows, err := s.db.Query(`SELECT ` + apkCols + ` FROM mobile_apks ORDER BY last_open_at DESC, label ASC`)
+	return s.queryMobileAPKs(`SELECT ` + apkCols + ` FROM mobile_apks WHERE deleted_at = '' ORDER BY last_open_at DESC, label ASC`)
+}
+
+func (s *Store) ListTrashedMobileAPKs() ([]MobileAPK, error) {
+	return s.queryMobileAPKs(`SELECT ` + apkCols + ` FROM mobile_apks WHERE deleted_at != '' ORDER BY deleted_at DESC, label ASC`)
+}
+
+func (s *Store) queryMobileAPKs(q string) ([]MobileAPK, error) {
+	rows, err := s.db.Query(q)
 	if err != nil {
 		return nil, err
 	}
@@ -88,7 +97,7 @@ func (s *Store) UpsertMobileAPK(a *MobileAPK) error {
 	abisJSON, _ := json.Marshal(a.ABIs)
 	_, err := s.db.Exec(`
 		INSERT INTO mobile_apks (`+apkCols+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '')
 		ON CONFLICT(package) DO UPDATE SET
 			label = excluded.label,
 			version_name = excluded.version_name,
@@ -103,7 +112,8 @@ func (s *Store) UpsertMobileAPK(a *MobileAPK) error {
 			notes = excluded.notes,
 			identity_json = CASE WHEN excluded.identity_json != '' THEN excluded.identity_json ELSE mobile_apks.identity_json END,
 			android_id = CASE WHEN excluded.android_id != '' THEN excluded.android_id ELSE mobile_apks.android_id END,
-			shortcut_path = CASE WHEN excluded.shortcut_path != '' THEN excluded.shortcut_path ELSE mobile_apks.shortcut_path END
+			shortcut_path = CASE WHEN excluded.shortcut_path != '' THEN excluded.shortcut_path ELSE mobile_apks.shortcut_path END,
+			deleted_at = ''
 	`, a.Package, a.Label, a.VersionName, a.VersionCode, a.LaunchActivity, a.Orientation, string(abisJSON),
 		a.FilePath, a.IconData, a.DeviceID, a.ProxyID, a.Notes, a.IdentityJSON, a.AndroidID,
 		a.ShortcutPath, a.InstalledAt, a.LastOpenAt)
@@ -171,6 +181,28 @@ func (s *Store) SetMobileAPKShortcut(pkg, path string) error {
 func (s *Store) TouchMobileAPKOpened(pkg string) error {
 	_, err := s.db.Exec(`UPDATE mobile_apks SET last_open_at = ? WHERE package = ?`, time.Now().UTC().Format(time.RFC3339), pkg)
 	return err
+}
+
+func (s *Store) TrashMobileAPK(pkg string) error {
+	res, err := s.db.Exec(`UPDATE mobile_apks SET deleted_at = ? WHERE package = ?`, time.Now().UTC().Format(time.RFC3339), pkg)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) RestoreMobileAPK(pkg string) error {
+	res, err := s.db.Exec(`UPDATE mobile_apks SET deleted_at = '' WHERE package = ?`, pkg)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) DeleteMobileAPK(pkg string) error {

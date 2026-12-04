@@ -243,7 +243,7 @@ func parseSplitBundle(bundlePath string, sizeBytes int64) (*Metadata, error) {
 }
 
 // ExtractSplitAPKs safely unpacks .apk entries from an .apks/.xapk/.apkm bundle.
-// Enforces a 64-file cap, 2 GiB total byte limit, and rejects .obb bundles.
+// Enforces a 64-file cap, 6 GiB total byte limit, and rejects .obb bundles.
 func ExtractSplitAPKs(bundlePath, dir string) ([]string, error) {
 	zr, err := zip.OpenReader(bundlePath)
 	if err != nil {
@@ -252,7 +252,7 @@ func ExtractSplitAPKs(bundlePath, dir string) ([]string, error) {
 	defer zr.Close()
 
 	const maxSplits = 64
-	var rem int64 = 2 << 30
+	var rem int64 = 6 << 30
 	var out []string
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || strings.HasPrefix(f.Name, "__MACOSX/") || strings.HasPrefix(filepath.Base(f.Name), ".") {
@@ -289,7 +289,7 @@ func ExtractSplitAPKs(bundlePath, dir string) ([]string, error) {
 		}
 		rem -= n
 		if rem < 0 {
-			return nil, errors.New("bundle exceeds 2 GB uncompressed limit")
+			return nil, errors.New("bundle exceeds 6 GB uncompressed limit")
 		}
 		out = append(out, dst)
 	}

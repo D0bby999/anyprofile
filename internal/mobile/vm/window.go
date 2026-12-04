@@ -28,6 +28,9 @@ const (
 	windowGap = 10
 	// windowCascade is how far cascaded or wrapped windows step apart.
 	windowCascade = 28
+	// windowRailW matches kToolbarWidth (36 pt) in tools/anyprofile-view/main.swift
+	// so tiling and auto-slot math never cover or clip the right control rail.
+	windowRailW = 36
 )
 
 // defaultWindow puts a phone-shaped window in slot n from left to right inside
@@ -49,8 +52,8 @@ func defaultWindowIn(a windowRect, n, sw, sh int) windowState {
 	var w, h int
 	if sw > sh {
 		// Landscape game/tablet window: size comfortably (up to 860×520) instead of
-		// clamping to the 420px portrait phone cap.
-		maxW := min(max(a.W-2*windowEdge, 360), 860)
+		// clamping to the 420px portrait phone cap, leaving room for the 36pt right rail.
+		maxW := min(max(a.W-2*windowEdge-windowRailW, 360), 860)
 		maxH := min(max(a.H-80, 220), 520)
 		if maxH > a.H-2*windowEdge {
 			maxH = max(a.H-2*windowEdge, 220)
@@ -82,15 +85,16 @@ func defaultWindowIn(a windowRect, n, sw, sh int) windowState {
 			h = w * sh / sw
 		}
 	}
-	perRow := max((a.W-2*windowEdge+windowGap)/(w+windowGap), 1)
+	winW := w + windowRailW
+	perRow := max((a.W-2*windowEdge+windowGap)/(winW+windowGap), 1)
 	open := max(n, 0)
 	slot, row := open%perRow, open/perRow
 	baseY := a.Y + max((a.H-h)/2, windowEdge)
-	x := a.X + windowEdge + slot*(w+windowGap) + row*windowCascade
+	x := a.X + windowEdge + slot*(winW+windowGap) + row*windowCascade
 	y := baseY + row*windowCascade
-	maxX := max(a.X+a.W-w-8, a.X+8)
+	maxX := max(a.X+a.W-winW-8, a.X+8)
 	maxY := max(a.Y+a.H-h-8, a.Y+8)
-	return windowState{X: min(max(x, a.X+8), maxX), Y: min(max(y, a.Y+8), maxY), W: w, H: h, OnTop: true, Landscape: sw > sh}
+	return windowState{X: min(max(x, a.X+8), maxX), Y: min(max(y, a.Y+8), maxY), W: w, H: h, OnTop: false, Landscape: sw > sh}
 }
 
 func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
@@ -98,7 +102,7 @@ func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
 	if sw > sh {
 		minCellH = 180
 	}
-	availW := max(a.W-2*windowEdge-(cols-1)*windowGap, 200)
+	availW := max(a.W-2*windowEdge-(cols-1)*windowGap-cols*windowRailW, 200)
 	availH := max(a.H-2*windowEdge-(rows-1)*windowGap, minCellH)
 	maxCellW := max(availW/cols, 180)
 	maxCellH := max(availH/rows, minCellH)
@@ -111,7 +115,8 @@ func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
 		cellW = maxCellW
 		cellH = cellW * sh / sw
 	}
-	totalW := cols*cellW + (cols-1)*windowGap
+	cellWinW := cellW + windowRailW
+	totalW := cols*cellWinW + (cols-1)*windowGap
 	totalH := rows*cellH + (rows-1)*windowGap
 	startX := a.X + max((a.W-totalW)/2, windowEdge)
 	startY := a.Y + max((a.H-totalH)/2, windowEdge)
@@ -120,10 +125,10 @@ func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
 		slot := i % (cols * rows)
 		layer := i / (cols * rows)
 		c, r := slot%cols, slot/cols
-		x := startX + c*(cellW+windowGap) + layer*windowCascade
+		x := startX + c*(cellWinW+windowGap) + layer*windowCascade
 		y := startY + r*(cellH+windowGap) + layer*windowCascade
 		out[i] = windowState{
-			X: min(max(x, a.X+8), max(a.X+a.W-cellW-8, a.X+8)),
+			X: min(max(x, a.X+8), max(a.X+a.W-cellWinW-8, a.X+8)),
 			Y: min(max(y, a.Y+8), max(a.Y+a.H-cellH-8, a.Y+8)),
 			W: cellW, H: cellH, Landscape: sw > sh,
 		}
@@ -164,16 +169,18 @@ func arrangeLayout(a windowRect, layout string, count, sw, sh int) []windowState
 		return gridSlots(a, cols, rows, count, sw, sh)
 	case "cascade":
 		base := defaultWindowIn(a, 0, sw, sh)
+		winW := base.W + windowRailW
 		out := make([]windowState, count)
 		for i := 0; i < count; i++ {
-			x := min(a.X+windowEdge+i*windowCascade, max(a.X+a.W-base.W-8, a.X+8))
+			x := min(a.X+windowEdge+i*windowCascade, max(a.X+a.W-winW-8, a.X+8))
 			y := min(a.Y+windowEdge+i*windowCascade, max(a.Y+a.H-base.H-8, a.Y+8))
 			out[i] = windowState{X: x, Y: y, W: base.W, H: base.H}
 		}
 		return out
-	default: // "row": MuMu side-by-side left-to-right, wrapping to a clean grid if >1 row needed
+	default: // "row": MuMu side-by-side left-to-right, accounting for the 36pt right rail
 		base := defaultWindowIn(a, 0, sw, sh)
-		perRow := max((a.W-2*windowEdge+windowGap)/(base.W+windowGap), 1)
+		winW := base.W + windowRailW
+		perRow := max((a.W-2*windowEdge+windowGap)/(winW+windowGap), 1)
 		if count <= perRow {
 			out := make([]windowState, count)
 			for i := 0; i < count; i++ {
@@ -181,7 +188,14 @@ func arrangeLayout(a windowRect, layout string, count, sw, sh int) []windowState
 			}
 			return out
 		}
-		// Pick the row count (2..3) that keeps every phone readable without overlap.
+		// Fit cleanly in 1 row if shrinking slightly still keeps phones readable,
+		// otherwise wrap into 2-3 rows with full rail clearance.
+		if count <= 5 {
+			shrunk := gridSlots(a, count, 1, count, sw, sh)
+			if len(shrunk) == count && shrunk[0].W >= 240 {
+				return shrunk
+			}
+		}
 		rows := 2
 		if count > perRow*2 {
 			rows = 3

@@ -81,6 +81,9 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 
 // applyCloneReinit runs once on a cloned device's first boot so it never shares
 // the Golden Master's Android ID, app-scoped SSAIDs, or Google Play IDs.
+// Optional extra lines in .clone_reinit:
+//   - "clear_pkg:<pkg>" wipes <pkg>'s account session while preserving installed APK & OBB.
+//   - "launch_pkg:<pkg>" opens <pkg> automatically after reinit finishes.
 func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
 	if instDir == "" {
 		return
@@ -90,7 +93,23 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 	if err != nil {
 		return
 	}
-	mode := strings.TrimSpace(string(b))
+	mode := "ids"
+	var clearPkg, launchPkg string
+	for i, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if i == 0 && !strings.Contains(line, ":") {
+			mode = line
+			continue
+		}
+		if p, ok := strings.CutPrefix(line, "clear_pkg:"); ok && mobile.ValidPackage(strings.TrimSpace(p)) {
+			clearPkg = strings.TrimSpace(p)
+		} else if p, ok := strings.CutPrefix(line, "launch_pkg:"); ok && mobile.ValidPackage(strings.TrimSpace(p)) {
+			launchPkg = strings.TrimSpace(p)
+		}
+	}
 	var rnd [8]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return
@@ -103,6 +122,9 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 	if mode == "full" {
 		script += "; rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/data/com.google.android.gms/files/gmscompliance >/dev/null 2>&1 || true; pm clear com.google.android.gsf >/dev/null 2>&1 || true; pm clear com.google.android.gms >/dev/null 2>&1 || true; pm clear com.android.vending >/dev/null 2>&1 || true"
 	}
+	if clearPkg != "" {
+		script += "; pm clear " + clearPkg + " >/dev/null 2>&1 || true"
+	}
 	c, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	if _, err := a.Shell(c, "su 0 sh -c '"+script+"'"); err != nil {
@@ -112,6 +134,11 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 		}
 	}
 	_ = os.Remove(marker)
+	if launchPkg != "" {
+		lctx, lcancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_, _ = a.Shell(lctx, "monkey -p "+launchPkg+" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true")
+		lcancel()
+	}
 }
 
 // applyPlayProtectReinit runs once after an existing GMS device switches to a

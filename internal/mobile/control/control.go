@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
+	"github.com/D0bby999/anyprofile/internal/imgmark"
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
 )
@@ -64,9 +65,15 @@ type Device struct {
 	Runtime string
 	// Locale is the BCP-47 language tag (e.g. "vi-VN") applied to newly installed apps.
 	Locale string
+	// FastScreenshot, when set by the VM driver (e.g. Darwin AVO POSIX SHM),
+	// returns a JPEG directly from the shared-memory framebuffer (~10 ms)
+	// before falling back to `adb exec-out screencap -p`.
+	FastScreenshot func(ctx context.Context) ([]byte, int, int, error)
 
-	mu   sync.Mutex
-	refs map[string]Rect
+	mu          sync.Mutex
+	refs        map[string]Rect
+	lastOutline string
+	portalURL   string
 
 	shMu      sync.Mutex
 	sh        *adb.Session
@@ -152,7 +159,31 @@ func (d *Device) Snapshot(ctx context.Context) (string, error) {
 		d.metrics.SnapshotMS = time.Since(start).Milliseconds()
 		d.metricsMu.Unlock()
 	}()
-	out, err := d.shell(ctx, "uiautomator dump "+dumpPath+" >/dev/null 2>&1 && cat "+dumpPath+"; rm -f "+dumpPath)
+	// Fast path: opt-in Accessibility Portal (~30-80ms in-memory RAM read) with
+	// automatic fallback to `uiautomator dump` when Portal is disabled or unavailable.
+	if outline, refs, perr := d.portalSnapshot(ctx); perr == nil {
+		d.mu.Lock()
+		d.refs = refs
+		d.lastOutline = outline
+		d.mu.Unlock()
+		if outline == "" {
+			outline = "(nothing to read on this screen; use device_screenshot)\n"
+		}
+		return outline, nil
+	}
+	dumpCmd := "uiautomator dump " + dumpPath + " >/dev/null 2>&1 && cat " + dumpPath + "; rm -f " + dumpPath
+	out, err := d.shell(ctx, dumpCmd)
+	if err != nil || !strings.Contains(out, "<hierarchy") {
+		// Headless devices often wake from Doze or finish dismissing keyguard on first dump;
+		// wake + dismiss keyguard and retry once before reporting a moving screen.
+		_, _ = d.shell(ctx, "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard >/dev/null 2>&1 || true")
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+		out, err = d.shell(ctx, dumpCmd)
+	}
 	if err != nil || !strings.Contains(out, "<hierarchy") {
 		return "", apperr.New("mobile_snapshot", "the screen keeps moving (like a video feed) and cannot be read as text; use device_screenshot and tap by x and y")
 	}
@@ -162,11 +193,50 @@ func (d *Device) Snapshot(ctx context.Context) (string, error) {
 	}
 	d.mu.Lock()
 	d.refs = refs
+	d.lastOutline = outline
 	d.mu.Unlock()
 	if outline == "" {
 		outline = "(nothing to read on this screen; use device_screenshot)\n"
 	}
 	return outline, nil
+}
+
+// SnapshotMode returns Snapshot filtered by mode: ""/"full", "interactive"
+// (only lines with [ref=mN]), or "diff" (line diff against the previous
+// snapshot, falling back to full on first call or major screen change).
+func (d *Device) SnapshotMode(ctx context.Context, mode string) (string, error) {
+	if mode == "" || mode == "full" {
+		return d.Snapshot(ctx)
+	}
+	if mode == "interactive" {
+		out, err := d.Snapshot(ctx)
+		if err != nil {
+			return "", err
+		}
+		var sb strings.Builder
+		for _, line := range strings.Split(out, "\n") {
+			if strings.Contains(line, "[ref=") {
+				sb.WriteString(line)
+				sb.WriteByte('\n')
+			}
+		}
+		if sb.Len() == 0 {
+			return out, nil
+		}
+		return sb.String(), nil
+	}
+	if mode != "diff" {
+		return d.Snapshot(ctx)
+	}
+	d.mu.Lock()
+	prev := d.lastOutline
+	d.mu.Unlock()
+	curr, err := d.Snapshot(ctx)
+	if err != nil {
+		return "", err
+	}
+	diff, _ := imgmark.SnapshotDiff(prev, curr)
+	return diff, nil
 }
 
 func (d *Device) rect(ref string) (Rect, error) {
@@ -259,6 +329,24 @@ func (d *Device) Swipe(ctx context.Context, direction string, x1, y1, x2, y2 int
 		default:
 			return apperr.New("mobile_direction", "direction is up, down, left or right")
 		}
+	} else {
+		// Subtle finger jitter on explicit coordinate swipes.
+		x1 += rand.IntN(7) - 3
+		y1 += rand.IntN(7) - 3
+		x2 += rand.IntN(7) - 3
+		y2 += rand.IntN(7) - 3
+		if x1 < 0 {
+			x1 = 0
+		}
+		if y1 < 0 {
+			y1 = 0
+		}
+		if x2 < 0 {
+			x2 = 0
+		}
+		if y2 < 0 {
+			y2 = 0
+		}
 	}
 	ms := 250 + rand.IntN(351)
 	_, err := d.shell(ctx, fmt.Sprintf("input swipe %d %d %d %d %d", x1, y1, x2, y2, ms))
@@ -285,6 +373,12 @@ func (d *Device) PressKey(ctx context.Context, key string) error {
 // takes it base64 encoded: no character can reach the shell. The input method
 // the user had comes back afterwards.
 func (d *Device) Type(ctx context.Context, ref, text string, submit bool) error {
+	return d.TypeText(ctx, ref, text, false, submit)
+}
+
+// TypeText is Type with optional clear=true to erase existing field content
+// before typing (via ADBKeyBoard's ADB_CLEAR_TEXT broadcast).
+func (d *Device) TypeText(ctx context.Context, ref, text string, clear, submit bool) error {
 	d.wake(ctx)
 	start := time.Now()
 	defer d.note(start)
@@ -312,6 +406,10 @@ func (d *Device) Type(ctx context.Context, ref, text string, submit bool) error 
 		if out, _ := d.shell(ctx, "dumpsys input_method"); keyboardBound(out) {
 			break
 		}
+	}
+	if clear {
+		_, _ = d.shell(ctx, "am broadcast -a ADB_CLEAR_TEXT >/dev/null")
+		time.Sleep(100 * time.Millisecond)
 	}
 	// One chunk at a time, as a person types in bursts; base64 is [A-Za-z0-9+/=].
 	runes := []rune(text)
@@ -355,22 +453,72 @@ func (d *Device) ensureKeyboard(ctx context.Context) error {
 
 // Screenshot is the screen as a JPEG.
 func (d *Device) Screenshot(ctx context.Context) ([]byte, error) {
+	img, _, _, err := d.ScreenshotWithMeta(ctx, false)
+	return img, err
+}
+
+// ScreenshotWithMeta captures a JPEG screenshot along with its pixel dimensions
+// (w, h). When annotate is true, cached UI refs [mN] are drawn onto the JPEG
+// purely in Go (auto-running Snapshot first if refs are empty).
+func (d *Device) ScreenshotWithMeta(ctx context.Context, annotate bool) ([]byte, int, int, error) {
 	d.wake(ctx)
-	ctx, cancel := context.WithTimeout(ctx, cmdTimout)
-	defer cancel()
-	raw, err := d.ADB.Output(ctx, "exec-out", "screencap", "-p")
-	if err != nil {
-		return nil, err
+	var (
+		jpg  []byte
+		w, h int
+	)
+	if d.FastScreenshot != nil {
+		if fastJPG, fw, fh, ferr := d.FastScreenshot(ctx); ferr == nil && len(fastJPG) > 0 && fw > 0 && fh > 0 {
+			jpg, w, h = fastJPG, fw, fh
+		}
 	}
-	img, err := png.Decode(bytes.NewReader(raw))
-	if err != nil {
-		return nil, fmt.Errorf("screenshot: %w", err)
+	if len(jpg) == 0 {
+		sctx, cancel := context.WithTimeout(ctx, cmdTimout)
+		defer cancel()
+		raw, err := d.ADB.Output(sctx, "exec-out", "screencap", "-p")
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			return nil, 0, 0, fmt.Errorf("screenshot: %w", err)
+		}
+		b := img.Bounds()
+		w, h = b.Dx(), b.Dy()
+		var out bytes.Buffer
+		if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 75}); err != nil {
+			return nil, 0, 0, err
+		}
+		jpg = out.Bytes()
 	}
-	var out bytes.Buffer
-	if err := jpeg.Encode(&out, img, &jpeg.Options{Quality: 75}); err != nil {
-		return nil, err
+	if annotate {
+		d.mu.Lock()
+		nRefs := len(d.refs)
+		d.mu.Unlock()
+		if nRefs == 0 {
+			_, _ = d.Snapshot(ctx)
+		}
+		d.mu.Lock()
+		boxes := make([]imgmark.Box, 0, len(d.refs))
+		keys := make([]string, 0, len(d.refs))
+		for k := range d.refs {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if len(boxes) >= 60 {
+				break
+			}
+			r := d.refs[k]
+			boxes = append(boxes, imgmark.Box{Label: k, X1: r.X1, Y1: r.Y1, X2: r.X2, Y2: r.Y2})
+		}
+		d.mu.Unlock()
+		if len(boxes) > 0 {
+			if marked, aerr := imgmark.AnnotateJPEG(jpg, boxes, 75); aerr == nil {
+				jpg = marked
+			}
+		}
 	}
-	return out.Bytes(), nil
+	return jpg, w, h, nil
 }
 
 // Apps lists the apps the user installed.
@@ -462,18 +610,20 @@ func (d *Device) Install(ctx context.Context, pkgPath string) error {
 	defer cancel()
 	args := []string{"install", "-r", pkgPath}
 	checkPaths := []string{pkgPath}
+	var obbs []extractedOBB
 	if !strings.EqualFold(filepath.Ext(pkgPath), ".apk") {
 		tmp, err := os.MkdirTemp("", "anyprofile-apks-*")
 		if err != nil {
 			return err
 		}
 		defer os.RemoveAll(tmp)
-		splits, err := extractSplitAPKs(pkgPath, tmp)
+		splits, foundOBBs, err := extractBundle(pkgPath, tmp)
 		if err != nil {
 			return err
 		}
 		args = append([]string{"install-multiple", "-r"}, splits...)
 		checkPaths = splits
+		obbs = foundOBBs
 	}
 	if abis := apkNativeABIs(checkPaths); len(abis) > 0 {
 		if devABIs := d.deviceABIs(ictx); len(devABIs) > 0 {
@@ -488,6 +638,15 @@ func (d *Device) Install(ctx context.Context, pkgPath string) error {
 	}
 	if !strings.Contains(out, "Success") {
 		return formatADBInstallError(filepath.Base(pkgPath), out)
+	}
+	for _, obb := range obbs {
+		remoteDir := "/sdcard/Android/obb/" + obb.pkg
+		if _, err := d.shell(ictx, "mkdir -p "+remoteDir); err != nil {
+			return apperr.New("mobile_install", fmt.Sprintf("prepare OBB dir for %s: %v", obb.pkg, err))
+		}
+		if _, err := d.ADB.Run(ictx, "push", obb.localPath, remoteDir+"/"+obb.name); err != nil {
+			return apperr.New("mobile_install", fmt.Sprintf("push OBB %s: %v", obb.name, err))
+		}
 	}
 	d.syncAppLocales(ctx)
 	return nil
@@ -637,69 +796,205 @@ func (d *Device) InstallAurora(ctx context.Context) error {
 	return nil
 }
 
-func extractSplitAPKs(bundlePath, dir string) ([]string, error) {
+type extractedOBB struct {
+	pkg       string
+	name      string
+	localPath string
+}
+
+// parseOBBEntry extracts the target Android package and safe filename from a
+// bundle entry like "Android/obb/com.foo.bar/main.123.com.foo.bar.obb".
+func parseOBBEntry(zipName string) (pkg, base string, ok bool) {
+	cleaned := strings.TrimPrefix(filepath.ToSlash(zipName), "./")
+	parts := strings.Split(cleaned, "/")
+	for i := 0; i < len(parts); i++ {
+		if parts[i] == ".." || parts[i] == "" {
+			return "", "", false
+		}
+	}
+	if len(parts) < 2 {
+		return "", "", false
+	}
+	base = parts[len(parts)-1]
+	if !strings.HasSuffix(strings.ToLower(base), ".obb") || strings.ContainsAny(base, " '\"\\;$`|&") {
+		return "", "", false
+	}
+	pkg = parts[len(parts)-2]
+	if !mobile.ValidPackage(pkg) {
+		return "", "", false
+	}
+	return pkg, base, true
+}
+
+func extractBundle(bundlePath, dir string) ([]string, []extractedOBB, error) {
 	zr, err := zip.OpenReader(bundlePath)
 	if err != nil {
-		return nil, apperr.New("mobile_apk", "corrupted or encrypted bundle; use an unencrypted .apk, .apks or .xapk file")
+		return nil, nil, apperr.New("mobile_apk", "corrupted or encrypted bundle; use an unencrypted .apk, .apks or .xapk file")
 	}
 	defer zr.Close()
 	const maxSplits = 64
-	var rem int64 = 2 << 30 // 2 GiB cap across extracted splits
+	const maxOBBs = 8
+	var rem int64 = 6 << 30 // 6 GiB cap across extracted splits + OBBs (heavy 3D games)
 	var out []string
+	var obbs []extractedOBB
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() || strings.HasPrefix(f.Name, "__MACOSX/") || strings.HasPrefix(filepath.Base(f.Name), ".") {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(f.Name))
 		if ext == ".obb" {
-			return nil, apperr.New("mobile_apk", "bundles with .obb data files are not supported")
+			pkg, base, ok := parseOBBEntry(f.Name)
+			if !ok {
+				return nil, nil, apperr.New("mobile_apk", "invalid .obb entry path in bundle")
+			}
+			if len(obbs) >= maxOBBs {
+				return nil, nil, apperr.New("mobile_apk", "bundle has too many .obb files")
+			}
+			dst := filepath.Join(dir, fmt.Sprintf("obb-%02d-%s", len(obbs), base))
+			n, err := extractZipFile(f, dst, rem)
+			if err != nil {
+				return nil, nil, err
+			}
+			rem -= n
+			obbs = append(obbs, extractedOBB{pkg: pkg, name: base, localPath: dst})
+			continue
 		}
 		if ext != ".apk" {
 			continue
 		}
 		if len(out) >= maxSplits {
-			return nil, apperr.New("mobile_apk", "bundle has too many split APKs")
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, err
+			return nil, nil, apperr.New("mobile_apk", "bundle has too many split APKs")
 		}
 		dst := filepath.Join(dir, fmt.Sprintf("split-%02d.apk", len(out)))
-		wf, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		n, err := extractZipFile(f, dst, rem)
 		if err != nil {
-			rc.Close()
-			return nil, err
-		}
-		n, copyErr := io.Copy(wf, io.LimitReader(rc, rem+1))
-		rc.Close()
-		closeErr := wf.Close()
-		if copyErr != nil {
-			return nil, copyErr
-		}
-		if closeErr != nil {
-			return nil, closeErr
+			return nil, nil, err
 		}
 		rem -= n
-		if rem < 0 {
-			return nil, apperr.New("mobile_apk", "bundle is larger than 2 GB")
-		}
 		out = append(out, dst)
 	}
 	if len(out) == 0 {
-		return nil, apperr.New("mobile_apk", "bundle contains no .apk files")
+		return nil, nil, apperr.New("mobile_apk", "bundle contains no .apk files")
 	}
-	return out, nil
+	return out, obbs, nil
+}
+
+func extractZipFile(f *zip.File, dst string, rem int64) (int64, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return 0, err
+	}
+	wf, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		rc.Close()
+		return 0, err
+	}
+	n, copyErr := io.Copy(wf, io.LimitReader(rc, rem+1))
+	rc.Close()
+	closeErr := wf.Close()
+	if copyErr != nil {
+		return 0, copyErr
+	}
+	if closeErr != nil {
+		return 0, closeErr
+	}
+	if n > rem {
+		return 0, apperr.New("mobile_apk", "bundle is larger than 6 GB")
+	}
+	return n, nil
+}
+
+// AppState describes the device's foreground app and screen geometry.
+type AppState struct {
+	Package     string
+	Activity    string
+	Width       int
+	Height      int
+	Orientation string // "portrait" or "landscape"
+}
+
+// CurrentApp returns the foreground package/activity and screen geometry.
+func (d *Device) CurrentApp(ctx context.Context) (AppState, error) {
+	out, err := d.shell(ctx, "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4; echo ---ROT---; settings get system user_rotation 2>/dev/null")
+	if err != nil && out == "" {
+		return AppState{}, err
+	}
+	focusPart, rotPart, _ := strings.Cut(out, "---ROT---")
+	st := parseFocusApp(focusPart)
+	rot := strings.TrimSpace(rotPart)
+	rotated := rot == "1" || rot == "3"
+	if w, h, serr := d.screen(ctx); serr == nil && w > 0 && h > 0 {
+		if rotated && w < h {
+			w, h = h, w
+		}
+		st.Width, st.Height = w, h
+		if w > h || rotated {
+			st.Orientation = "landscape"
+		} else {
+			st.Orientation = "portrait"
+		}
+	}
+	return st, nil
+}
+
+func parseFocusApp(dump string) AppState {
+	var st AppState
+	for _, line := range strings.Split(dump, "\n") {
+		for _, tok := range strings.Fields(line) {
+			tok = strings.TrimRight(tok, "}")
+			pkg, act, ok := strings.Cut(tok, "/")
+			if !ok || !strings.Contains(pkg, ".") || strings.Contains(pkg, "=") {
+				continue
+			}
+			st.Package = pkg
+			st.Activity = act
+			return st
+		}
+	}
+	return st
+}
+
+// StopApp force-stops a single app package without resetting the device.
+func (d *Device) StopApp(ctx context.Context, pkg string) error {
+	if !mobile.ValidPackage(pkg) {
+		return apperr.New("mobile_package", "that is not an app package name; see device_list_apps")
+	}
+	_, err := d.shell(ctx, "am force-stop "+pkg)
+	return err
+}
+
+// ClearApp clears a single app's data and cache without wiping other apps.
+func (d *Device) ClearApp(ctx context.Context, pkg string) error {
+	if !mobile.ValidPackage(pkg) {
+		return apperr.New("mobile_package", "that is not an app package name; see device_list_apps")
+	}
+	_, err := d.shell(ctx, "pm clear "+pkg)
+	return err
 }
 
 // WaitFor waits until text shows on the screen (or is gone), at most seconds.
 func (d *Device) WaitFor(ctx context.Context, text string, gone bool, seconds int) (bool, error) {
+	return d.WaitForEx(ctx, text, gone, "", seconds)
+}
+
+// WaitForEx waits until text appears/disappears and/or foreground package
+// matches pkg, up to seconds.
+func (d *Device) WaitForEx(ctx context.Context, text string, gone bool, pkg string, seconds int) (bool, error) {
 	if seconds <= 0 {
 		seconds = 10
 	}
 	deadline := time.Now().Add(time.Duration(min(seconds, 60)) * time.Second)
 	for {
-		outline, err := d.Snapshot(ctx)
-		if err == nil && strings.Contains(strings.ToLower(outline), strings.ToLower(text)) != gone {
+		matched := true
+		if pkg != "" {
+			st, err := d.CurrentApp(ctx)
+			matched = err == nil && strings.EqualFold(st.Package, pkg)
+		}
+		if matched && text != "" {
+			outline, err := d.Snapshot(ctx)
+			matched = err == nil && strings.Contains(strings.ToLower(outline), strings.ToLower(text)) != gone
+		}
+		if matched {
 			return true, nil
 		}
 		if time.Now().After(deadline) {

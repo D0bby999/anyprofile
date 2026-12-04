@@ -160,16 +160,37 @@ func (s *Service) RotateMobileDevice(ctx context.Context, id string) error {
 	return err
 }
 
-// SetMobileOrientation explicitly sets a running device to "landscape" or "portrait".
+// SetMobileOrientation sets a running device to "auto", "landscape", or "portrait".
 func (s *Service) SetMobileOrientation(ctx context.Context, id, orientation string) error {
-	wantLandscape := orientation == "landscape"
-	if orientation != "landscape" && orientation != "portrait" {
-		return apperr.New("mobile_orientation", "orientation must be portrait or landscape")
+	if orientation != "auto" && orientation != "landscape" && orientation != "portrait" {
+		return apperr.New("mobile_orientation", "orientation must be auto, portrait, or landscape")
 	}
 	d, err := s.liveMobile(id)
 	if err != nil {
 		return err
 	}
+	if orientation == "auto" {
+		if s.Mobile != nil {
+			if autoRot, ok := s.Mobile.Driver().(interface {
+				SetDisplayAutoOrientation(context.Context, mobile.Device) error
+			}); ok {
+				if err := autoRot.SetDisplayAutoOrientation(ctx, mobileDevice(d)); err == nil {
+					s.notify("mobile")
+					return nil
+				}
+			}
+		}
+		c, err := s.MobileControl(id)
+		if err != nil {
+			return err
+		}
+		_, err = c.ADB.Shell(ctx, "settings put system accelerometer_rotation 1")
+		if err == nil {
+			s.notify("mobile")
+		}
+		return err
+	}
+	wantLandscape := orientation == "landscape"
 	if s.Mobile != nil {
 		if rot, ok := s.Mobile.Driver().(interface {
 			SetDisplayOrientation(context.Context, mobile.Device, bool) error
