@@ -27,8 +27,9 @@ import (
 )
 
 const (
-	cloneReinitMarker       = ".clone_reinit"
-	playProtectReinitMarker = ".play_protect_reinit"
+	cloneReinitMarker        = ".clone_reinit"
+	playProtectReinitMarker  = ".play_protect_reinit"
+	playProtectStampMarker   = ".play_protect_v2"
 )
 
 // CloneDevice creates a near-instant APFS copy-on-write clone of a stopped
@@ -141,6 +142,29 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 	}
 }
 
+// needsPlayProtectReinit reports whether an existing GMS device's cached
+// gmscompliance / Checkin state must be cleared on next boot:
+//   - brand-new devices (no identity.prop yet) are stamped immediately and skipped;
+//   - existing devices whose ro.build.fingerprint changed, whose identity.prop
+//     lacked the release-keys dlkm tags, or that have not yet been stamped by
+//     playProtectStampMarker (covering devices that already booted on v1.2.7/v1.3.0
+//     with stale pre-v1.2.7 gmscompliance cache) trigger a one-time reinit.
+func needsPlayProtectReinit(instDir, propFile string, spec LaunchSpec) bool {
+	prevFP := readIdentityProp(propFile, "ro.build.fingerprint")
+	if prevFP == "" {
+		_ = os.WriteFile(filepath.Join(instDir, playProtectStampMarker), []byte("1\n"), 0o600)
+		return false
+	}
+	if !exists(filepath.Join(instDir, playProtectStampMarker)) {
+		return true
+	}
+	if spec.Fingerprint != "" && prevFP != spec.Fingerprint {
+		return true
+	}
+	prevDLKM := readIdentityProp(propFile, "ro.vendor_dlkm.build.tags")
+	return prevDLKM != "release-keys" && strings.Contains(spec.PropertiesText, "ro.vendor_dlkm.build.tags=release-keys")
+}
+
 // applyPlayProtectReinit runs once after an existing GMS device switches to a
 // new build fingerprint so stale cached "uncertified" compliance state and the
 // previous Checkin ID token are cleared before Play Store opens.
@@ -161,6 +185,7 @@ func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, l
 		}
 	}
 	_ = os.Remove(marker)
+	_ = os.WriteFile(filepath.Join(instDir, playProtectStampMarker), []byte("1\n"), 0o600)
 }
 
 // PhysicalDiskBytes returns the actual APFS allocated bytes (st_blocks * 512)

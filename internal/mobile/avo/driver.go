@@ -535,8 +535,7 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 	spec := BuildLaunchSpec(rt, dev, exists(filepath.Join(instDir, ".gpu_layers_ready")))
 	if spec.PropertiesText != "" {
 		propFile := filepath.Join(instDir, "identity.prop")
-		prevFP := readIdentityProp(propFile, "ro.build.fingerprint")
-		if dev.WithGMS && prevFP != "" && spec.Fingerprint != "" && prevFP != spec.Fingerprint {
+		if dev.WithGMS && needsPlayProtectReinit(instDir, propFile, spec) {
 			_ = os.WriteFile(filepath.Join(instDir, playProtectReinitMarker), []byte("1\n"), 0o600)
 		}
 		if err := os.WriteFile(propFile, []byte(spec.PropertiesText), 0o600); err == nil {
