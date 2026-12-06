@@ -76,7 +76,17 @@ func newClient() (*client, error) {
 	if err != nil {
 		return nil, err
 	}
-	sidFn := filepath.Join(os.TempDir(), "anyprofile-cli.sid")
+	sidName := "anyprofile-cli.sid"
+	if scope := strings.TrimSpace(os.Getenv("ANYPROFILE_SESSION")); scope != "" {
+		safe := strings.Map(func(r rune) rune {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+				return r
+			}
+			return '_'
+		}, scope)
+		sidName = "anyprofile-cli-" + safe + ".sid"
+	}
+	sidFn := filepath.Join(os.TempDir(), sidName)
 	sidBytes, _ := os.ReadFile(sidFn)
 	return &client{
 		url:   u,

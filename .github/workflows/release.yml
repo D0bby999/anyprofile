@@ -156,10 +156,46 @@ jobs:
           cp tools/fury-config/target/release/fury-config.exe build/bin/
           wails build -platform windows/amd64 -nsis \
             -ldflags "-X github.com/D0bby999/anyprofile/internal/update.Current=${{ needs.version.outputs.version }}"
+      - name: Package MSIX for Microsoft Store
+        env:
+          MSIX_PACKAGE_NAME: ${{ secrets.MSIX_PACKAGE_NAME }}
+          MSIX_PUBLISHER: ${{ secrets.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ secrets.MSIX_PUBLISHER_DISPLAY_NAME }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          pkg_name="${MSIX_PACKAGE_NAME:-AnyProfile.AnyProfile}"
+          publisher="${MSIX_PUBLISHER:-CN=AnyProfile}"
+          pub_display="${MSIX_PUBLISHER_DISPLAY_NAME:-AnyProfile}"
+          stage="$RUNNER_TEMP/msix"
+          rm -rf "$stage"
+          mkdir -p "$stage/Assets"
+          cp build/bin/AnyProfile.exe "$stage/"
+          cp build/bin/fury-config.exe "$stage/"
+          cp build/windows/msix/Assets/*.png "$stage/Assets/"
+          node -e '
+            const fs = require("fs");
+            const [outPath, name, pub, pubDisp, ver] = process.argv.slice(1);
+            const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+            let xml = fs.readFileSync("build/windows/msix/AppxManifest.xml", "utf8");
+            for (const [k, v] of [
+              ["__MSIX_PACKAGE_NAME__", name],
+              ["__MSIX_PUBLISHER__", pub],
+              ["__MSIX_PUBLISHER_DISPLAY_NAME__", pubDisp],
+              ["__MSIX_VERSION__", ver],
+            ]) xml = xml.replaceAll(k, esc(v));
+            fs.writeFileSync(outPath, xml, "utf8");
+          ' "$stage/AppxManifest.xml" "$pkg_name" "$publisher" "$pub_display" "${VERSION}.0"
+          makeappx="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path "*/x64/makeappx.exe" 2>/dev/null | sort -V | tail -n 1)"
+          test -n "$makeappx" || { echo "makeappx.exe not found" >&2; exit 1; }
+          "$makeappx" pack /d "$(cygpath -w "$stage")" /p "$(cygpath -w "build/bin/AnyProfile-amd64.msix")" /o
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: build/bin/AnyProfile-amd64-installer.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msix
+          path: build/bin/AnyProfile-amd64.msix
 
   publish:
     needs: [version, macos, windows]
@@ -190,4 +226,6 @@ jobs:
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "AnyProfile ${GITHUB_REF_NAME#v}" --notes-file notes.txt
+        run: |
+          rm -f dist/*.msix # unsigned MSIX stays on the workflow artifact for Microsoft Store submission
+          gh release create "$GITHUB_REF_NAME" dist/* --title "AnyProfile ${GITHUB_REF_NAME#v}" --notes-file notes.txt

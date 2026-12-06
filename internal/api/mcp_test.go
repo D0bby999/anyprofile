@@ -186,7 +186,7 @@ func TestMCPTools(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	want := []string{"captcha_check", "click", "click_at", "click_text", "close_profile", "close_tab", "console_errors", "double_click", "drag", "extract", "fill_form", "find", "hover", "list_profiles", "list_tabs", "list_uploads", "navigate", "network_requests",
+	want := []string{"captcha_check", "click", "click_at", "click_text", "close_profile", "close_tab", "console_errors", "delete_upload", "double_click", "drag", "extract", "fill_form", "find", "hover", "list_profiles", "list_tabs", "list_uploads", "navigate", "network_requests",
 		"open_profile", "open_tab", "press_key", "read_page", "recipe", "record_start", "record_stop", "response_body", "right_click", "screenshot", "scroll", "select_option", "show_profile", "snapshot", "type",
 		"upload_file", "wait_for"}
 	if !slices.Equal(names, want) {
@@ -277,6 +277,58 @@ func TestMCPLeaseAcrossSessions(t *testing.T) {
 	}
 	if out, isErr := call(t, two, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
 		t.Fatalf("open after release: %v %s", isErr, out)
+	}
+}
+
+func TestMCPLeaseReleasedOnExternalStopFailureAndDisconnect(t *testing.T) {
+	f, _, srv := mcpSetup(t)
+	one, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer two.Close()
+
+	// 1. Profile closed outside MCP (UI Stop / user closed window -> State == "stopped"):
+	// stale MCP lease must not block another session.
+	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("open: %v %s", isErr, out)
+	}
+	f.profiles[0].State = "stopped"
+	if out, isErr := call(t, two, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("open after external stop = %q, want success", out)
+	}
+
+	// 2. Clean MCP disconnect (DELETE /mcp) releases the session's leases even if profile stays running.
+	if err := two.Close(); err != nil {
+		t.Fatalf("close session two: %v", err)
+	}
+	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("open after owner disconnect = %q, want success", out)
+	}
+	_ = one.Close()
+
+	// 3. Failed open_profile (e.g. adopted browser with no pipe) must not leak a lease.
+	three, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer three.Close()
+	four, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer four.Close()
+	f.adopted = true
+	if out, isErr := call(t, three, "open_profile", map[string]any{"profile": "p2"}); !isErr || !strings.Contains(out, "agent_no_pipe") {
+		t.Fatalf("adopted open = %q (err=%v), want agent_no_pipe", out, isErr)
+	}
+	f.adopted = false
+	if out, isErr := call(t, four, "open_profile", map[string]any{"profile": "p2"}); isErr {
+		t.Fatalf("open after failed open by another session = %q, want success", out)
 	}
 }
 
@@ -411,6 +463,15 @@ func TestMCPUploadsStayInTheFolder(t *testing.T) {
 	out, isErr := call(t, cs, "upload_file", map[string]any{"profile": "p1", "ref": "e5", "files": []string{"/etc/hosts"}})
 	if !isErr || !strings.Contains(out, "agent_upload_outside") {
 		t.Fatalf("upload outside = %q", out)
+	}
+	if out, isErr := call(t, cs, "delete_upload", map[string]any{"files": []string{"/etc/hosts"}}); !isErr || !strings.Contains(out, "agent_upload_outside") {
+		t.Fatalf("delete outside = %q", out)
+	}
+	if out, isErr := call(t, cs, "delete_upload", map[string]any{"files": []string{"clip.mp4"}}); isErr || !strings.Contains(out, "Deleted") {
+		t.Fatalf("delete_upload = %q (err %v)", out, isErr)
+	}
+	if out, isErr := call(t, cs, "list_uploads", nil); isErr || !strings.Contains(out, "empty") {
+		t.Fatalf("after delete_upload = %q", out)
 	}
 }
 

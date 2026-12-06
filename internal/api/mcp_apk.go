@@ -376,12 +376,19 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 
 	addAPK(s, srv, "open_apk", "Launch a standalone APK with its own proxy and hardware fingerprint. Starts headless by default (pass show: true or call apk_show for a window).", false,
 		func(ctx context.Context, a APKApp, in apkOpenIn) (*mcp.CallToolResult, error) {
-			if sid := mcpSession(ctx); sid != "" {
+			sid := mcpSession(ctx)
+			acquired := false
+			if sid != "" {
+				had := (&s.leases).ownerOf(apkLeaseKey) == "mcp:"+sid
 				if _, err := (&s.leases).acquireFor(apkLeaseKey, "mcp:"+sid, time.Hour); err != nil {
 					return nil, err
 				}
+				acquired = !had
 			}
 			if err := s.APK.OpenAPK(ctx, a.Package, in.Show); err != nil {
+				if acquired {
+					(&s.leases).releaseFor(apkLeaseKey, "mcp:"+sid)
+				}
 				return nil, err
 			}
 			return text(fmt.Sprintf("%q (%s) is open. Take an apk_snapshot to see the screen.", a.Label, a.Package)), nil

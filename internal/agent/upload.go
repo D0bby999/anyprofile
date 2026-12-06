@@ -90,6 +90,64 @@ func ResolveUploads(dir string, names []string) ([]string, error) {
 	return out, nil
 }
 
+// DeleteUploads removes files or subfolders inside dir, refusing anything that
+// escapes dir (including symlinks). Empty parent folders under dir are pruned.
+func DeleteUploads(dir string, names []string) (int64, error) {
+	if len(names) == 0 {
+		return 0, apperr.New("agent_upload", "name at least one file or folder from list_uploads")
+	}
+	if dir == "" {
+		return 0, apperr.New("agent_upload", "there is no uploads folder")
+	}
+	root, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return 0, err
+	}
+	targets := make([]string, 0, len(names))
+	for _, n := range names {
+		refused := apperr.Newf("agent_upload_outside", "%q is not in the uploads folder; see list_uploads", n)
+		clean := filepath.Clean(filepath.FromSlash(n))
+		if n == "" || filepath.IsAbs(n) || filepath.VolumeName(n) != "" || strings.HasPrefix(n, `\`) ||
+			clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+			return 0, refused
+		}
+		joined := filepath.Join(root, clean)
+		info, err := os.Lstat(joined)
+		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+			return 0, refused
+		}
+		real, err := filepath.EvalSymlinks(joined)
+		if err != nil {
+			return 0, refused
+		}
+		rel, err := filepath.Rel(root, real)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return 0, refused
+		}
+		targets = append(targets, real)
+	}
+	var freed int64
+	for _, target := range targets {
+		filepath.WalkDir(target, func(_ string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() {
+				if info, err := d.Info(); err == nil {
+					freed += info.Size()
+				}
+			}
+			return nil
+		})
+		if err := os.RemoveAll(target); err != nil {
+			return freed, err
+		}
+		for p := filepath.Dir(target); p != root && strings.HasPrefix(p, root+string(filepath.Separator)); p = filepath.Dir(p) {
+			if os.Remove(p) != nil {
+				break
+			}
+		}
+	}
+	return freed, nil
+}
+
 // UploadFile puts files (already resolved by ResolveUploads) into the file
 // input ref, or into the one that opens when ref is clicked, like the
 // "Select files" button of an upload dialog.

@@ -62,3 +62,33 @@ func TestResolveUploadsStaysInTheFolder(t *testing.T) {
 		t.Error("no folder was accepted")
 	}
 }
+
+func TestDeleteUploadsStaysInTheFolder(t *testing.T) {
+	dir, outside := uploadsRig(t)
+	os.MkdirAll(filepath.Join(dir, "batch"), 0o700)
+	os.WriteFile(filepath.Join(dir, "batch", "a.mp4"), []byte("12345"), 0o600)
+
+	for _, bad := range []string{outside, "../secret.txt", "clips/../../secret.txt", "link.txt", "up/secret.txt",
+		".", "", "missing.mp4", `\secret.txt`, "C:secret.txt"} {
+		if _, err := DeleteUploads(dir, []string{"clip.mp4", bad}); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "clip.mp4")); err != nil {
+		t.Fatal("clip.mp4 was deleted despite invalid sibling arg")
+	}
+
+	freed, err := DeleteUploads(dir, []string{"clips/b.mp4", "batch"})
+	if err != nil || freed != 7 {
+		t.Fatalf("DeleteUploads = %d, %v", freed, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "clips")); !os.IsNotExist(err) {
+		t.Fatal("empty parent folder clips/ was not pruned")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "batch")); !os.IsNotExist(err) {
+		t.Fatal("subfolder batch/ survived DeleteUploads")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatal("outside file was touched")
+	}
+}

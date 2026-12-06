@@ -569,6 +569,15 @@ func (a *App) AgentProfiles() ([]string, error) {
 	return a.agent.Active(), nil
 }
 
+func (a *App) releaseLease(key string) {
+	a.api.mu.Lock()
+	srv := a.api.srv
+	a.api.mu.Unlock()
+	if srv != nil {
+		srv.ReleaseLease(key)
+	}
+}
+
 func (a *App) APIStatus() (APIStatus, error) {
 	if err := a.ready(); err != nil {
 		return APIStatus{}, err

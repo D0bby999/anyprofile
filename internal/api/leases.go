@@ -134,6 +134,27 @@ func (l *leaseStore) releaseKey(key string) bool {
 	return true
 }
 
+func (l *leaseStore) releaseOwner(owner string) {
+	if owner == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for id, x := range l.byID {
+		if x.owner == owner {
+			delete(l.byID, id)
+			if l.byKey[x.key] == x {
+				delete(l.byKey, x.key)
+			}
+		}
+	}
+}
+
+// ReleaseLease drops any lease held on key (e.g. "profile:<id>" or "device:<id>").
+func (s *Server) ReleaseLease(key string) {
+	(&s.leases).releaseKey(key)
+}
+
 func (l *leaseStore) release(id string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

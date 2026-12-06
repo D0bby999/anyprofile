@@ -303,8 +303,12 @@ func addDevice[In interface{ dev() string }](s *Server, srv *mcp.Server, name, d
 		if err == nil {
 			if sid := mcpSession(ctx); sid != "" {
 				if o := (&s.leases).ownerOf("device:" + d.ID); o != "" && o != "mcp:"+sid {
-					err = apperr.Newf("device_busy", "%q is held by another agent session", d.Name)
-					return nil, nil, retryHint(err)
+					if d.State == "stopped" && strings.HasPrefix(o, "mcp:") {
+						(&s.leases).releaseFor("device:"+d.ID, o)
+					} else {
+						err = apperr.Newf("device_busy", "%q is held by another agent session", d.Name)
+						return nil, nil, retryHint(err)
+					}
 				}
 			}
 		}
@@ -540,13 +544,20 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 
 	addDevice(s, srv, "open_device", "Open a device headless (with its proxy) and wait until Android is ready, up to a few minutes. An open device is used as it is; device_show opens its window.", false,
 		func(ctx context.Context, d MobileDevice, _ deviceArg) (*mcp.CallToolResult, error) {
-			if sid := mcpSession(ctx); sid != "" {
+			sid := mcpSession(ctx)
+			acquired := false
+			if sid != "" {
+				had := (&s.leases).ownerOf("device:"+d.ID) == "mcp:"+sid
 				if _, err := (&s.leases).acquireFor("device:"+d.ID, "mcp:"+sid, time.Hour); err != nil {
 					return nil, err
 				}
+				acquired = !had
 			}
 			if d.State != "running" {
 				if err := s.Mobile.StartMobile(ctx, d.ID); err != nil {
+					if acquired {
+						(&s.leases).releaseFor("device:"+d.ID, "mcp:"+sid)
+					}
 					return nil, err
 				}
 			}

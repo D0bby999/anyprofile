@@ -136,8 +136,8 @@ func TestAppToolsOnlyWhenTheUserTurnedThemOn(t *testing.T) {
 			t.Fatalf("%s exists with agent management off: %v", name, off)
 		}
 	}
-	if len(off) != 35 {
-		t.Fatalf("tools with the switch off = %d, want the 35 browser tools", len(off))
+	if len(off) != 36 {
+		t.Fatalf("tools with the switch off = %d, want the 36 browser tools", len(off))
 	}
 	on := toolNames(t, appSetup(t, &fakeApp{}, true))
 	for _, name := range appToolNames {
@@ -145,8 +145,8 @@ func TestAppToolsOnlyWhenTheUserTurnedThemOn(t *testing.T) {
 			t.Fatalf("%s missing when on: %v", name, on)
 		}
 	}
-	if len(on) != 45 {
-		t.Fatalf("tools with the switch on = %d, want 45", len(on))
+	if len(on) != 46 {
+		t.Fatalf("tools with the switch on = %d, want 46", len(on))
 	}
 }
 
