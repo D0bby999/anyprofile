@@ -28,6 +28,9 @@ var ErrTranslocated = errors.New("macOS runs AnyProfile from a read-only copy; m
 // executable is os.Executable; tests point it into a copied bundle.
 var executable = os.Executable
 
+// StoreManaged is always false on macOS: updates ship outside the Mac App Store.
+func StoreManaged() bool { return false }
+
 // installedApp is the .app bundle this process runs from.
 func installedApp() (string, error) {
 	exe, err := executable()

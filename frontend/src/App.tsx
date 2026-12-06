@@ -9,6 +9,7 @@ import { countProfiles } from './lib/health'
 import { nthRunning } from './lib/open-profiles'
 import { tagCounts } from './lib/tags'
 import { useSites } from './hooks/use-sites'
+import { useUpdate } from './hooks/use-update'
 import { Sidebar, type Page, type View } from './components/sidebar'
 import { NewProfileDialog } from './components/new-profile-dialog'
 import { Icon, LogoMark } from './components/icons'
@@ -24,7 +25,7 @@ import { WelcomePage } from './pages/welcome-page'
 import { CommandPalette, type Command } from './components/command-palette'
 import { ShortcutSheet } from './components/shortcut-sheet'
 import { useToast } from './components/toast'
-import { Dialog } from './components/dialog'
+import { UpdateDialog } from './components/update-dialog'
 import { registerShortcuts } from './lib/shortcuts'
 import { errorText } from './lib/format'
 
@@ -42,7 +43,9 @@ export default function App() {
   const [sheet, setSheet] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
   const [whatsNew, setWhatsNew] = useState<service.WhatsNew | null>(null)
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [checkUpdate, setCheckUpdate] = useState(0) // bumped by the menu bar's Check for Updates
+  const [update] = useUpdate()
   const toast = useToast()
   const [startupError, setStartupError] = useState('')
   const [fileVaultOn, setFileVaultOn] = useState(true)
@@ -187,6 +190,7 @@ export default function App() {
     { id: 'proxies', label: t.palette.addProxies, icon: 'proxy', run: () => { setPage('proxies'); setTimeout(() => document.getElementById('proxy-paste')?.focus(), 0) } },
     { id: 'check', label: t.palette.checkProxies, icon: 'refresh', run: () => { toast.info(t.palette.checking); Api.CheckAllProxies().then((n) => n > 0 ? toast.error(t.proxies.failedCount(n)) : toast.success(t.proxies.allOk)).catch((e) => toast.error(errorText(e))) } },
     { id: 'settings', label: t.palette.openSettings, icon: 'settings', run: () => setPage('settings') },
+    { id: 'check-update', label: t.palette.checkUpdates, icon: 'download', run: () => { setPage('settings'); setCheckUpdate((n) => n + 1) } },
     { id: 'arrange', label: t.palette.arrange, icon: 'monitor', run: () => { Api.ArrangeWindows().then((n) => toast.success(t.profiles.arranged(n))).catch((e) => toast.error(errorText(e))) } },
     { id: 'theme', label: t.palette.switchTheme, icon: 'moon', run: cycleTheme },
     { id: 'language', label: t.palette.switchLanguage, icon: 'settings', run: () => changeLanguage(lang === 'en' ? 'vi' : 'en') },
@@ -214,9 +218,10 @@ export default function App() {
     <div className={`app${pro?.active ? ' is-pro' : ''}`} key={lang}>
       <Sidebar page={page} view={view} counts={counts} tags={tags} sites={sites} siteCounts={siteCounts} proxyCount={proxyCount} mobileCount={mobile.rows.length} apkCount={apkCount}
         pro={pro}
+        update={update}
         engineReady={engineReady}
         engineLabel={defaultEngine ? (engineReady ? t.engines.ready(engineName, defaultEngine.version) : t.engines.missing(engineName)) : ''}
-        onNavigate={navigate} onNewProfile={createForCurrentTab} />
+        onNavigate={navigate} onNewProfile={createForCurrentTab} onOpenUpdate={() => setUpdateDialogOpen(true)} />
       <main className="main">
         {page === 'profiles' && (
           <ProfilesPage rows={profiles.rows} sites={sites} view={view} engineReady={engines === null || engineReady}
@@ -236,11 +241,13 @@ export default function App() {
       </main>
       {toolsOpen && <ToolsDialog onClose={() => setToolsOpen(false)}
         onOpenPro={pro && !pro.active ? () => { setToolsOpen(false); openSettings('settings-pro') } : undefined} />}
+      {updateDialogOpen && update?.available && (
+        <UpdateDialog mode="available" status={update}
+          openProfiles={profiles.rows.filter((r) => r.state === 'running').length}
+          onClose={() => setUpdateDialogOpen(false)} />
+      )}
       {whatsNew && (
-        <Dialog lang="en" title={catalogs.en.update.whatsNew(whatsNew.version)} icon="spark" onClose={() => setWhatsNew(null)}
-          footer={<button type="button" className="btn primary" autoFocus onClick={() => setWhatsNew(null)}>{catalogs.en.update.gotIt}</button>}>
-          <p className="updnotes selectable">{whatsNew.notes}</p>
-        </Dialog>
+        <UpdateDialog mode="whats-new" version={whatsNew.version} notes={whatsNew.notes} lang="en" onClose={() => setWhatsNew(null)} />
       )}
       {palette && (
         <CommandPalette profiles={profiles.rows} actions={actions} places={places} onOpenProfile={openProfile}

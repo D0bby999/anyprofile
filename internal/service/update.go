@@ -47,7 +47,13 @@ type knownRelease struct {
 	Notes   string `json:"notes"`
 }
 
+// storeManaged is update.StoreManaged; tests override it.
+var storeManaged = update.StoreManaged
+
 func (s *Service) UpdateStatus() UpdateStatus {
+	if storeManaged() {
+		return UpdateStatus{Current: update.Current, Auto: false}
+	}
 	st := UpdateStatus{Current: update.Current, Auto: true}
 	if v, _ := s.Store.GetSetting("update_auto"); v == "0" {
 		st.Auto = false
@@ -77,6 +83,9 @@ func (s *Service) readyUpdate() (readyUpdate, bool) {
 // so that installing it later is only a restart. It does nothing when one
 // is ready already or none is newer.
 func (s *Service) PrefetchUpdate(ctx context.Context) error {
+	if storeManaged() {
+		return nil
+	}
 	s.updMu.Lock()
 	defer s.updMu.Unlock()
 	st := s.UpdateStatus()
@@ -187,6 +196,9 @@ func (s *Service) CheckUpdate(ctx context.Context, force bool) (UpdateStatus, er
 // caller quits the app when it returns nil. Open profiles must be closed
 // first: the installer replaces the app that manages them.
 func (s *Service) InstallUpdate(ctx context.Context, progress update.Progress) error {
+	if storeManaged() {
+		return apperr.Newf("store_managed", "updates are managed by Microsoft Store")
+	}
 	if n := len(s.Launcher.List()); n > 0 {
 		return apperr.Newf("profiles_open", "close the %d open profiles before updating", n)
 	}

@@ -43,12 +43,14 @@ type Props = {
   engineLabel: string
   engineReady: boolean
   pro?: service.ProStatus | null
+  update?: service.UpdateStatus | null
   onNavigate: (page: Page, view?: View) => void
   onNewProfile: () => void
+  onOpenUpdate?: () => void
   onOpenTools?: () => void
 }
 
-export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCount, mobileCount, apkCount, engineLabel, engineReady, pro, onNavigate, onNewProfile, onOpenTools }: Props) {
+export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCount, mobileCount, apkCount, engineLabel, engineReady, pro, update, onNavigate, onNewProfile, onOpenUpdate, onOpenTools }: Props) {
   const [sitesOpen, toggleSites] = useSidebarSection('sites')
   const [allSites, setAllSites] = useState(false)
   const [tagsOpen, toggleTags] = useSidebarSection('tags')
@@ -151,6 +153,14 @@ export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCoun
         )}
       </nav>
       <div className="sidefoot">
+        {update?.available && onOpenUpdate && (
+          <button type="button" className={`update-pill nodrag${update.ready ? ' ready' : ''}`} onClick={onOpenUpdate}
+            title={update.ready ? t.update.ready(update.latest) : t.update.available(update.latest)}>
+            <span className="update-pill-dot" aria-hidden="true" />
+            <span className="update-pill-label mono">{update.ready ? t.update.pillReady(update.latest) : t.update.pillAvailable(update.latest)}</span>
+            <Icon name="chevron" className="icon xs update-pill-arrow" />
+          </button>
+        )}
         <BuyProxiesButton className="navitem nodrag" />
         {item(t.nav.settings, 'settings', page === 'settings', () => onNavigate('settings'))}
         {engineLabel && (engineReady ? (

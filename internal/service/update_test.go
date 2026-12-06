@@ -140,3 +140,21 @@ func TestWhatsNewOnceAfterAnUpdate(t *testing.T) {
 		t.Fatalf("shown twice: %+v", w)
 	}
 }
+
+func TestStoreManagedDisablesInAppUpdate(t *testing.T) {
+	s, _ := newService(t)
+	prev := storeManaged
+	storeManaged = func() bool { return true }
+	t.Cleanup(func() { storeManaged = prev })
+
+	s.Store.SetSetting("update_latest", `{"version":"99.0.0","notes":"Next."}`)
+	if st := s.UpdateStatus(); st.Available || st.Auto || st.Ready {
+		t.Fatalf("store-managed status should disable in-app update: %+v", st)
+	}
+	if err := s.PrefetchUpdate(context.Background()); err != nil {
+		t.Fatalf("prefetch should be a no-op under store: %v", err)
+	}
+	if err := s.InstallUpdate(context.Background(), nil); err == nil {
+		t.Fatal("install should be refused under store")
+	}
+}

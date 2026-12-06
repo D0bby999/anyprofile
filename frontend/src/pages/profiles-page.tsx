@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Api, service } from '../api'
-import { useUpdate } from '../hooks/use-update'
 import { language, t } from '../i18n'
 import { allTags, errorCode, errorText, fold } from '../lib/format'
 import { siteById, type Site } from '../lib/sites'
@@ -192,7 +191,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
   const windowedCount = rows.filter((r) => r.state === 'running' && r.mode !== 'agent').length
   const arrange = () => { Api.ArrangeWindows().then((n) => toast.success(t.profiles.arranged(n))).catch(showError) }
   const attentionCount = rows.filter(needsAttention).length
-  const [update] = useUpdate()
   // The status bar filters by state; a second click shows everything again.
   const statusFilter = (v: View) => () => (view === v ? onClearView() : onView(v))
   const filtered = query || view !== 'all'
@@ -281,11 +279,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
               {windowedCount >= 2 && (
                 <button type="button" className="statusbtn" title={t.profiles.arrangeHint} onClick={arrange}>
                   <Icon name="monitor" className="icon sm" />{t.profiles.arrange}
-                </button>
-              )}
-              {update?.available && (
-                <button type="button" className="statusbtn updbtn" onClick={() => onOpenSettings('settings-update')}>
-                  <Icon name="download" className="icon sm" />{update.ready ? t.update.ready(update.latest) : t.update.available(update.latest)}
                 </button>
               )}
             </div>

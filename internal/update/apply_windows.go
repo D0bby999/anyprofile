@@ -8,7 +8,24 @@ import (
 	"path/filepath"
 	"strconv"
 	"syscall"
+	"unsafe"
 )
+
+var procGetCurrentPackageFullName = syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentPackageFullName")
+
+// StoreManaged reports whether the app is running inside a Windows MSIX
+// package (e.g. Microsoft Store), where the Store owns app updates and the
+// install directory is read-only.
+func StoreManaged() bool {
+	if procGetCurrentPackageFullName.Find() != nil {
+		return false
+	}
+	var length uint32
+	r1, _, _ := procGetCurrentPackageFullName.Call(uintptr(unsafe.Pointer(&length)), 0)
+	// ERROR_SUCCESS (0) or ERROR_INSUFFICIENT_BUFFER (122) means packaged;
+	// APPMODEL_ERROR_NO_PACKAGE (15700) means a normal desktop install.
+	return r1 == 0 || r1 == 122
+}
 
 // Apply runs the verified NSIS installer pkg silently into the folder this
 // app is installed in, once pid (this app) has exited, then starts the app

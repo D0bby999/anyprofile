@@ -65,9 +65,8 @@ describe('ProSettings', () => {
     expect(screen.queryByRole('button', { name: t.pro.buyYear })).toBeNull()
   })
 
-  it('redeems a gift code without Stripe', async () => {
+  it('redeems a gift code directly without Stripe or opening advanced recovery', async () => {
     show()
-    await openAdvanced()
     const input = await screen.findByRole('textbox', { name: t.pro.giftLabel })
     fireEvent.change(input, { target: { value: 'APRO-GIFT-AAAA-BBBB-CCCC-DDDD' } })
     fireEvent.click(screen.getByRole('button', { name: t.pro.redeem }))

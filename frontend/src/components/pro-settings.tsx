@@ -108,6 +108,16 @@ export function ProSettings() {
     </div>
   )
 
+  const giftForm = (
+    <form className="pro-form" onSubmit={(e) => { e.preventDefault(); if (gift.trim()) redeem() }}>
+      <input className="input mono" value={gift} onChange={(e) => setGift(e.target.value)} placeholder="APRO-GIFT-XXXX-XXXX-XXXX-XXXX"
+        aria-label={t.pro.giftLabel} autoComplete="off" spellCheck={false} />
+      <button type="submit" className="btn sm" disabled={busy !== '' || !gift.trim()}>
+        {busy === 'gift' ? t.pro.redeeming : t.pro.redeem}
+      </button>
+    </form>
+  )
+
   const advancedBlock = (
     <div className="pro-advanced">
       <button type="button" className="btn sm ghost" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced}>
@@ -123,13 +133,7 @@ export function ProSettings() {
               {busy === 'activate' ? t.pro.activating : account?.signedIn ? t.pro.linkKey : t.pro.activate}
             </button>
           </form>
-          <form className="pro-form" onSubmit={(e) => { e.preventDefault(); if (gift.trim()) redeem() }}>
-            <input className="input mono" value={gift} onChange={(e) => setGift(e.target.value)} placeholder="APRO-GIFT-XXXX-XXXX-XXXX-XXXX"
-              aria-label={t.pro.giftLabel} autoComplete="off" spellCheck={false} />
-            <button type="submit" className="btn sm" disabled={busy !== '' || !gift.trim()}>
-              {busy === 'gift' ? t.pro.redeeming : t.pro.redeem}
-            </button>
-          </form>
+          {st.active && giftForm}
           <p className="pro-note">{t.pro.privacy}</p>
         </div>
       )}
@@ -158,6 +162,15 @@ export function ProSettings() {
             </div>
           )}
           <p className="pro-note">{t.pro.buyHint}</p>
+        </div>
+        <div className="pro-block">
+          <div className="pro-block-head">
+            <div>
+              <h4 className="pro-block-title">{t.pro.giftLabel}</h4>
+              <p className="pro-block-sub">{t.pro.giftHint}</p>
+            </div>
+          </div>
+          {giftForm}
         </div>
         {advancedBlock}
         {error && <div className="banner danger" role="alert"><Icon name="alert" /><span className="grow">{error}</span></div>}

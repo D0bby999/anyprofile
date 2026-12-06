@@ -613,12 +613,72 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
   .cellname { width: 28%; }
 }
 
-/* Settings → Version and the status bar's update button. */
-.updnotes { display: block; margin-top: 4px; white-space: pre-line; color: var(--ink-soft); }
+/* Sidebar footer update pill, Release Notes dialog, and Settings -> Version. */
+.update-pill { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; margin-bottom: 4px; border: 1px solid var(--accent-line); border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-ink); font-size: var(--t-sm); font-weight: 550; text-align: left; transition: background .12s var(--ease), border-color .12s var(--ease); }
+.update-pill:hover { background: var(--accent-soft-hover); }
+.update-pill.ready { border-color: var(--success-line); background: var(--success-soft); color: var(--success-ink); }
+.update-pill.ready:hover { filter: brightness(0.97); }
+.update-pill-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.update-pill.ready .update-pill-dot { background: var(--success); }
+.update-pill-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.update-pill-arrow { opacity: .65; flex-shrink: 0; }
+
+.dialog.update-dialog { width: 540px; }
+.upd-hero { display: flex; align-items: flex-start; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-sunken); }
+.upd-appicon { width: 38px; height: 38px; border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); display: grid; place-items: center; flex-shrink: 0; }
+.upd-appicon .logo { width: 22px; height: 22px; }
+.upd-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.upd-ver-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.upd-ver { font-size: var(--t-sm); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.upd-date { font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
+.chip.upd-avail { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-ink); }
+.chip.upd-avail .dot { background: var(--accent); }
+.upd-safe { display: inline-flex; align-items: center; gap: 5px; font-size: var(--t-xs); color: var(--muted); line-height: 1.4; }
+.upd-safe .icon { color: var(--muted); flex-shrink: 0; }
+
+.updnotes-body { display: flex; flex-direction: column; gap: 10px; max-height: 300px; overflow-y: auto; padding-right: 4px; }
+.updnotes-heading { margin: 4px 0 0; font-size: var(--t-sm); font-weight: 650; color: var(--ink); letter-spacing: -.01em; }
+.updnotes-heading:first-child { margin-top: 0; }
+.updnotes-p { margin: 0; font-size: var(--t-base); line-height: 1.55; color: var(--ink-soft); }
+.updnotes-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 8px; }
+.updnotes-list li { position: relative; padding-left: 14px; font-size: var(--t-base); line-height: 1.52; color: var(--ink-soft); }
+.updnotes-list li::before { content: ''; position: absolute; left: 2px; top: 9px; width: 4px; height: 4px; border-radius: 50%; background: var(--muted); }
+.updnotes-lead { color: var(--ink); font-weight: 600; }
+.updcode { font-family: var(--mono); font-size: 0.88em; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface-sunken); color: var(--ink); }
+.updnotes-empty { margin: 0; font-size: var(--t-base); color: var(--muted); }
+.upd-ghlink { color: var(--muted); }
+.upd-ghlink:hover { color: var(--ink); }
+
+.upd-progress-wrap { display: flex; align-items: center; gap: 10px; }
+.upd-progress-track { flex: 1; height: 4px; border-radius: var(--r-pill); background: var(--line); overflow: hidden; }
+.upd-progress-bar { height: 100%; border-radius: var(--r-pill); background: var(--accent); transition: width .18s var(--ease); }
+.upd-progress-bar.indet { width: 38%; animation: upd-slide 1.1s ease-in-out infinite; }
+.upd-progress-pct { font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; flex-shrink: 0; }
+@keyframes upd-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .upd-progress-bar.indet { animation: none; width: 100%; opacity: .55; } }
+
+.upd-warn-inline { display: flex; align-items: center; gap: 8px; padding: 8px 11px; border: 1px solid var(--warn-line); border-radius: var(--r-sm); background: var(--warn-soft); color: var(--warn-ink); font-size: var(--t-sm); }
+.upd-warn-inline .icon { color: var(--warn); flex-shrink: 0; }
+
+.upd-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.upd-head-id { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.upd-mini-icon { width: 24px; height: 24px; border-radius: var(--r-xs); border: 1px solid var(--line); background: var(--surface-sunken); display: grid; place-items: center; }
+.upd-mini-icon .logo { width: 14px; height: 14px; }
+.upd-head-ver { font-size: var(--t-base); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+.upd-checked { font-size: var(--t-xs); color: var(--muted); }
+
+.upd-card { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--accent-line); border-radius: var(--r-md); background: var(--surface-sunken); }
+.upd-card.ready { border-color: var(--success-line); }
+.upd-card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.upd-card-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--t-base); color: var(--ink); }
+.upd-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.upd-dot.ready { background: var(--success); }
+.upd-card-summary { margin: 0; font-size: var(--t-sm); color: var(--ink-soft); line-height: 1.48; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.upd-card-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
 .pro-list { margin: 0; padding-left: 18px; color: var(--ink-soft); font-size: var(--t-sm); }
 .pro-list li { margin: 2px 0; }
 .pro-banner { align-items: center; margin-bottom: 20px; }
-.statusbtn.updbtn { margin-left: auto; color: var(--accent-ink, var(--ink)); }
 
 
 /* Settings → Pro: account first, plan second, recovery behind a disclosure. */
