@@ -623,7 +623,7 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 	}
 
 	// Verify JSON .auto_install_apk marker has path, package, and autoLaunch.
-	raw, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(devs[0].ID), "instance", ".auto_install_apk"))
+	raw, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(devs[0].ID), "inst", ".auto_install_apk"))
 	if err != nil {
 		t.Fatalf("read .auto_install_apk: %v", err)
 	}

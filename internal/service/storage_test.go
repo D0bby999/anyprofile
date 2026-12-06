@@ -229,6 +229,42 @@ func TestStorageBreakdownAndCleanup(t *testing.T) {
 	}
 }
 
+func TestPruneUploads(t *testing.T) {
+	s, _ := newService(t)
+	root := s.Dirs.Uploads()
+	oldMedia := filepath.Join(root, "old-batch", "clip.mp4")
+	freshMedia := filepath.Join(root, "new-batch", "clip.mp4")
+	oldAPK := filepath.Join(root, "app.apk")
+	for _, p := range []string{oldMedia, freshMedia, oldAPK} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, 2048), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := time.Now().Add(-30 * 24 * time.Hour)
+	_ = os.Chtimes(oldMedia, oldTime, oldTime)
+	_ = os.Chtimes(oldAPK, oldTime, oldTime)
+
+	freed := s.PruneUploads(14 * 24 * time.Hour)
+	if freed == 0 {
+		t.Fatal("PruneUploads freed 0 bytes")
+	}
+	if _, err := os.Stat(oldMedia); !os.IsNotExist(err) {
+		t.Fatal("stale media survived PruneUploads")
+	}
+	if _, err := os.Stat(filepath.Dir(oldMedia)); !os.IsNotExist(err) {
+		t.Fatal("empty batch folder survived PruneUploads")
+	}
+	if _, err := os.Stat(freshMedia); err != nil {
+		t.Fatal("fresh media was removed by PruneUploads")
+	}
+	if _, err := os.Stat(oldAPK); err != nil {
+		t.Fatal("staged APK was removed by PruneUploads")
+	}
+}
+
 func TestPickMobileIdentityDistinct(t *testing.T) {
 	s, _ := newService(t)
 	avoDir := filepath.Join(s.Dirs.Mobile(), "avo", "profiles")

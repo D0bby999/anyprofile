@@ -38,7 +38,9 @@ func LocationShellScript(lat, lon float64) (string, error) {
 		return "", fmt.Errorf("invalid coordinates: %f, %f", lat, lon)
 	}
 	return fmt.Sprintf(
-		"settings put secure location_mode 3; "+
+		"su 0 appops set com.android.shell android:mock_location allow >/dev/null 2>&1 || "+
+			"appops set com.android.shell android:mock_location allow >/dev/null 2>&1 || true; "+
+			"settings put secure location_mode 3; "+
 			"cmd location providers add-test-provider gps --supportsAltitude --requiresSatellite >/dev/null 2>&1 || true; "+
 			"cmd location providers set-test-provider-enabled gps true >/dev/null 2>&1 || true; "+
 			"cmd location providers set-test-provider-location gps --location %.6f,%.6f --accuracy 12.0",

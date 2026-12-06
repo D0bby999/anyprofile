@@ -12,6 +12,14 @@ import (
 
 func fileDiskBytes(info fs.FileInfo) int64 { return info.Size() }
 
+func uniqueDirSize(roots ...string) int64 {
+	var total int64
+	for _, r := range roots {
+		total += dirSize(r)
+	}
+	return total
+}
+
 // FileVaultOn reports whether the system volume is encrypted (FileVault on
 // macOS, BitLocker on Windows). Profile data other than cookies (history,
 // local storage) relies on it.

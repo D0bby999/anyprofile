@@ -126,7 +126,7 @@ func (s *Service) Storage() (StorageInfo, error) {
 		Orphans:            []Orphan{},
 		ProfilesBytes:      dirSize(s.Dirs.Profiles()),
 		SnapshotsBytes:     dirSize(s.Dirs.Snapshots()),
-		MobileBytes:        dirSize(s.Dirs.MobileDevices()) + dirSize(s.Dirs.MobileBackups()),
+		MobileBytes:        uniqueDirSize(s.Dirs.MobileDevices(), s.Dirs.MobileBackups()),
 		MobileRuntimeBytes: dirSize(filepath.Join(s.Dirs.Mobile(), "avo")) + dirSize(s.Dirs.MobileRuntime()),
 		EnginesBytes:       dirSize(s.Dirs.Engines()),
 		APKCacheBytes:      s.apkInstallerCacheBytes(),
@@ -242,6 +242,56 @@ func (s *Service) ClearUploads() (int64, error) {
 	s.Log.Info("uploads cleared", "bytes", freed)
 	s.notify("settings")
 	return freed, nil
+}
+
+// PruneUploads deletes staged non-APK files in the uploads directory whose
+// modification time is older than maxAge, then removes empty subfolders left
+// behind. Staged APK installers are kept so cataloged/pending installs survive.
+func (s *Service) PruneUploads(maxAge time.Duration) int64 {
+	root := s.Dirs.Uploads()
+	if _, err := os.Stat(root); err != nil {
+		return 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	var freed int64
+	var dirs []string
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if p == root {
+			return nil
+		}
+		if strings.HasPrefix(d.Name(), ".") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+			return nil
+		}
+		if !d.Type().IsRegular() || isAPKInstallerFile(d.Name()) {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.ModTime().Before(cutoff) {
+			return nil
+		}
+		if os.Remove(p) == nil {
+			freed += fileDiskBytes(info)
+		}
+		return nil
+	})
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i]) // only removes if empty
+	}
+	if freed > 0 {
+		s.Log.Info("stale uploads pruned", "bytes", freed)
+		s.notify("settings")
+	}
+	return freed
 }
 
 func isAPKInstallerFile(name string) bool {

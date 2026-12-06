@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build darwin
+//go:build darwin || windows
 
 package avo
 
@@ -15,11 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
-	"unsafe"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
@@ -27,9 +23,9 @@ import (
 )
 
 const (
-	cloneReinitMarker        = ".clone_reinit"
-	playProtectReinitMarker  = ".play_protect_reinit"
-	playProtectStampMarker   = ".play_protect_v2"
+	cloneReinitMarker       = ".clone_reinit"
+	playProtectReinitMarker = ".play_protect_reinit"
+	playProtectStampMarker  = ".play_protect_v2"
 )
 
 // CloneDevice creates a near-instant APFS copy-on-write clone of a stopped
@@ -45,7 +41,7 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 		return "", "", err
 	}
 	srcInst := d.instDir(src)
-	if !exists(filepath.Join(srcInst, "super.img")) {
+	if !exists(filepath.Join(srcInst, "userdata.img")) {
 		return "", "", errors.New("source device disks are not initialized yet")
 	}
 	dstInst := d.instDir(dst)
@@ -63,7 +59,7 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 			return "", "", err
 		}
 	}
-	for _, marker := range []string{".gpu_layers_ready", ".home_layout_ready"} {
+	for _, marker := range instanceMarkers {
 		if b, err := os.ReadFile(filepath.Join(srcInst, marker)); err == nil {
 			_ = os.WriteFile(filepath.Join(dstInst, marker), b, 0o600)
 		}
@@ -188,10 +184,10 @@ func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, l
 	_ = os.WriteFile(filepath.Join(instDir, playProtectStampMarker), []byte("1\n"), 0o600)
 }
 
-// PhysicalDiskBytes returns the actual APFS allocated bytes (st_blocks * 512)
-// used by the device's instance disks, not their logical sparse size.
-func (d *Driver) PhysicalDiskBytes(dev mobile.Device) int64 {
-	entries, err := os.ReadDir(d.instDir(dev))
+// instDiskBytes returns the APFS allocated bytes (st_blocks * 512) used by
+// regular files directly inside instDir, not their logical sparse size.
+func instDiskBytes(instDir string) int64 {
+	entries, err := os.ReadDir(instDir)
 	if err != nil {
 		return 0
 	}
@@ -200,39 +196,106 @@ func (d *Driver) PhysicalDiskBytes(dev mobile.Device) int64 {
 		if e.IsDir() {
 			continue
 		}
-		var st syscall.Stat_t
-		if err := syscall.Stat(filepath.Join(d.instDir(dev), e.Name()), &st); err == nil {
-			total += st.Blocks * 512
-		}
+		total += filePhysicalBytes(filepath.Join(instDir, e.Name()))
 	}
 	return total
 }
 
+// PhysicalDiskBytes returns the actual APFS allocated bytes (st_blocks * 512)
+// used by the device's instance disks, not their logical sparse size.
+func (d *Driver) PhysicalDiskBytes(dev mobile.Device) int64 {
+	return instDiskBytes(d.instDir(dev))
+}
+
+// trimRunningDevice clears Android app/temp caches and forces f2fs to emit
+// VirtIO-blk DISCARD requests (punched as APFS holes by anyprofile-vmm),
+// waiting until f2fs drains its pending_discard queue (bounded by maxWaitSecs).
+func trimRunningDevice(ctx context.Context, a adb.Client, maxWaitSecs int) {
+	if maxWaitSecs < 2 {
+		maxWaitSecs = 2
+	}
+	cmd := fmt.Sprintf(
+		"pm trim-caches 999G >/dev/null 2>&1 || true; "+
+			"rm -rf /data/local/tmp/*.apk /data/tombstones/* /data/anr/* /sdcard/Android/data/*/cache/* /data/media/0/Android/data/*/cache/* 2>/dev/null || true; "+
+			"find /sdcard/DCIM/AnyProfile /data/media/0/DCIM/AnyProfile -type f -mtime +1 -delete 2>/dev/null || true; "+
+			"sync; "+
+			"for d in /sys/fs/f2fs/dm-*; do "+
+			"  [ -d \"$d\" ] || continue; "+
+			"  echo 0 > \"$d/discard_io_aware\" 2>/dev/null || true; "+
+			"  echo 0 > \"$d/discard_idle_interval\" 2>/dev/null || true; "+
+			"  echo 1 > \"$d/min_discard_issue_time\" 2>/dev/null || true; "+
+			"done; "+
+			"(sm fstrim || fstrim /data) >/dev/null 2>&1 || true; sync; "+
+			"i=0; while [ $i -lt %d ]; do "+
+			"  p=0; for f in /sys/fs/f2fs/dm-*/pending_discard; do [ -f \"$f\" ] && v=$(cat \"$f\" 2>/dev/null) && p=$((p + ${v:-0})); done; "+
+			"  [ $i -ge 2 ] && [ $p -eq 0 ] && break; "+
+			"  sleep 1; i=$((i + 1)); "+
+			"done; "+
+			"for d in /sys/fs/f2fs/dm-*; do "+
+			"  [ -d \"$d\" ] || continue; "+
+			"  echo 1 > \"$d/discard_io_aware\" 2>/dev/null || true; "+
+			"  echo 5 > \"$d/discard_idle_interval\" 2>/dev/null || true; "+
+			"  echo 50 > \"$d/min_discard_issue_time\" 2>/dev/null || true; "+
+			"done",
+		maxWaitSecs,
+	)
+	if _, err := a.Shell(ctx, "su 0 sh -c '"+cmd+"'"); err != nil {
+		_, _ = a.Shell(ctx, cmd)
+	}
+}
+
 // CompactDisk reclaims wasted cache and sparse disk blocks without losing apps
 // or logins. On a running device it trims app caches and invokes Android fstrim;
-// on a stopped device it punches APFS sparse holes over zeroed 1 MiB extents of
-// userdata.img.
+// on a stopped device it performs a quick offline headless boot to run fstrim
+// (needed because dm-default-key encrypted userdata never zeroes freed blocks)
+// and falls back to offline zero-hole punching if the runtime is unavailable.
 func (d *Driver) CompactDisk(ctx context.Context, dev mobile.Device) (beforeBytes, afterBytes int64, err error) {
-	beforeBytes = d.PhysicalDiskBytes(dev)
+	inst := d.instDir(dev)
+	beforeBytes = instDiskBytes(inst)
 	if p := d.proc(dev.ID); p != nil {
 		c, cancel := context.WithTimeout(ctx, 90*time.Second)
 		defer cancel()
-		const cmd = "pm trim-caches 999G >/dev/null 2>&1 || true; " +
-			"rm -rf /data/local/tmp/*.apk /data/tombstones/* /data/anr/* /sdcard/Android/data/*/cache/* 2>/dev/null || true; " +
-			"sm fstrim >/dev/null 2>&1 || true; sync"
-		if _, err := p.adb.Shell(c, "su 0 sh -c '"+cmd+"'"); err != nil {
-			_, _ = p.adb.Shell(c, cmd)
-		}
+		trimRunningDevice(c, p.adb, 25)
+		p.startedAt = time.Now()
+		p.startDiskBytes = instDiskBytes(inst)
 	} else {
-		ud := filepath.Join(d.instDir(dev), "userdata.img")
+		ud := filepath.Join(inst, "userdata.img")
 		if exists(ud) {
-			if perr := punchZeroHoles(ud); perr != nil {
-				return beforeBytes, beforeBytes, perr
+			if err := d.headlessCompact(ctx, dev, inst); err != nil {
+				d.log.Warn("avo headless compact fallback to punchZeroHoles", "device", dev.ID, "err", err)
+				if perr := punchZeroHoles(ud); perr != nil {
+					return beforeBytes, beforeBytes, perr
+				}
 			}
 		}
 	}
-	afterBytes = d.PhysicalDiskBytes(dev)
+	afterBytes = instDiskBytes(inst)
 	return beforeBytes, afterBytes, nil
+}
+
+// headlessCompact briefly boots a stopped device offline without a GUI window,
+// runs trimRunningDevice so f2fs discards freed encrypted blocks via VirtIO-blk
+// DISCARD -> APFS F_PUNCHHOLE, and shuts it down cleanly.
+func (d *Driver) headlessCompact(ctx context.Context, dev mobile.Device, inst string) error {
+	rt, err := Locate(d.avoRoot)
+	if err != nil {
+		return err
+	}
+	compactDev := dev
+	compactDev.CPUs = 2
+	compactDev.RAMMB = 2048
+	compactDev.Preset = "automation"
+	p, err := d.launchVMM(ctx, rt, compactDev, inst, vm.OfflineDialer(), 90*time.Second, nil)
+	if err != nil {
+		return err
+	}
+	p.skipAutoTrim = true
+	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
+	trimRunningDevice(tctx, p.adb, 25)
+	tcancel()
+	sctx, scancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer scancel()
+	return d.shutdownProc(sctx, p)
 }
 
 // punchZeroHoles scans path in 1 MiB chunks and asks APFS (F_PUNCHHOLE) to
@@ -260,16 +323,7 @@ func punchZeroHoles(path string) error {
 		if holeStart < 0 || end <= holeStart {
 			return
 		}
-		// macOS <sys/fcntl.h> struct fpunchhole for F_PUNCHHOLE.
-		var ph struct {
-			Flags    uint32
-			Reserved uint32
-			Offset   int64
-			Length   int64
-		}
-		ph.Offset = holeStart
-		ph.Length = end - holeStart
-		_, _, _ = unix.Syscall(unix.SYS_FCNTL, f.Fd(), uintptr(unix.F_PUNCHHOLE), uintptr(unsafe.Pointer(&ph)))
+		punchFileHole(f, holeStart, end-holeStart)
 		holeStart = -1
 	}
 

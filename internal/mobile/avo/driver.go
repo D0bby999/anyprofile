@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build darwin
+//go:build darwin || windows
 
 package avo
 
@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/D0bby999/anyprofile/internal/engine"
@@ -32,24 +31,32 @@ import (
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 )
 
-const bootTimeout = 3 * time.Minute
+const (
+	bootTimeout       = 3 * time.Minute
+	autoTrimMinAge    = 3 * time.Minute
+	autoTrimMinGrowth = 200 << 20 // 200 MiB
+)
 
 type proc struct {
-	pid         int
-	started     string
-	adb         adb.Client
-	bridge      *adbBridge
-	net         *vnet.Network
-	rt          Runtime
-	rtDir       string
-	ctrlSock    string
-	view        *exec.Cmd
-	viewDone    chan struct{}
-	viewTitle   string
-	viewAppMode bool
-	ipc         *viewIPC
-	paused      bool
-	exited      chan struct{}
+	pid            int
+	started        string
+	adb            adb.Client
+	bridge         *adbBridge
+	net            *vnet.Network
+	rt             Runtime
+	rtDir          string
+	instDir        string
+	startedAt      time.Time
+	startDiskBytes int64
+	skipAutoTrim   bool
+	ctrlSock       string
+	view           *exec.Cmd
+	viewDone       chan struct{}
+	viewTitle      string
+	viewAppMode    bool
+	ipc            *viewIPC
+	paused         bool
+	exited         chan struct{}
 }
 
 // Driver implements mobile.Driver on macOS using avo-vmm + gfxstream (Metal)
@@ -61,6 +68,7 @@ type Driver struct {
 	log         *slog.Logger
 
 	gmsMu   sync.Mutex
+	superMu sync.Mutex
 	offered engine.Catalog
 
 	mu            sync.Mutex
@@ -120,6 +128,9 @@ func (d *Driver) SupportsDriver(name string) bool {
 }
 
 func (d *Driver) Available() error {
+	if err := checkHypervisorReady(); err != nil {
+		return err
+	}
 	_, err := Locate(d.avoRoot)
 	return err
 }
@@ -164,7 +175,7 @@ func (d *Driver) Metrics(id string) mobile.Metrics {
 }
 
 func (d *Driver) ensureDisks(ctx context.Context, rt Runtime, dev mobile.Device, inst string) error {
-	if exists(filepath.Join(inst, "super.img")) {
+	if exists(filepath.Join(inst, "userdata.img")) {
 		return nil
 	}
 	var err error
@@ -488,6 +499,25 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
 done`
 
 func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, instDir string, dial vnet.Dialer, timeout time.Duration, onControlReady func(*proc)) (*proc, error) {
+	superPath, err := d.sharedSuperFor(rt, instDir)
+	if err != nil {
+		return nil, err
+	}
+	useSharedSuper := vmmSupportsSuper(rt.VMM)
+	if useSharedSuper {
+		// Remove redundant per-instance super.img left by pre-shared-super versions.
+		_ = os.Remove(filepath.Join(instDir, "super.img"))
+	} else {
+		// Legacy VMM without --super reads super.img from instDir; APFS-clone it on demand.
+		instSuper := filepath.Join(instDir, "super.img")
+		if !exists(instSuper) {
+			if err := vm.CloneOrCopy(superPath, instSuper); err != nil {
+				return nil, fmt.Errorf("clone super.img for legacy vmm: %w", err)
+			}
+		}
+	}
+	startDiskBytes := instDiskBytes(instDir)
+
 	rtDir := runtimeDirFor(dev.ID)
 	_ = os.RemoveAll(rtDir)
 	if err := os.MkdirAll(rtDir, 0o700); err != nil {
@@ -527,6 +557,9 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 		"--net-mac", mac,
 		"--cameras", "back,front",
 		"--no-microphone",
+	}
+	if useSharedSuper {
+		args = append(args, "--super", superPath)
 	}
 	if dev.Preset == "interactive" {
 		args = append(args, "--refresh-rate", "120")
@@ -585,15 +618,18 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 
 	st, _ := launcher.ProcessStartTime(cmd.Process.Pid)
 	p := &proc{
-		pid:      cmd.Process.Pid,
-		started:  st,
-		adb:      adb.Client{Bin: rt.ADB, Port: bridge.Port},
-		bridge:   bridge,
-		net:      netw,
-		rt:       rt,
-		rtDir:    rtDir,
-		ctrlSock: ctrlSock,
-		exited:   exited,
+		pid:            cmd.Process.Pid,
+		started:        st,
+		adb:            adb.Client{Bin: rt.ADB, Port: bridge.Port},
+		bridge:         bridge,
+		net:            netw,
+		rt:             rt,
+		rtDir:          rtDir,
+		instDir:        instDir,
+		startDiskBytes: startDiskBytes,
+		skipAutoTrim:   true,
+		ctrlSock:       ctrlSock,
+		exited:         exited,
 	}
 
 	wctx, cancel := context.WithTimeout(ctx, timeout)
@@ -614,6 +650,8 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 		}
 		return nil, fmt.Errorf("android boot: %w", err)
 	}
+	p.startedAt = time.Now()
+	p.skipAutoTrim = false
 	return p, nil
 }
 
@@ -687,10 +725,21 @@ func (d *Driver) Stop(ctx context.Context, dev mobile.Device) error {
 	d.closeWindow(p)
 	// resume is idempotent; always thaw before shutdown in case the viewer paused it.
 	_, _ = sendControl(ctx, p.ctrlSock, "resume")
+	if p.paused {
+		rc, rcancel := context.WithTimeout(ctx, 5*time.Second)
+		p.adb.Connect(rc)
+		rcancel()
+	}
 	return d.shutdownProc(ctx, p)
 }
 
 func (d *Driver) shutdownProc(ctx context.Context, p *proc) error {
+	if !p.skipAutoTrim && p.instDir != "" && ctx.Err() == nil &&
+		(time.Since(p.startedAt) >= autoTrimMinAge || instDiskBytes(p.instDir)-p.startDiskBytes >= autoTrimMinGrowth) {
+		tctx, tcancel := context.WithTimeout(ctx, 20*time.Second)
+		trimRunningDevice(tctx, p.adb, 12)
+		tcancel()
+	}
 	c, cancel := context.WithTimeout(ctx, 8*time.Second)
 	_, _ = p.adb.Shell(c, "svc power stayon false; reboot -p")
 	cancel()
@@ -699,13 +748,13 @@ func (d *Driver) shutdownProc(ctx context.Context, p *proc) error {
 	case <-p.exited:
 	case <-time.After(8 * time.Second):
 		if procH, err := os.FindProcess(p.pid); err == nil {
-			_ = procH.Signal(syscall.SIGTERM)
+			terminateProcess(procH, false)
 		}
 		select {
 		case <-p.exited:
 		case <-time.After(5 * time.Second):
 			if procH, err := os.FindProcess(p.pid); err == nil {
-				_ = procH.Signal(syscall.SIGKILL)
+				terminateProcess(procH, true)
 			}
 			<-p.exited
 		}
@@ -819,6 +868,13 @@ func (d *Driver) Backup(ctx context.Context, dev mobile.Device, dir string) erro
 			return err
 		}
 	}
+	for _, m := range instanceMarkers {
+		if b, err := os.ReadFile(filepath.Join(inst, m)); err == nil {
+			if err := os.WriteFile(filepath.Join(dir, m), b, 0o600); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -845,6 +901,16 @@ func (d *Driver) Restore(ctx context.Context, dev mobile.Device, dir string) err
 		}
 		if err := os.Rename(tmp, dst); err != nil {
 			return err
+		}
+	}
+	for _, m := range instanceMarkers {
+		dst := filepath.Join(inst, m)
+		if b, err := os.ReadFile(filepath.Join(dir, m)); err == nil {
+			if err := os.WriteFile(dst, b, 0o600); err != nil {
+				return err
+			}
+		} else {
+			_ = os.Remove(dst)
 		}
 	}
 	return nil
@@ -883,16 +949,20 @@ func (d *Driver) Adopt(ctx context.Context, dev mobile.Device, l mobile.Launch, 
 		}
 		close(exited)
 	}()
+	instDir := d.instDir(dev)
 	p := &proc{
-		pid:      l.PID,
-		started:  l.PIDStartTime,
-		adb:      adb.Client{Bin: rt.ADB, Port: bridge.Port},
-		bridge:   bridge,
-		net:      netw,
-		rt:       rt,
-		rtDir:    rtDir,
-		ctrlSock: ctrlSock,
-		exited:   exited,
+		pid:            l.PID,
+		started:        l.PIDStartTime,
+		adb:            adb.Client{Bin: rt.ADB, Port: bridge.Port},
+		bridge:         bridge,
+		net:            netw,
+		rt:             rt,
+		rtDir:          rtDir,
+		instDir:        instDir,
+		startedAt:      time.Now().Add(-autoTrimMinAge),
+		startDiskBytes: instDiskBytes(instDir),
+		ctrlSock:       ctrlSock,
+		exited:         exited,
 	}
 	p.adb.Connect(ctx)
 	d.mu.Lock()

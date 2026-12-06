@@ -387,6 +387,7 @@ func TestBuildLaunchSpecRemapsUncertifiedGMSProfile(t *testing.T) {
 		"ro.build.fingerprint=" + wantFP,
 		"ro.product.model=Pixel 9 Pro",
 		"ro.product.board=zumapro",
+		"ro.board.platform=zumapro",
 		"ro.build.id=AP4A.250205.002",
 		"ro.build.version.incremental=12821496",
 	} {
@@ -484,11 +485,13 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 		"gfxstream/lib64/libgfxstream_backend.dylib": "gfx-lib",
 	})
 	imageFiles := map[string]string{
-		"boot.img":        "boot",
-		"vendor_boot.img": "vboot",
-		"super.img":       "super",
-		"userdata.img":    "user",
-		"gms/READY":       gappsReadyStamp,
+		"boot.img":              "boot",
+		"vendor_boot.img":       "vboot",
+		"super.img":             "super",
+		superGMSName:            "super-gms",
+		"userdata.img":          "user",
+		"gms/READY":             gappsReadyStamp,
+		"gms/" + bakedGMSMarker: "1\n",
 	}
 	for _, disk := range instanceDisks {
 		imageFiles["gms/"+disk] = "disk"

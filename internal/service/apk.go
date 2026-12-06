@@ -1094,7 +1094,9 @@ func (s *Service) cloneAPKViaAPFS(ctx context.Context, rec store.MobileAPK, base
 		// Wipe pkg's account session (preserving /data/app and /sdcard/Android/obb)
 		// and launch pkg automatically after first-boot identity regeneration.
 		if mobile.ValidPackage(rec.Package) {
-			reinit := filepath.Join(s.Dirs.MobileDevice(dst.ID), "instance", ".clone_reinit")
+			instDir := filepath.Join(s.Dirs.MobileDevice(dst.ID), "inst")
+			_ = os.MkdirAll(instDir, 0o700)
+			reinit := filepath.Join(instDir, ".clone_reinit")
 			directives := fmt.Sprintf("full\nclear_pkg:%s\nlaunch_pkg:%s\n", rec.Package, rec.Package)
 			_ = os.WriteFile(reinit, []byte(directives), 0o600)
 		}
@@ -1106,7 +1108,7 @@ func (s *Service) cloneAPKViaAPFS(ctx context.Context, rec store.MobileAPK, base
 }
 
 func (s *Service) writeAutoInstallMarker(devID, bundlePath, pkg string) {
-	instDir := filepath.Join(s.Dirs.MobileDevice(devID), "instance")
+	instDir := filepath.Join(s.Dirs.MobileDevice(devID), "inst")
 	_ = os.MkdirAll(instDir, 0o700)
 	payload, err := json.Marshal(struct {
 		Path       string `json:"path"`
@@ -1409,14 +1411,11 @@ func (s *Service) scheduleAPKIdleStop(hostID string) {
 		if p, ok := s.Mobile.Driver().(mobile.Pauser); ok && !p.Paused(hostID) {
 			return
 		}
-		stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 		err := s.StopMobileDevice(stopCtx, hostID)
 		cancel()
 		if err == nil {
-			// Punch APFS sparse holes on the now-stopped userdata.img to shrink disk automatically.
-			compactCtx, ccancel := context.WithTimeout(context.Background(), 60*time.Second)
-			_, _ = s.CompactMobileDisk(compactCtx, hostID)
-			ccancel()
+			// StopMobileDevice already runs stop-time cache trim + fstrim before poweroff.
 			s.notify("apk")
 		}
 	})
@@ -1469,7 +1468,7 @@ func (s *Service) queuedAutoInstallPaths() map[string]bool {
 		return out
 	}
 	for _, d := range devs {
-		b, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(d.ID), "instance", ".auto_install_apk"))
+		b, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(d.ID), "inst", ".auto_install_apk"))
 		if err != nil {
 			continue
 		}

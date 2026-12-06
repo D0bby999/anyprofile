@@ -21,7 +21,7 @@ func TestLocationHelpers(t *testing.T) {
 		t.Fatalf("jitter out of range: %f, %f", lat1, lon1)
 	}
 	s, err := LocationShellScript(lat1, lon1)
-	if err != nil || !strings.Contains(s, "set-test-provider-location gps --location") {
+	if err != nil || !strings.Contains(s, "mock_location allow") || !strings.Contains(s, "set-test-provider-location gps --location") {
 		t.Fatalf("script = %q, err = %v", s, err)
 	}
 	if _, err := LocationShellScript(91, 0); err == nil {

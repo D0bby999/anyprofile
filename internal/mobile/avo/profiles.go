@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build darwin
+//go:build darwin || windows
 
 package avo
 
@@ -150,6 +150,7 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		setProp("ro.product.device", id.Device)
 		setProp("ro.product.name", id.Product)
 		setProp("ro.product.board", id.Board)
+		setProp("ro.board.platform", id.Platform)
 		setProp("ro.build.fingerprint", id.Fingerprint)
 		setProp("ro.build.id", id.BuildID)
 		setProp("ro.build.version.incremental", id.Incremental)
@@ -191,6 +192,11 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		if t.Hardware != nil && t.Hardware.SoC != nil {
 			if t.Hardware.SoC.Board != "" {
 				setProp("ro.product.board", t.Hardware.SoC.Board)
+			}
+			if t.Hardware.SoC.Platform != "" {
+				setProp("ro.board.platform", t.Hardware.SoC.Platform)
+			} else if t.Hardware.SoC.Board != "" {
+				setProp("ro.board.platform", t.Hardware.SoC.Board)
 			}
 			for k, v := range t.Hardware.SoC.Properties {
 				setProp(k, v)

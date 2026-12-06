@@ -5,7 +5,9 @@
 package avo
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,5 +150,140 @@ func TestNeedsPlayProtectReinitOnDLKMUpgrade(t *testing.T) {
 	}
 	if needsPlayProtectReinit(dir2, prop2, spec) {
 		t.Fatal("expected stamped device with unchanged props to skip reinit")
+	}
+}
+
+func TestUnsparseImageInPlaceAndCleanup(t *testing.T) {
+	dir := t.TempDir()
+	img := filepath.Join(dir, "super.img")
+	var buf bytes.Buffer
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0xed26ff3a)) // magic
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))          // major
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(0))          // minor
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(28))         // file hdr sz
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(12))         // chunk hdr sz
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(4096))       // blk sz
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(4))          // total blks
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(3))          // total chunks
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))          // checksum
+
+	writeChunk := func(kind uint16, blks, total uint32) {
+		_ = binary.Write(&buf, binary.LittleEndian, kind)
+		_ = binary.Write(&buf, binary.LittleEndian, uint16(0))
+		_ = binary.Write(&buf, binary.LittleEndian, blks)
+		_ = binary.Write(&buf, binary.LittleEndian, total)
+	}
+	writeChunk(0xcac1, 1, 12+4096) // RAW
+	buf.Write(bytes.Repeat([]byte{0x33}, 4096))
+	writeChunk(0xcac3, 2, 12) // DONT_CARE
+	writeChunk(0xcac2, 1, 16) // FILL
+	buf.Write([]byte{1, 2, 3, 4})
+
+	if err := os.WriteFile(img, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unsparseImageInPlace(img); err != nil {
+		t.Fatalf("unsparseImageInPlace: %v", err)
+	}
+	raw, err := os.ReadFile(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 4*4096 {
+		t.Fatalf("raw len = %d, want %d", len(raw), 4*4096)
+	}
+	if raw[0] != 0x33 || raw[4096] != 0 || !bytes.Equal(raw[3*4096:3*4096+4], []byte{1, 2, 3, 4}) {
+		t.Fatalf("unexpected raw contents after unsparse")
+	}
+	// Second call on already-raw file must be a fast no-op.
+	if err := unsparseImageInPlace(img); err != nil {
+		t.Fatalf("second unsparseImageInPlace: %v", err)
+	}
+}
+
+func TestRestoreLegacyBackupWithSuper(t *testing.T) {
+	devRoot := t.TempDir()
+	d := New(filepath.Join(t.TempDir(), "qemu"), devRoot, nil)
+	dev := mobile.Device{ID: "dev1", Name: "Dev1"}
+	bdir := filepath.Join(t.TempDir(), "backup")
+	if err := os.MkdirAll(bdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range append([]string{"super.img"}, instanceDisks...) {
+		if err := os.WriteFile(filepath.Join(bdir, f), []byte("data-"+f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Restore(context.Background(), dev, bdir); err != nil {
+		t.Fatalf("Restore legacy backup: %v", err)
+	}
+	if exists(filepath.Join(d.instDir(dev), "super.img")) {
+		t.Fatalf("Restore should not copy legacy super.img into device inst dir")
+	}
+	for _, f := range instanceDisks {
+		got, err := os.ReadFile(filepath.Join(d.instDir(dev), f))
+		if err != nil || string(got) != "data-"+f {
+			t.Fatalf("restored %s: got %q err %v", f, got, err)
+		}
+	}
+}
+
+func TestVMMSupportsSuperCapability(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "anyprofile-vmm")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'usage: avo-vmm [--userdata FILE]'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if vmmSupportsSuper(bin) {
+		t.Fatal("legacy binary without --super reported as supported")
+	}
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 'usage: avo-vmm [--userdata FILE] [--super FILE]'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if !vmmSupportsSuper(bin) {
+		t.Fatal("upgraded binary with --super not detected after rewrite")
+	}
+}
+
+func TestBackupRestoreSyncsBakedGMSMarker(t *testing.T) {
+	devRoot := t.TempDir()
+	d := New(filepath.Join(t.TempDir(), "qemu"), devRoot, nil)
+	dev := mobile.Device{ID: "dev-gms", Name: "GMS"}
+	inst := d.instDir(dev)
+	if err := os.MkdirAll(inst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range instanceDisks {
+		if err := os.WriteFile(filepath.Join(inst, f), []byte("d-"+f), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(inst, bakedGMSMarker), []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bdir := filepath.Join(t.TempDir(), "bak-baked")
+	if err := d.Backup(context.Background(), dev, bdir); err != nil {
+		t.Fatalf("Backup: %v", err)
+	}
+	if !exists(filepath.Join(bdir, bakedGMSMarker)) {
+		t.Fatal("Backup dropped .baked_gms marker")
+	}
+
+	// Restore baked backup into fresh device dir.
+	_ = os.RemoveAll(inst)
+	if err := d.Restore(context.Background(), dev, bdir); err != nil {
+		t.Fatalf("Restore baked: %v", err)
+	}
+	if !exists(filepath.Join(inst, bakedGMSMarker)) {
+		t.Fatal("Restore did not restore .baked_gms marker")
+	}
+
+	// Restore legacy (non-baked) backup over baked device must clear .baked_gms.
+	_ = os.Remove(filepath.Join(bdir, bakedGMSMarker))
+	if err := d.Restore(context.Background(), dev, bdir); err != nil {
+		t.Fatalf("Restore legacy: %v", err)
+	}
+	if exists(filepath.Join(inst, bakedGMSMarker)) {
+		t.Fatal("Restore of legacy backup left stale .baked_gms marker")
 	}
 }
