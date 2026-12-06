@@ -335,6 +335,7 @@ export const vi: Messages = {
       brightdata: 'Hạ tầng proxy quy mô doanh nghiệp với IP residential, ISP, mobile và datacenter tại 195 quốc gia.',
       soax: 'IP residential và mobile, chọn được thành phố và nhà mạng.',
       oxylabs: 'Proxy residential, mobile, ISP và datacenter.',
+      'oxylabs-china': 'Oxylabs China (oxylabs.cn): proxy residential, mobile, ISP và datacenter, khuyên dùng cho Trung Quốc và châu Á.',
       proxyseller: 'Nhà cung cấp lâu năm: IP ISP và datacenter riêng, IPv4 và IPv6, kèm mobile.',
       marsproxies: 'Chọn IP theo quốc gia, thành phố, mã bưu chính hoặc nhà mạng, hơn 190 quốc gia.',
       evomi: 'Proxy residential, ISP tĩnh và mobile, giá theo GB thấp.',

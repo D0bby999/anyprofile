@@ -334,6 +334,7 @@ export const en = {
       brightdata: 'Global enterprise proxy network with residential, ISP, mobile and datacenter IPs in 195 countries.',
       soax: 'Residential and mobile IPs you can target by city and carrier.',
       oxylabs: 'Residential, mobile, ISP and datacenter proxies.',
+      'oxylabs-china': 'Oxylabs China (oxylabs.cn): residential, mobile, ISP and datacenter proxies recommended for China and Asia.',
       proxyseller: 'A long-running provider of dedicated ISP and datacenter IPs, IPv4 and IPv6, plus mobile.',
       marsproxies: 'Pick IPs by country, city, ZIP code or carrier, in 190+ countries.',
       evomi: 'Residential, static ISP and mobile proxies at low per-GB prices.',

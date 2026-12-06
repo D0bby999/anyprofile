@@ -27,7 +27,7 @@ describe('partners', () => {
 
   it('keeps the quality-first recommendation order, including specialist and trial providers', () => {
     expect(partnersOf('proxy').map((p) => p.id)).toEqual([
-      'oxylabs', 'decodo', 'brightdata', 'soax', 'evomi', 'proxyempire', 'nodemaven',
+      'oxylabs', 'oxylabs-china', 'decodo', 'brightdata', 'soax', 'evomi', 'proxyempire', 'nodemaven',
       'webshare', 'iproyal', 'proxyseller', 'massive', 'dataimpulse', 'rayobyte', 'infatica',
       'marsproxies', 'proxycheap',
       'froxy', 'coronium', 'ltesocks', '9proxy', 'lumiproxy', 'rapidproxy',
@@ -74,11 +74,16 @@ describe('partners', () => {
     }
   })
 
-  it('uses the Oxylabs affiliate URL in both app languages and marks it recommended', () => {
-    const oxylabs = partnersOf('proxy').find((p) => p.id === 'oxylabs')!
-    expect(oxylabs.recommended).toBe(true)
-    for (const lang of ['en', 'vi']) {
-      expect(partnerLink(oxylabs, lang)).toBe('https://oxylabs.go2cloud.org/aff_c?offer_id=7&aff_id=2794')
+  it('uses the Oxylabs affiliate URLs in both app languages and marks both recommended', () => {
+    for (const [id, url] of [
+      ['oxylabs', 'https://oxylabs.go2cloud.org/aff_c?offer_id=7&aff_id=2794'],
+      ['oxylabs-china', 'https://oxylabs.go2cloud.org/aff_c?offer_id=17&aff_id=2794'],
+    ] as const) {
+      const p = partnersOf('proxy').find((item) => item.id === id)!
+      expect(p.recommended, id).toBe(true)
+      for (const lang of ['en', 'vi']) {
+        expect(partnerLink(p, lang), id).toBe(url)
+      }
     }
   })
 

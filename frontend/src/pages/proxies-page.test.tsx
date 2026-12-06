@@ -91,6 +91,7 @@ describe('ProxiesPage', () => {
     ['Bright Data', 'https://get.brightdata.com/nhyeetzbk27n'],
     ['Decodo', 'https://dashboard.decodo.com/register?referral_code=2973fec4bd68c176365c5cf1ef80bade6eaccdde'],
     ['Oxylabs', 'https://oxylabs.go2cloud.org/aff_c?offer_id=7&aff_id=2794'],
+    ['Oxylabs China', 'https://oxylabs.go2cloud.org/aff_c?offer_id=17&aff_id=2794'],
     ['DataImpulse', 'https://dataimpulse.com/?aff=e68ede41-33fe-4532-ab36-2240e6a1142d'],
     ['Rayobyte', 'https://rayobyte.com/products/residential-proxies/?ref=chau-d11bd8'],
   ])('lists every provider under Buy proxies and opens %s in the browser', async (provider, url) => {
@@ -98,11 +99,14 @@ describe('ProxiesPage', () => {
     await screen.findByText('1.2.3.4')
     fireEvent.click(screen.getByRole('button', { name: t.proxies.buy }))
     const dialog = screen.getByRole('dialog', { name: t.proxies.buy })
-    expect(within(dialog).getAllByRole('listitem').map((item) => item.querySelector('b')?.textContent))
+    const items = within(dialog).getAllByRole('listitem')
+    expect(items.map((item) => item.querySelector('b')?.textContent))
       .toEqual(partnersOf('proxy').map((p) => p.name))
-    expect(within(dialog).getAllByRole('listitem')[0].textContent).toContain(t.partners.recommended)
+    expect(items[0].textContent).toContain(t.partners.recommended)
+    expect(items[1].textContent).toContain(t.partners.recommended)
     expect(within(dialog).queryByText('PostClaw')).toBeNull()
-    fireEvent.click(within(dialog).getByRole('button', { name: new RegExp(provider) }))
+    const btn = items.find((item) => item.querySelector('b')?.textContent === provider)!.querySelector('button')!
+    fireEvent.click(btn)
     expect(openExternal).toHaveBeenCalledWith(url)
   })
 
