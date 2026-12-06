@@ -182,22 +182,6 @@ export function DeleteAPK(arg1, arg2) {
   return window['go']['main']['App']['DeleteAPK'](arg1, arg2);
 }
 
-export function ListTrashedAPKs() {
-  return window['go']['main']['App']['ListTrashedAPKs']();
-}
-
-export function TrashAPK(arg1) {
-  return window['go']['main']['App']['TrashAPK'](arg1);
-}
-
-export function RestoreAPK(arg1) {
-  return window['go']['main']['App']['RestoreAPK'](arg1);
-}
-
-export function PurgeAPK(arg1) {
-  return window['go']['main']['App']['PurgeAPK'](arg1);
-}
-
 export function DeleteAllSnapshots() {
   return window['go']['main']['App']['DeleteAllSnapshots']();
 }
@@ -386,6 +370,10 @@ export function ListTemplates() {
   return window['go']['main']['App']['ListTemplates']();
 }
 
+export function ListTrashedAPKs() {
+  return window['go']['main']['App']['ListTrashedAPKs']();
+}
+
 export function ListUncatalogedAPKs(arg1) {
   return window['go']['main']['App']['ListUncatalogedAPKs'](arg1);
 }
@@ -400,6 +388,10 @@ export function MaxConcurrentLaunches() {
 
 export function MobileAvailability() {
   return window['go']['main']['App']['MobileAvailability']();
+}
+
+export function SetMobileEngine(arg1) {
+  return window['go']['main']['App']['SetMobileEngine'](arg1);
 }
 
 export function MobileFastStart() {
@@ -554,6 +546,10 @@ export function ProStatus() {
   return window['go']['main']['App']['ProStatus']();
 }
 
+export function PurgeAPK(arg1) {
+  return window['go']['main']['App']['PurgeAPK'](arg1);
+}
+
 export function PurgeMobileDevice(arg1) {
   return window['go']['main']['App']['PurgeMobileDevice'](arg1);
 }
@@ -592,6 +588,10 @@ export function ResetMobileDevice(arg1, arg2) {
 
 export function ResetMobileLocationToProxy(arg1) {
   return window['go']['main']['App']['ResetMobileLocationToProxy'](arg1);
+}
+
+export function RestoreAPK(arg1) {
+  return window['go']['main']['App']['RestoreAPK'](arg1);
 }
 
 export function RestoreMobileBackup(arg1) {
@@ -844,6 +844,10 @@ export function TakeWhatsNew() {
 
 export function TapMobileDevice(arg1, arg2, arg3) {
   return window['go']['main']['App']['TapMobileDevice'](arg1, arg2, arg3);
+}
+
+export function TrashAPK(arg1) {
+  return window['go']['main']['App']['TrashAPK'](arg1);
 }
 
 export function TrashMobileDevice(arg1) {

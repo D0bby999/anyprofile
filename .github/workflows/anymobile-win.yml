@@ -1,0 +1,77 @@
+name: AnyMobile WHPX (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_gfxstream:
+        description: "Also compile gfxstream_backend.dll from AOSP source"
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - "pro/anyvmm/hvf/whpx-sys/**"
+      - "pro/anyvmm/hvf/whpx/**"
+      - "pro/anyvmm/hvf/vmm/src/x86_64/**"
+      - "pro/anyvmm/hvf/vmm/src/os.rs"
+      - "tools/anyprofile-view-win/**"
+      - "internal/mobile/**"
+      - "mobile_windows.go"
+      - ".github/workflows/anymobile-win.yml"
+  pull_request:
+    paths:
+      - "pro/anyvmm/hvf/whpx-sys/**"
+      - "pro/anyvmm/hvf/whpx/**"
+      - "pro/anyvmm/hvf/vmm/src/x86_64/**"
+      - "pro/anyvmm/hvf/vmm/src/os.rs"
+      - "tools/anyprofile-view-win/**"
+      - "internal/mobile/**"
+      - "mobile_windows.go"
+
+jobs:
+  windows-whpx:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Test whpx-sys and whpx crates (MSVC)
+        shell: pwsh
+        working-directory: pro/anyvmm/hvf
+        run: cargo test -p whpx-sys -p whpx
+
+      - name: Build and test native Windows viewport (anyprofile-view.exe)
+        shell: pwsh
+        working-directory: tools/anyprofile-view-win
+        run: |
+          cargo test
+          cargo build --release
+
+      - name: Verify Go Windows mobile packages (avo + mux + ldplayer)
+        shell: pwsh
+        run: |
+          go vet ./...
+          go test -count=1 ./internal/mobile/...
+
+      - name: Build gfxstream_backend.dll (optional / dispatch)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_gfxstream }}
+        shell: pwsh
+        run: |
+          choco install -y ninja
+          .\pro\anyvmm\scripts\build-gfxstream-win.ps1
+
+      - name: Upload Windows AnyMobile viewport artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: anymobile-win64-components
+          path: |
+            tools/anyprofile-view-win/target/release/anyprofile-view.exe
+            pro/anyvmm/build/gfxstream-win64/lib64/gfxstream_backend.dll
+          if-no-files-found: ignore

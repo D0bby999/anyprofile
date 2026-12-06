@@ -44,6 +44,7 @@ const setPreviewMode = (id: string, state: string, mode: string) => {
 }
 
 let previewEco = false
+let previewWinDriver = 'avo'
 let previewFocusAudio = true
 let previewHotkeys = true
 const previewMobileDevices: Array<Record<string, unknown>> = (mobileDevices as unknown as Array<Record<string, unknown>>).map((d) => ({ ...d }))
@@ -94,8 +95,69 @@ const answers: Record<string, unknown> = {
   Defaults: async () => defaults,
   ProStatus: async () => ({ active: proActive, plan: 'Lifetime', expiresAt: '', seats: 3, devices: [] }),
   ProDevices: async () => [],
-  TakeWhatsNew: async () => ({ version: '', notes: '' }),
-  UpdateStatus: async () => ({ current: '0.2.0', latest: '0.2.0', available: false, checking: false, error: '' }),
+  TakeWhatsNew: async () => (
+    params.get('update') === 'whatsnew'
+      ? {
+          version: '2.0.0',
+          notes: `AnyProfile 2.0.0
+
+Highlights:
+- Windows signed release: EV-signed installer with silent in-place auto-update and Ed25519 verification.
+- Shared mobile storage: pure-Rust \`super-gms.img\` eliminates \`scratch.img\` bloat and shrinks every Android device by 2+ GB.
+- Auto-trim & APFS accounting: closing a phone runs \`fstrim\` and offline compaction automatically.
+- Redesigned update flow: persistent sidebar indicator, structured release notes, and one-click restart.`,
+        }
+      : { version: '', notes: '' }
+  ),
+  UpdateStatus: async () => {
+    const mode = params.get('update')
+    const notes = `AnyProfile 2.0.0
+
+Highlights:
+- Windows signed release: EV-signed installer with silent in-place auto-update and Ed25519 verification.
+- Shared mobile storage: pure-Rust \`super-gms.img\` eliminates \`scratch.img\` bloat and shrinks every Android device by 2+ GB.
+- Auto-trim & APFS accounting: closing a phone runs \`fstrim\` and offline compaction automatically.
+- Redesigned update flow: persistent sidebar indicator, structured release notes, and one-click restart.`
+    if (mode === 'ready' || mode === 'available') {
+      return {
+        current: '1.3.2',
+        latest: '2.0.0',
+        date: '2026-12-07',
+        notes,
+        available: true,
+        ready: mode === 'ready',
+        checkedAt: new Date(Date.now() - 8 * 60 * 1000).toISOString(),
+        auto: true,
+      }
+    }
+    return {
+      current: '2.0.0',
+      latest: '2.0.0',
+      date: '2026-12-07',
+      notes: '',
+      available: false,
+      ready: false,
+      checkedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+      auto: true,
+    }
+  },
+  CheckUpdate: async () => ({
+    current: '2.0.0',
+    latest: '2.0.0',
+    date: '2026-12-07',
+    notes: '',
+    available: false,
+    ready: false,
+    checkedAt: new Date().toISOString(),
+    auto: true,
+  }),
+  SetUpdateAuto: async () => {},
+  InstallUpdate: async () => {
+    for (let pct = 15; pct <= 100; pct += 25) {
+      await new Promise((r) => setTimeout(r, 180))
+      emitEvent('update:progress', { done: pct, total: 100 })
+    }
+  },
   Sites: async () => [
     { id: 'facebook', name: 'Facebook', group: 'social', domains: ['facebook.com'], startUrl: 'https://www.facebook.com/', icon: 'facebook', color: '#0866FF' },
     { id: 'instagram', name: 'Instagram', group: 'social', domains: ['instagram.com'], startUrl: 'https://www.instagram.com/', icon: 'instagram', color: '#E4405F' },
@@ -104,7 +166,18 @@ const answers: Record<string, unknown> = {
     { id: 'other', name: 'Other', group: '', domains: [], startUrl: '', icon: '', color: '#64748B' },
   ],
   ListMobileDevices: async () => previewMobileDevices,
-  MobileAvailability: async () => ({ ...(mobileAvailability as Record<string, unknown>), pro: proActive }),
+  MobileAvailability: async () => {
+    if (params.get('mobile') === 'win') {
+      const whpx = {
+        driver: 'avo', kind: 'builtin', default: previewWinDriver === 'avo', ready: true, deviceCount: 2,
+        install: { runtime: { engine: 'anymobile-avo', installed: '2.0.0', latest: '2.0.0' }, image: { installed: '16968706' }, canUpdate: false },
+      }
+      const ld = { driver: 'ldplayer', kind: 'external', default: previewWinDriver === 'ldplayer', ready: true, deviceCount: 1 }
+      return { ...(mobileAvailability as Record<string, unknown>), pro: proActive, driver: previewWinDriver, install: whpx.install, engines: [whpx.install], choices: [whpx, ld] }
+    }
+    return { ...(mobileAvailability as Record<string, unknown>), pro: proActive }
+  },
+  SetMobileEngine: async (name: string) => { previewWinDriver = name; emitEvent('data:changed', 'mobile') },
   MobileHostStats: async () => ({
     totalRamMb: 16384,
     usedRamMb: 8602,

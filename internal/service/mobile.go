@@ -47,13 +47,27 @@ const (
 
 var mobileFreeBytes = mobile.FreeBytes
 
+// MobileEngineChoice describes one selectable mobile engine on this computer
+// (for example AnyMobile WHPX and LDPlayer 9 on Windows).
+type MobileEngineChoice struct {
+	Driver      string                `json:"driver"`      // "avo" or "ldplayer"
+	Kind        string                `json:"kind"`        // "builtin" or "external"
+	Default     bool                  `json:"default"`     // used for newly created devices
+	Ready       bool                  `json:"ready"`       // installed and usable now
+	DeviceCount int                   `json:"deviceCount"` // existing devices bound to this driver
+	Reason      string                `json:"reason,omitempty"`
+	Message     string                `json:"message,omitempty"`
+	Install     *mobile.InstallStatus `json:"install,omitempty"`
+}
+
 // MobileAvailability tells the UI what stands between the user and a device.
 type MobileAvailability struct {
-	// Install is set when the driver downloads what it runs on (macOS).
+	// Install is set when the driver downloads what it runs on (macOS / Windows WHPX).
 	Install   *mobile.InstallStatus  `json:"install"`
 	Engines   []mobile.InstallStatus `json:"engines"`
+	Choices   []MobileEngineChoice   `json:"choices,omitempty"`
 	Supported bool                   `json:"supported"` // this OS has a driver
-	Driver    string                 `json:"driver"`    // "avo" or "ldplayer"
+	Driver    string                 `json:"driver"`    // active default: "avo" or "ldplayer"
 	Pro       bool                   `json:"pro"`       // a paid-up AnyProfile Pro key
 	Ready     bool                   `json:"ready"`     // the driver can create and open devices
 	Reason    string                 `json:"reason"`    // apperr code when not ready, like "ldplayer_missing"
@@ -125,9 +139,43 @@ func (s *Service) MobileAvailability() MobileAvailability {
 	a.Supported, a.Driver = true, s.Mobile.Driver().Name()
 	if in, ok := s.Mobile.Driver().(mobile.Installer); ok {
 		st := in.InstallStatus()
-		a.Install = &st
-		for _, candidate := range mobileUpdateInstallers(s.Mobile.Driver(), in) {
-			a.Engines = append(a.Engines, candidate.InstallStatus())
+		if st.Runtime.Engine != "" || st.Image.Engine != "" {
+			a.Install = &st
+			for _, candidate := range mobileUpdateInstallers(s.Mobile.Driver(), in) {
+				a.Engines = append(a.Engines, candidate.InstallStatus())
+			}
+		}
+	}
+	if multi, ok := s.Mobile.Driver().(mobile.MultiDriver); ok {
+		counts := map[string]int{}
+		if devs, err := s.Store.ListMobileDevices(store.ProfileFilter{}); err == nil {
+			for _, d := range devs {
+				counts[d.Driver]++
+			}
+		}
+		def := multi.DefaultDriver()
+		for _, drv := range multi.Drivers() {
+			ch := MobileEngineChoice{
+				Driver:      drv.Name(),
+				Kind:        "external",
+				Default:     drv.Name() == def,
+				DeviceCount: counts[drv.Name()],
+			}
+			if in, ok := drv.(mobile.Installer); ok {
+				ch.Kind = "builtin"
+				st := in.InstallStatus()
+				ch.Install = &st
+			}
+			if err := drv.Available(); err != nil {
+				ch.Reason, ch.Message = codeOf(err), err.Error()
+				var ae *apperr.Error
+				if errors.As(err, &ae) {
+					ch.Message = ae.Msg
+				}
+			} else {
+				ch.Ready = true
+			}
+			a.Choices = append(a.Choices, ch)
 		}
 	}
 	if err := s.Mobile.Driver().Available(); err != nil {
@@ -348,14 +396,59 @@ func (s *Service) supportsMobileDriver(name string) bool {
 	return name == s.Mobile.Driver().Name()
 }
 
+const mobileEngineSettingKey = "mobile_engine_default"
+
+// RestoreMobileEngineDefault reapplies the user's saved Windows mobile engine
+// choice ("avo" or "ldplayer") when a MultiDriver is active.
+func (s *Service) RestoreMobileEngineDefault() {
+	if s.Mobile == nil {
+		return
+	}
+	multi, ok := s.Mobile.Driver().(mobile.MultiDriver)
+	if !ok {
+		return
+	}
+	saved, err := s.Store.GetSetting(mobileEngineSettingKey)
+	if err != nil || saved == "" || !multi.SupportsDriver(saved) {
+		return
+	}
+	_ = multi.SetDefaultDriver(saved)
+}
+
+// SetMobileEngine selects the default mobile engine for newly created devices.
+// Existing devices stay bound to the engine that created them.
+func (s *Service) SetMobileEngine(name string) error {
+	if s.Mobile == nil {
+		return errMobileUnsupported
+	}
+	multi, ok := s.Mobile.Driver().(mobile.MultiDriver)
+	if !ok {
+		if name == s.Mobile.Driver().Name() {
+			return nil
+		}
+		return apperr.Newf("mobile_engine_unknown", "mobile engine %q is not selectable on this computer", name)
+	}
+	if err := multi.SetDefaultDriver(name); err != nil {
+		return err
+	}
+	if err := s.Store.SetSetting(mobileEngineSettingKey, name); err != nil {
+		return err
+	}
+	s.notify("mobile")
+	return nil
+}
+
 func (s *Service) upgradeMobileDriver(d *store.MobileDevice) {
 	if s.Mobile == nil || d.Platform != runtime.GOOS {
 		return
 	}
-	cur := s.Mobile.Driver().Name()
-	if d.Driver != cur && s.supportsMobileDriver(d.Driver) {
-		if err := s.Store.SetMobileDriver(d.ID, cur); err == nil {
-			d.Driver = cur
+	// MultiDriver keeps each existing device on the engine that created it.
+	if _, isMulti := s.Mobile.Driver().(mobile.MultiDriver); !isMulti {
+		cur := s.Mobile.Driver().Name()
+		if d.Driver != cur && s.supportsMobileDriver(d.Driver) {
+			if err := s.Store.SetMobileDriver(d.ID, cur); err == nil {
+				d.Driver = cur
+			}
 		}
 	}
 	if d.Driver == "avo" && strings.HasPrefix(d.ImageVersion, "23.") {

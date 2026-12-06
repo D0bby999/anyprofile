@@ -131,6 +131,9 @@ func (a *App) init() error {
 			if a.ctx != nil {
 				runtime.EventsEmit(a.ctx, "launch:changed", in)
 			}
+			if in.State == launcher.Stopped {
+				a.releaseLease("profile:" + in.ProfileID)
+			}
 			a.updateTray()
 		}, log)
 	l.Capture = true
@@ -162,11 +165,15 @@ func (a *App) init() error {
 				if a.ctx != nil {
 					runtime.EventsEmit(a.ctx, "mobile:changed", in)
 				}
+				if in.State == mobile.Stopped {
+					a.releaseLease("device:" + in.DeviceID)
+				}
 				a.updateTray()
 				if in.State == mobile.Stopped && a.svc.Mobile.Running() == 0 {
 					wakeMobileUpdate()
 				}
 			})
+		a.svc.RestoreMobileEngineDefault()
 		a.svc.OfferMobileRuntime()
 		a.svc.InitMobileRuntimeHooks(a.ctx)
 	}
@@ -175,8 +182,22 @@ func (a *App) init() error {
 	a.svc.LoadEngineList()
 	go a.svc.PruneEngines(context.Background())
 	go func() {
-		a.svc.PruneSnapshots()
-		a.svc.PruneLogs(14 * 24 * time.Hour)
+		prune := func() {
+			a.svc.PruneSnapshots()
+			a.svc.PruneLogs(14 * 24 * time.Hour)
+			a.svc.PruneUploads(14 * 24 * time.Hour)
+		}
+		prune()
+		tick := time.NewTicker(24 * time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-a.ctx.Done():
+				return
+			case <-tick.C:
+				prune()
+			}
+		}
 	}()
 	l.Adopt()
 	a.svc.AdoptMobileDevices(context.Background())

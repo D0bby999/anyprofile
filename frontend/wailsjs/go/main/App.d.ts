@@ -101,14 +101,6 @@ export function Defaults():Promise<service.Defaults>;
 
 export function DeleteAPK(arg1:string,arg2:boolean):Promise<void>;
 
-export function ListTrashedAPKs():Promise<Array<store.MobileAPK>>;
-
-export function TrashAPK(arg1:string):Promise<void>;
-
-export function RestoreAPK(arg1:string):Promise<void>;
-
-export function PurgeAPK(arg1:string):Promise<void>;
-
 export function DeleteAllSnapshots():Promise<void>;
 
 export function DeleteExtension(arg1:string):Promise<void>;
@@ -203,6 +195,8 @@ export function ListProxies():Promise<Array<service.ProxyRow>>;
 
 export function ListTemplates():Promise<Array<store.Template>>;
 
+export function ListTrashedAPKs():Promise<Array<store.MobileAPK>>;
+
 export function ListUncatalogedAPKs(arg1:string):Promise<Array<service.UncatalogedAPK>>;
 
 export function MatchExit(arg1:string):Promise<void>;
@@ -210,6 +204,8 @@ export function MatchExit(arg1:string):Promise<void>;
 export function MaxConcurrentLaunches():Promise<number>;
 
 export function MobileAvailability():Promise<service.MobileAvailability>;
+
+export function SetMobileEngine(arg1:string):Promise<void>;
 
 export function MobileFastStart():Promise<boolean>;
 
@@ -287,6 +283,8 @@ export function ProRemoveDevice(arg1:string):Promise<void>;
 
 export function ProStatus():Promise<service.ProStatus>;
 
+export function PurgeAPK(arg1:string):Promise<void>;
+
 export function PurgeMobileDevice(arg1:string):Promise<void>;
 
 export function PurgeProfile(arg1:string):Promise<void>;
@@ -306,6 +304,8 @@ export function ResetFingerprint(arg1:string):Promise<void>;
 export function ResetMobileDevice(arg1:string,arg2:string):Promise<void>;
 
 export function ResetMobileLocationToProxy(arg1:string):Promise<string>;
+
+export function RestoreAPK(arg1:string):Promise<void>;
 
 export function RestoreMobileBackup(arg1:string):Promise<void>;
 
@@ -432,6 +432,8 @@ export function TakeSnapshot(arg1:string):Promise<store.Snapshot>;
 export function TakeWhatsNew():Promise<service.WhatsNew>;
 
 export function TapMobileDevice(arg1:string,arg2:number,arg3:number):Promise<void>;
+
+export function TrashAPK(arg1:string):Promise<void>;
 
 export function TrashMobileDevice(arg1:string):Promise<void>;
 

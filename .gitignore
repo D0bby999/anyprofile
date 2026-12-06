@@ -16,6 +16,7 @@ frontend/node_modules
 frontend/dist/*
 !frontend/dist/gitkeep
 tools/fury-config/target
+tools/anyprofile-view-win/target
 *.db
 *.db-*
 *.log

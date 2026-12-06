@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build darwin
+//go:build darwin || windows
 
 package vm
 
@@ -13,8 +13,6 @@ import (
 	"net"
 	"os"
 	"time"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
 	"github.com/D0bby999/anyprofile/internal/mobile/vm/vnet"
@@ -87,12 +85,9 @@ func CopyFile(src, dst string) error {
 	return out.Close()
 }
 
-// CloneOrCopy clones src to dst on APFS, falling back to a byte copy on other volumes.
+// CloneOrCopy clones src to dst on APFS/ReFS, falling back to a byte copy.
 func CloneOrCopy(src, dst string) error {
-	if err := unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW); err == nil {
-		return nil
-	}
-	return CopyFile(src, dst)
+	return cloneOrCopy(src, dst)
 }
 
 func ScreenWorkArea() (WindowRect, bool)      { return screenWorkArea() }

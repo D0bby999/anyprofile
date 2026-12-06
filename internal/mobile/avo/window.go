@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build darwin
+//go:build darwin || windows
 
 package avo
 
@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/D0bby999/anyprofile/internal/mobile"
@@ -283,7 +282,7 @@ func (d *Driver) closeWindow(p *proc) {
 	}
 	if cmd.Process != nil {
 		// Ask cleanly first so anyprofile-view can hand focus back on the same desktop.
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		terminateProcess(cmd.Process, false)
 		if done != nil {
 			select {
 			case <-done:

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//go:build darwin
+//go:build darwin || windows
 
 // Package avo runs AnyMobile devices on macOS via AnyProfile's Metal-accelerated
 // Rust Hypervisor.framework VMM (anyprofile-vmm), gfxstream + MoltenVK, AOSP
@@ -10,6 +10,7 @@ package avo
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
@@ -49,19 +50,34 @@ func Staged(avoRoot string) bool {
 	return err == nil
 }
 
+func exeName(base string) string {
+	if runtime.GOOS == "windows" {
+		return base + ".exe"
+	}
+	return base
+}
+
+func gfxstreamLibName() string {
+	if runtime.GOOS == "windows" {
+		return "gfxstream_backend.dll"
+	}
+	return "libgfxstream_backend.dylib"
+}
+
 // Locate checks that every required binary, gfxstream library, and Cuttlefish
 // image file exists under avoRoot. Binaries live under avoRoot/engine when
 // installed by AnyProfile's updater, or directly under avoRoot in dev staging.
 func Locate(avoRoot string) (Runtime, error) {
+	vmmBin := exeName("anyprofile-vmm")
 	engRoot := avoRoot
-	if exists(filepath.Join(avoRoot, "engine", "bin", "anyprofile-vmm")) {
+	if exists(filepath.Join(avoRoot, "engine", "bin", vmmBin)) {
 		engRoot = filepath.Join(avoRoot, "engine")
 	}
 	r := Runtime{
 		Root:         avoRoot,
-		VMM:          filepath.Join(engRoot, "bin", "anyprofile-vmm"),
+		VMM:          filepath.Join(engRoot, "bin", vmmBin),
 		View:         bundledOrEngineView(engRoot),
-		ADB:          filepath.Join(engRoot, "bin", "adb"),
+		ADB:          filepath.Join(engRoot, "bin", exeName("adb")),
 		GfxstreamDir: filepath.Join(engRoot, "gfxstream"),
 		ProfilesDir:  filepath.Join(engRoot, "profiles"),
 		LayersDir:    filepath.Join(engRoot, "layers"),
@@ -70,7 +86,7 @@ func Locate(avoRoot string) (Runtime, error) {
 		r.VMM,
 		r.View,
 		r.ADB,
-		filepath.Join(r.GfxstreamDir, "lib64", "libgfxstream_backend.dylib"),
+		filepath.Join(r.GfxstreamDir, "lib64", gfxstreamLibName()),
 	} {
 		if !exists(p) {
 			return r, errRuntimeMissing
@@ -92,13 +108,21 @@ func Locate(avoRoot string) (Runtime, error) {
 }
 
 func bundledOrEngineView(engRoot string) string {
+	viewBin := exeName("anyprofile-view")
 	if exe, err := os.Executable(); err == nil {
-		bundled := filepath.Join(filepath.Dir(exe), "..", "Resources", "anyprofile-view")
-		if exists(bundled) {
-			return bundled
+		if runtime.GOOS == "windows" {
+			bundled := filepath.Join(filepath.Dir(exe), viewBin)
+			if exists(bundled) {
+				return bundled
+			}
+		} else {
+			bundled := filepath.Join(filepath.Dir(exe), "..", "Resources", viewBin)
+			if exists(bundled) {
+				return bundled
+			}
 		}
 	}
-	return filepath.Join(engRoot, "bin", "anyprofile-view")
+	return filepath.Join(engRoot, "bin", viewBin)
 }
 
 func exists(p string) bool {

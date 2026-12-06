@@ -38,6 +38,10 @@ func (a *App) MobileAvailability() (service.MobileAvailability, error) {
 	return a.svc.MobileAvailability(), nil
 }
 
+func (a *App) SetMobileEngine(name string) error {
+	return a.must(func() error { return a.svc.SetMobileEngine(name) })
+}
+
 func (a *App) ListMobileDevices(f store.ProfileFilter) ([]service.MobileRow, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
