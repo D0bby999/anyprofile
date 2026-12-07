@@ -201,6 +201,8 @@ tool dùng tab agent dùng gần nhất, nếu chưa có thì dùng tab đang hi
 |---|---|
 | `list_profiles` | id, số thứ tự, tên, đang mở hay không, nền tảng, tag; lọc theo tên, tag, nền tảng, đang mở |
 | `open_profile` / `close_profile` | mở profile (có proxy, như bấm Open) và đợi sẵn sàng; đóng profile |
+| `show_profile` | chuyển profile đang chạy (kể cả headless) sang cửa sổ hiển thị thật |
+| `request_human` / `resume_from_human` | bàn giao profile cho người dùng xử lý CAPTCHA/2FA/đăng nhập (mở cửa sổ thật, khoá lệnh ghi của AI, hiện banner trong AnyProfile và đợi người dùng bấm Xong) |
 | `list_tabs`, `open_tab`, `close_tab` | các tab; mở tab mới tới một địa chỉ; đóng một tab |
 | `navigate` | đi tới địa chỉ, hoặc lùi, tiến, tải lại; đợi trang tải xong |
 | `snapshot` | trang dưới dạng dàn ý vai trò và tên, gồm cả nội dung iframe; phần tử bấm được có `[ref=eN]` (trong iframe: `eNfK`); `mode=interactive` chỉ giữ dòng có ref |
@@ -208,7 +210,7 @@ tool dùng tab agent dùng gần nhất, nếu chưa có thì dùng tab đang hi
 | `click`, `type` | thao tác theo `ref`, hoặc theo `target` (xem bên dưới) |
 | `hover`, `double_click`, `right_click` | rê chuột, nhấp đúp, nhấp chuột phải |
 | `drag` | kéo từ `fromRef` sang `toRef`, hoặc giữa hai toạ độ |
-| `captcha_check` | báo trang có CAPTCHA/unusual traffic; **không giải** |
+| `captcha_check` | báo trang có CAPTCHA/unusual traffic (`iframe` hoặc trang chặn); **không giải** |
 | `click_text` | bấm phần tử duy nhất có chữ hiển thị khớp; nhiều kết quả thì báo ứng viên |
 | `press_key`, `scroll` | thao tác theo `ref` |
 | `select_option` | chọn một mục của ô thả xuống gốc (`<select>`); bấm vào ô đó sẽ mở danh sách của hệ điều hành, agent không với tới |
@@ -243,6 +245,15 @@ Target sống qua lần render lại; `ref` chỉ đúng cho tới lần `snapsh
 
 Giới hạn: `snapshot` và `read_page` trả tối đa 40.000 ký tự, `response_body` tối đa 200 KB. Phần bị cắt có ghi
 `offset` để đọc tiếp. Body nhị phân (ảnh, video) chỉ báo loại và kích thước.
+
+### Bàn giao cho người dùng (HITL: CAPTCHA, 2FA, đăng nhập)
+
+AnyProfile không giải hay vượt CAPTCHA. Thay vào đó, agent nên phối hợp theo luồng **Human-in-the-Loop (HITL)** chuẩn:
+
+1. **Form thường có kèm ô reCAPTCHA / hCaptcha / Turnstile (`CAPTCHA (iframe)`):** Agent điền sẵn toàn bộ các ô thông tin bình thường (tên, email, URL, dropdown, checkbox điều khoản...), **không** bấm vào khung CAPTCHA.
+2. **Gọi `request_human`:** Truyền `profile` và `reason` ngắn gọn (ví dụ: `"Tick reCAPTCHA và bấm Submit"`). AnyProfile sẽ tự đưa cửa sổ trình duyệt thật lên trước, khoá mọi lệnh ghi (`click`, `type`, `navigate`...) để AI và người dùng không tranh chuột, đồng thời hiện banner vàng ngay trên cùng app.
+3. **Trang chặn toàn màn hình (`url` / `text` như Cloudflare / Google `/sorry/`):** Gọi `request_human` ngay lập tức, không lặp lại.
+4. **Nhận lại quyền điều khiển:** Khi người dùng xử lý xong và bấm **Xong, trả lại cho AI** trên banner (hoặc xác nhận qua chat để agent gọi `resume_from_human`), agent chụp lại `snapshot` mới và chạy tiếp trên đúng phiên/cookie đó.
 
 ## Quản lý profile (tuỳ chọn)
 
