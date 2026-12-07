@@ -1079,6 +1079,13 @@ export const en = {
     clearDataBody: 'Logs out and wipes local app data while keeping the APK installed, and assigns a fresh Android ID.',
     dataCleared: (name: string) => `Reset data and Android ID for ${name}.`,
   },
+  handoff: {
+    region: 'Human takeover requests',
+    title: (name: string) => `AI paused for ${name}`,
+    focus: 'Focus window',
+    done: 'Done, hand back',
+    cancel: 'Cancel handoff',
+  },
 }
 
 export type Messages = typeof en

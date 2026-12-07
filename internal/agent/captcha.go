@@ -20,10 +20,10 @@ func (b *Browser) Challenge(ctx context.Context, id string) (string, error) {
 		if (u.includes('/sorry/') || u.includes('captcha')) return 'url';
 		for (const f of document.querySelectorAll('iframe')) {
 			const s = (f.src || '').toLowerCase();
-			if (s.includes('recaptcha') || s.includes('hcaptcha') || s.includes('turnstile')) return 'iframe';
+			if (s.includes('recaptcha') || s.includes('hcaptcha') || s.includes('turnstile') || s.includes('challenges.cloudflare.com')) return 'iframe';
 		}
 		const t = (document.body ? document.body.innerText : '').toLowerCase();
-		if (t.includes('unusual traffic') || t.includes('not a robot')) return 'text';
+		if (t.includes('unusual traffic') || t.includes('not a robot') || t.includes('verify you are human')) return 'text';
 		return '';
 	})()`, &reason)
 	if err != nil {

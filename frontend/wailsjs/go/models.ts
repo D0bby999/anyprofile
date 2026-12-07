@@ -1,3 +1,28 @@
+export namespace api {
+	
+	export class Handoff {
+	    profileId: string;
+	    profileName: string;
+	    reason: string;
+	    url?: string;
+	    startedAt: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Handoff(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.profileId = source["profileId"];
+	        this.profileName = source["profileName"];
+	        this.reason = source["reason"];
+	        this.url = source["url"];
+	        this.startedAt = source["startedAt"];
+	    }
+	}
+
+}
+
 export namespace engine {
 	
 	export class Status {

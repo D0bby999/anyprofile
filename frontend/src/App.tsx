@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Api, main, onDataChanged, onMenu, onProEvent, service } from './api'
+import { Api, api, main, onDataChanged, onMenu, onProEvent, service } from './api'
 import { catalogs, language, setLanguage, t, type Language } from './i18n'
 import { applyTheme, readTheme, type ThemeChoice } from './lib/theme'
 import { useProfiles } from './hooks/use-profiles'
@@ -26,6 +26,7 @@ import { CommandPalette, type Command } from './components/command-palette'
 import { ShortcutSheet } from './components/shortcut-sheet'
 import { useToast } from './components/toast'
 import { UpdateDialog } from './components/update-dialog'
+import { HandoffBanner } from './components/handoff-banner'
 import { registerShortcuts } from './lib/shortcuts'
 import { errorText } from './lib/format'
 
@@ -53,6 +54,7 @@ export default function App() {
   const [proxyCount, setProxyCount] = useState(0)
   const [apkCount, setApkCount] = useState(0)
   const [pro, setPro] = useState<service.ProStatus | null>(null)
+  const [handoffs, setHandoffs] = useState<api.Handoff[]>([])
   const [theme, setTheme] = useState<ThemeChoice>(readTheme())
   const [lang, setLang] = useState<Language>(language)
   const [defaults, setDefaults] = useState<service.Defaults>(service.Defaults.createFrom({ site: 'other', proxy: 'auto', onOpen: 'start' }))
@@ -95,6 +97,9 @@ export default function App() {
   useEffect(() => { Api.ProStatus().then(setPro).catch(() => {}) }, [])
   useEffect(() => onDataChanged(['pro'], () => { Api.ProStatus().then(setPro).catch(() => {}) }), [])
   useEffect(() => onProEvent(() => { Api.ProStatus().then(setPro).catch(() => {}) }), [])
+  const refreshHandoffs = () => { Api.ActiveHandoffs().then((h) => setHandoffs(h ?? [])).catch(() => {}) }
+  useEffect(refreshHandoffs, [])
+  useEffect(() => onDataChanged(['handoff'], refreshHandoffs), [])
 
   const counts = useMemo(() => countProfiles(profiles.rows), [profiles.rows])
 
@@ -223,6 +228,7 @@ export default function App() {
         engineLabel={defaultEngine ? (engineReady ? t.engines.ready(engineName, defaultEngine.version) : t.engines.missing(engineName)) : ''}
         onNavigate={navigate} onNewProfile={createForCurrentTab} onOpenUpdate={() => setUpdateDialogOpen(true)} />
       <main className="main">
+        <HandoffBanner handoffs={handoffs} onChanged={refreshHandoffs} onError={(e) => toast.error(errorText(e))} />
         {page === 'profiles' && (
           <ProfilesPage rows={profiles.rows} sites={sites} view={view} engineReady={engines === null || engineReady}
             fileVaultOn={fileVaultOn} error={profiles.error} setError={profiles.setError} reload={profiles.reload}

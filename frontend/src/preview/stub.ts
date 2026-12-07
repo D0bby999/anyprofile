@@ -440,6 +440,19 @@ Highlights:
   MaxConcurrentLaunches: async () => 0,
   SetMaxConcurrentLaunches: async () => {},
   AgentProfiles: async () => [],
+  ActiveHandoffs: async () => {
+    const q = new URLSearchParams(location.search)
+    if (q.get('handoff') !== '1') return []
+    return [{
+      profileId: 'p1',
+      profileName: 'Affiliate Kinsta #1',
+      reason: 'Solve the reCAPTCHA checkbox on Kinsta affiliate signup',
+      url: 'https://kinsta.com/affiliates/',
+      startedAt: Date.now() - 12_000,
+    }]
+  },
+  CompleteHandoff: async () => {},
+  CancelHandoff: async () => {},
   ListExtensions: async () => [],
   APIStatus: async () => ({ enabled: false, port: 0, running: false }),
   Storage: async () => ({

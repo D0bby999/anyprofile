@@ -535,6 +535,7 @@ func (a *App) restartAPI() {
 	srv.ProRecipes = pro.Recipes(a.svc.Dirs.Pro())
 	srv.Traces = filepath.Join(a.svc.Dirs.Logs(), "traces")
 	srv.Flows = filepath.Join(filepath.Dir(a.svc.Dirs.Uploads()), "flows")
+	srv.OnHandoff = func() { runtime.EventsEmit(a.ctx, "data:changed", "handoff") }
 	if a.svc.Mobile != nil {
 		srv.Mobile = apiMobile{a.svc}
 		srv.APK = apiAPK{a.svc}
@@ -569,12 +570,55 @@ func (a *App) AgentProfiles() ([]string, error) {
 	return a.agent.Active(), nil
 }
 
+// ActiveHandoffs lists profiles currently paused for human takeover (CAPTCHA, 2FA, login).
+func (a *App) ActiveHandoffs() ([]api.Handoff, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	a.api.mu.Lock()
+	srv := a.api.srv
+	a.api.mu.Unlock()
+	if srv == nil {
+		return []api.Handoff{}, nil
+	}
+	return srv.Handoffs(), nil
+}
+
+// CompleteHandoff signals that the user finished the manual step and hands control back to the agent.
+func (a *App) CompleteHandoff(profileID string) error {
+	return a.must(func() error {
+		a.api.mu.Lock()
+		srv := a.api.srv
+		a.api.mu.Unlock()
+		if srv != nil {
+			srv.ResolveHandoff(profileID, false, "")
+		}
+		return nil
+	})
+}
+
+// CancelHandoff aborts the pending human takeover and tells the agent to stop the step.
+func (a *App) CancelHandoff(profileID string) error {
+	return a.must(func() error {
+		a.api.mu.Lock()
+		srv := a.api.srv
+		a.api.mu.Unlock()
+		if srv != nil {
+			srv.ResolveHandoff(profileID, true, "")
+		}
+		return nil
+	})
+}
+
 func (a *App) releaseLease(key string) {
 	a.api.mu.Lock()
 	srv := a.api.srv
 	a.api.mu.Unlock()
 	if srv != nil {
 		srv.ReleaseLease(key)
+		if id, ok := strings.CutPrefix(key, "profile:"); ok {
+			srv.ResolveHandoff(id, true, "profile closed")
+		}
 	}
 }
 

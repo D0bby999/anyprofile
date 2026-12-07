@@ -86,8 +86,11 @@ type Server struct {
 	Traces string
 	// Flows is where cached self-healing replay flows are stored; "" disables flow persistence.
 	Flows   string
-	traceMu sync.Mutex
-	leases  leaseStore
+	traceMu   sync.Mutex
+	leases    leaseStore
+	handoffs  handoffStore
+	// OnHandoff fires whenever a human-in-the-loop takeover starts or finishes.
+	OnHandoff func()
 }
 
 func New(b Backend, log *slog.Logger, port int, token string) *Server {

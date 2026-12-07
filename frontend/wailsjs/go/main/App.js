@@ -14,6 +14,10 @@ export function APKHostStatus() {
   return window['go']['main']['App']['APKHostStatus']();
 }
 
+export function ActiveHandoffs() {
+  return window['go']['main']['App']['ActiveHandoffs']();
+}
+
 export function AddAPK(arg1) {
   return window['go']['main']['App']['AddAPK'](arg1);
 }
@@ -28,6 +32,14 @@ export function AddProxy(arg1) {
 
 export function AddTagMany(arg1, arg2) {
   return window['go']['main']['App']['AddTagMany'](arg1, arg2);
+}
+
+export function CancelHandoff(arg1) {
+  return window['go']['main']['App']['CancelHandoff'](arg1);
+}
+
+export function CompleteHandoff(arg1) {
+  return window['go']['main']['App']['CompleteHandoff'](arg1);
 }
 
 export function AgentProfiles() {

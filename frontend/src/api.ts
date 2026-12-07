@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The only module that touches the generated Wails bindings.
 export * as Api from '../wailsjs/go/main/App'
-export { engine, main, mobile, service, site, store, netproxy } from '../wailsjs/go/models'
+export { api, engine, main, mobile, service, site, store, netproxy } from '../wailsjs/go/models'
 import { EventsOn } from '../wailsjs/runtime/runtime'
 import { BrowserOpenURL, ClipboardSetText } from '../wailsjs/runtime/runtime'
 import { debounce } from './lib/debounce'
 
 export type LaunchInfo = { profileId: string; state: string; mode?: string; pid: number; cdpPort: number; error: string }
 export type EngineProgress = { engine: string; version?: string; done: number; total: number }
-export type DataKind = 'profiles' | 'proxies' | 'sites' | 'settings' | 'snapshots' | 'extensions' | 'update' | 'agent' | 'engines' | 'pro' | 'mobile' | 'apk'
+export type DataKind = 'profiles' | 'proxies' | 'sites' | 'settings' | 'snapshots' | 'extensions' | 'update' | 'agent' | 'handoff' | 'engines' | 'pro' | 'mobile' | 'apk'
 
 /** Write to the OS clipboard; navigator.clipboard may be blocked in the WebView. */
 export const copyText = (s: string) => ClipboardSetText(s)

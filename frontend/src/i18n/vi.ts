@@ -1080,4 +1080,11 @@ export const vi: Messages = {
     clearDataBody: 'Đăng xuất và xóa dữ liệu cục bộ của app (giữ nguyên gói cài đặt), đồng thời đổi mới Android ID.',
     dataCleared: (name: string) => `Đã reset dữ liệu và Android ID cho ${name}.`,
   },
+  handoff: {
+    region: 'Yêu cầu thao tác tay',
+    title: (name: string) => `AI đang chờ bạn trên ${name}`,
+    focus: 'Mở cửa sổ',
+    done: 'Xong, trả lại cho AI',
+    cancel: 'Huỷ bàn giao',
+  },
 }
