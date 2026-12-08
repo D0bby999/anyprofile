@@ -1,16 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Headless feasibility check for the profile-seeded canvas readback noise:
-// two seeds must collide without the switch and differ with it, and the same
-// profile must keep its canvas when reopened. Also reports how much of the
-// bitmap the noise moves, so a large or alpha-changing perturbation is visible
-// before any detector run.
-//
-//   ANYBROWSER_NO_SANDBOX=1 node tools/bench/canvas-probe.mjs \
-//     --binary <Chromium> --seed-a <16hex> --seed-b <16hex> [--out result.json]
-//
-// The browser sandbox stays on unless ANYBROWSER_NO_SANDBOX=1 (agent sandboxes
-// that block seatbelt). Headless uses SwiftShader, so this proves the mechanism,
-// not the native GPU rendering; detector deltas still need a headed run.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -41,8 +29,6 @@ export function canvasVerdict({ plainA, plainB, plainReopen, noiseA, noiseB, noi
   };
 }
 
-// pixelStats keeps the magnitude honest: a change that touches alpha, or moves
-// a channel by more than one, is not the subtle ±1 readback the patch claims.
 export function pixelStats(plain, noisy) {
   if (plain.length !== noisy.length || plain.length % 4) throw new Error('pixel buffers must be RGBA and the same size');
   let changed = 0, max = 0, sum = 0, alpha = 0;
@@ -90,9 +76,9 @@ async function launch({ binary, seed, noise, dir }) {
     ws.close();
     return reply.result.result.value;
   } finally {
-    try { child.kill('SIGTERM'); } catch { /* gone */ }
+    try { child.kill('SIGTERM'); } catch {   }
     await new Promise(r => setTimeout(r, 800));
-    try { child.kill('SIGKILL'); } catch { /* gone */ }
+    try { child.kill('SIGKILL'); } catch {   }
   }
 }
 

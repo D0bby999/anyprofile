@@ -21,8 +21,6 @@ function previewLine(notes: string, version: string): string {
   return ''
 }
 
-/** Settings -> Version: running version, last check timestamp, and update controls.
- *  checkToken changes when the menu bar or command palette asks to check for updates. */
 export function UpdateSettings({ openProfiles, checkToken = 0 }: { openProfiles: number; checkToken?: number }) {
   const [st, setSt] = useUpdate()
   const [busy, setBusy] = useState<'' | 'check' | 'install'>('')

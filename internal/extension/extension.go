@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package extension unpacks a browser extension (a folder, a .zip or a .crx)
-// into the library and reads its manifest.
 package extension
 
 import (
@@ -19,7 +17,6 @@ import (
 	"strings"
 )
 
-// Limits keep a broken or hostile archive from filling the disk.
 const (
 	maxBytes = 100 << 20
 	maxFiles = 10000
@@ -27,14 +24,11 @@ const (
 
 var ErrNoManifest = errors.New("no valid manifest.json")
 
-// Manifest is the part of manifest.json the app shows.
 type Manifest struct {
 	Name    string
 	Version string
 }
 
-// Unpack copies or extracts src into dst (which must not exist yet) and
-// returns the manifest. dst is removed again on any error.
 func Unpack(src, dst string) (m Manifest, err error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return m, err
@@ -59,7 +53,6 @@ func Unpack(src, dst string) (m Manifest, err error) {
 	if err != nil {
 		return m, err
 	}
-	// A zip made by zipping the folder has it one level down.
 	if _, e := os.Stat(filepath.Join(dst, "manifest.json")); errors.Is(e, fs.ErrNotExist) {
 		if err := hoistSingleDir(dst); err != nil {
 			return m, err
@@ -68,8 +61,6 @@ func Unpack(src, dst string) (m Manifest, err error) {
 	return ReadManifest(dst)
 }
 
-// ReadManifest reads name and version, resolving a __MSG_x__ name from the
-// default locale.
 func ReadManifest(dir string) (Manifest, error) {
 	var raw struct {
 		ManifestVersion int    `json:"manifest_version"`
@@ -123,7 +114,6 @@ func extractFile(src, dst string) error {
 	var total int64
 	for _, f := range zr.File {
 		name := path.Clean(strings.ReplaceAll(f.Name, `\`, "/"))
-		// A colon is a drive ("C:/x") or a hidden data stream ("a:b") on Windows.
 		if name == "." || strings.HasPrefix(name, "../") || name == ".." || path.IsAbs(name) || strings.Contains(name, ":") {
 			return fmt.Errorf("unsafe path %q in the archive", f.Name)
 		}
@@ -169,7 +159,6 @@ func writeLimited(f *zip.File, target string, left int64) (int64, error) {
 	return n, err
 }
 
-// stripCRX drops the CRX2 or CRX3 header in front of the zip.
 func stripCRX(b []byte) ([]byte, error) {
 	if len(b) < 16 {
 		return nil, errors.New("truncated crx file")
@@ -218,7 +207,6 @@ func copyDir(src, dst string) error {
 	})
 }
 
-// hoistSingleDir moves the content of dst/<only dir> up into dst.
 func hoistSingleDir(dst string) error {
 	es, err := os.ReadDir(dst)
 	if err != nil {

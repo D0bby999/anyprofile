@@ -16,14 +16,11 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// Profiles opened together, in whatever order they finish starting, get
-// their windows laid out in the order the list asks for, without coming to
-// the front.
 func TestArrangeFollowsTheListOrder(t *testing.T) {
 	r := newAnyBrowserRig(t)
 	l := r.launcher(t)
-	l.Capture = true                                       // the pipe, as in the app
-	l.log = slog.New(slog.NewTextHandler(testLog{t}, nil)) // why a window was not placed
+	l.Capture = true
+	l.log = slog.New(slog.NewTextHandler(testLog{t}, nil))
 	ids := make([]string, 4)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("arr%d", i)
@@ -50,9 +47,6 @@ func TestArrangeFollowsTheListOrder(t *testing.T) {
 			l.Stop(id)
 		}
 	}()
-	// Below the menu bar: macOS refuses to place a window above it (30 pt on
-	// current macOS), so an area starting at 25 would be clamped and the test
-	// would measure the window server, not the grid.
 	area := Rect{0, 60, 1600, 900}
 	screenArea = func() (Rect, bool) { return area, true }
 	defer func() { screenArea = workArea }()
@@ -85,7 +79,6 @@ func TestArrangeFollowsTheListOrder(t *testing.T) {
 	}
 }
 
-// testLog writes the launcher's log into the test's.
 type testLog struct{ t *testing.T }
 
 func (w testLog) Write(b []byte) (int, error) {

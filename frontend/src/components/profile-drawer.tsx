@@ -38,13 +38,10 @@ type Props = {
   onStartAgent?: (id: string) => void
   onFocus?: (id: string) => void
   onStop: (id: string) => void
-  /** An AI agent is driving this profile now. */
   agent?: boolean
-  /** Opens Settings at a block, by its element id. */
   onOpenSettings?: (id?: string) => void
 }
 
-/** Everything about one profile, edited in place next to the table. */
 export function ProfileDrawer({ row, sites, knownTags, onClose, onStart, onStartAgent, onFocus, onStop, agent, onOpenSettings }: Props) {
   const toast = useToast()
   const confirm = useConfirm()
@@ -199,7 +196,6 @@ export function ProfileDrawer({ row, sites, knownTags, onClose, onStart, onStart
   )
 }
 
-/** Cookies in and out of the profile, for taking over an account without signing in again. */
 function CookieGroup({ row, sites }: { row: service.ProfileRow; sites: Site[] }) {
   const c = useCookieActions(row, sites)
   return (

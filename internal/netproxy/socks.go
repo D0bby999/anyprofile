@@ -14,23 +14,17 @@ import (
 	"time"
 )
 
-// SOCKSRelay is an unauthenticated SOCKS5 proxy on 127.0.0.1 that forwards
-// every CONNECT through one upstream with credentials, as Relay does for
-// HTTP. A mobile device reaches it over adb reverse and never sees the
-// password. Only CONNECT is served: UDP ASSOCIATE and BIND are refused, so
-// UDP has no way out.
 type SOCKSRelay struct {
 	up Upstream
 	ln net.Listener
 
 	mu    sync.Mutex
 	conns map[net.Conn]struct{}
-	first chan struct{} // closed at the first CONNECT that reached the upstream
+	first chan struct{}
 	once  sync.Once
 	wg    sync.WaitGroup
 }
 
-// StartSOCKS listens on 127.0.0.1:port (0 picks a free port).
 func StartSOCKS(up Upstream, port int) (*SOCKSRelay, error) {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
@@ -44,7 +38,6 @@ func StartSOCKS(up Upstream, port int) (*SOCKSRelay, error) {
 
 func (r *SOCKSRelay) Port() int { return r.ln.Addr().(*net.TCPAddr).Port }
 
-// Used is closed once a connection has gone through: the device's tunnel works.
 func (r *SOCKSRelay) Used() <-chan struct{} { return r.first }
 
 func (r *SOCKSRelay) Close() error {
@@ -104,7 +97,6 @@ var errSOCKS = errors.New("socks: bad request")
 func (r *SOCKSRelay) handle(c net.Conn) {
 	c.SetDeadline(time.Now().Add(30 * time.Second))
 	br := bufio.NewReader(c)
-	// Greeting: only "no authentication" is offered back.
 	var hdr [2]byte
 	if _, err := io.ReadFull(br, hdr[:]); err != nil || hdr[0] != socksVer {
 		return
@@ -147,12 +139,9 @@ func (r *SOCKSRelay) handle(c net.Conn) {
 	}
 	r.once.Do(func() { close(r.first) })
 	c.SetDeadline(time.Time{})
-	// br may hold bytes the client sent right after its request.
 	pipe(&bufConn{Conn: c, r: br}, out)
 }
 
-// readRequest reads a SOCKS5 request: the target as host:port, the command,
-// and a reply code when the request cannot be served.
 func readRequest(br *bufio.Reader) (target string, cmd byte, rep byte) {
 	var h [4]byte
 	if _, err := io.ReadFull(br, h[:]); err != nil || h[0] != socksVer {
@@ -192,7 +181,6 @@ func readRequest(br *bufio.Reader) (target string, cmd byte, rep byte) {
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(p[:])))), h[1], repSucceeded
 }
 
-// reply answers with a zero bind address; clients do not use it for CONNECT.
 func reply(c net.Conn, rep byte) error {
 	_, err := c.Write([]byte{socksVer, rep, 0, atypIPv4, 0, 0, 0, 0, 0, 0})
 	return err

@@ -20,7 +20,6 @@ type Props = {
   onError: (msg: string) => void
 }
 
-/** The "⋯" menu on each row: mode actions, edit, duplicate, account copies and trash. */
 export function RowMenu({ row, sites, onStart, onStartAgent, onEdit, onDuplicate, onTrash, onMessage, onError }: Props) {
   const [open, setOpen] = useState(false)
   const cookies = useCookieActions(row, sites)
@@ -31,8 +30,6 @@ export function RowMenu({ row, sites, onStart, onStartAgent, onEdit, onDuplicate
     void fn()
   }
 
-  // One set of copy items per platform with an account; named by platform
-  // when the profile has more than one.
   const accounts = (row.accounts ?? []).filter((a) => row.sites.includes(a.site) && (a.login || a.hasPassword || a.hasTotp))
   const named = (label: string, site: string) => accounts.length > 1 ? `${label} · ${siteById(sites, site).name}` : label
 

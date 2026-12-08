@@ -17,30 +17,25 @@ import (
 	"time"
 )
 
-// Exit is where an upstream proxy leaves onto the internet, measured through it.
 type Exit struct {
-	IP        string   `json:"ip"`
-	Country   string   `json:"country"`
-	City      string   `json:"city"`
-	Timezone  string   `json:"timezone"`
-	Lat       *float64 `json:"lat"`
-	Lon       *float64 `json:"lon"`
-	LatencyMs int64    `json:"latencyMs"`
-	Rotating  bool     `json:"rotating"` // the exit IP changed between probes
-	// IPv6 is the address sites with IPv6 see, when it is not IP (some
-	// residential pools leave through an IPv6 in another city), and where it is.
-	IPv6         string `json:"ipv6"`
-	IPv6Timezone string `json:"ipv6Timezone"`
-	Source       string `json:"source"`
+	IP           string   `json:"ip"`
+	Country      string   `json:"country"`
+	City         string   `json:"city"`
+	Timezone     string   `json:"timezone"`
+	Lat          *float64 `json:"lat"`
+	Lon          *float64 `json:"lon"`
+	LatencyMs    int64    `json:"latencyMs"`
+	Rotating     bool     `json:"rotating"`
+	IPv6         string   `json:"ipv6"`
+	IPv6Timezone string   `json:"ipv6Timezone"`
+	Source       string   `json:"source"`
 }
 
-// Geo lookups always go through the proxy (never from the real IP) and always
-// verify TLS. Overridable in tests.
 var (
 	ipinfoURL = "https://ipinfo.io/json"
 	ipwhoURL  = "https://ipwho.is/"
 	ipifyURL  = "https://api.ipify.org"
-	ip64URL   = "https://api64.ipify.org" // answers over IPv6 when the exit has one
+	ip64URL   = "https://api64.ipify.org"
 	ipinfoAt  = "https://ipinfo.io/%s/json"
 )
 
@@ -55,8 +50,6 @@ func clientVia(up Upstream, keepAlive bool) *http.Client {
 	}
 }
 
-// Check measures the exit of up: GeoIP from ipinfo (ipwho.is as fallback),
-// a normalized timezone, latency, and whether the IP rotates between connections.
 func Check(ctx context.Context, up Upstream) (Exit, error) {
 	t0 := time.Now()
 	e, err := geoIPInfo(ctx, clientVia(up, true))
@@ -75,9 +68,6 @@ func Check(ctx context.Context, up Upstream) (Exit, error) {
 	e.LatencyMs = time.Since(t0).Milliseconds()
 	e.Timezone = NormalizeTimezone(e.Country, e.Timezone)
 
-	// Measure IPv6 and two fresh connections in parallel so a check finishes in
-	// two round-trips instead of four: a sticky proxy keeps its IP, a rotating
-	// one does not.
 	fresh := clientVia(up, false)
 	var (
 		wg       sync.WaitGroup
@@ -102,9 +92,6 @@ func Check(ctx context.Context, up Upstream) (Exit, error) {
 	return e, nil
 }
 
-// otherIPv6 asks a dual-stack site which address the proxy uses; when that is
-// an IPv6 other than ip4 it is looked up, through the proxy too. Best effort:
-// any failure leaves both empty.
 func otherIPv6(ctx context.Context, c *http.Client, ip4 string) (string, string) {
 	ip, err := getText(ctx, c, ip64URL)
 	if err != nil || !strings.Contains(ip, ":") || ip == ip4 {

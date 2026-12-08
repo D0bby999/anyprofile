@@ -26,26 +26,20 @@ import (
 	"strings"
 )
 
-// apiState holds the running local API server, if any.
 type apiState struct {
 	mu  sync.Mutex
 	srv *api.Server
-	err string // why the last start failed, for Settings
+	err string
 }
 
-// APIStatus is the Settings view of the local API.
 type APIStatus struct {
 	service.APISettings
 	Running bool   `json:"running"`
 	Error   string `json:"error"`
 }
 
-// apiBackend lets the API drive the service without knowing about Wails.
 type apiBackend struct{ svc *service.Service }
 
-// ResolveSecret implements api.VaultResolver so MCP agents can type stored
-// account logins, passwords, or live 2FA TOTP codes via vault:/totp: placeholders
-// without ever exposing raw secrets into the LLM context.
 func (b apiBackend) ResolveSecret(profileID, site, field string) (string, error) {
 	p, err := b.svc.Store.GetProfile(profileID)
 	if err != nil {
@@ -112,7 +106,7 @@ func (b apiBackend) StartHeadless(ctx context.Context, id string, devtools bool)
 func (b apiBackend) Pipe(id string) (agent.Conn, bool) {
 	c, ok := b.svc.Launcher.Conn(id)
 	if !ok {
-		return nil, false // a nil *cdppipe.Conn must not become a non-nil agent.Conn
+		return nil, false
 	}
 	return c, true
 }
@@ -130,7 +124,6 @@ func (b apiBackend) Show(id string) error {
 	return nil
 }
 
-// apiMobile lets agents drive mobile devices through the service.
 type apiMobile struct{ svc *service.Service }
 
 func (m apiMobile) MobileDevices() ([]api.MobileDevice, error) {
@@ -381,7 +374,6 @@ func (m apiMobile) PurgeMobile(ctx context.Context, ref, confirm string) error {
 	return m.svc.PurgeMobileDevice(ctx, d.ID)
 }
 
-// apiAPK lets AI agents drive and manage standalone APKs through the service.
 type apiAPK struct{ svc *service.Service }
 
 func (a apiAPK) toAPIAPK(rec store.MobileAPK, countries map[string]string, running bool) api.APKApp {
@@ -447,7 +439,6 @@ func (a apiAPK) RotateAPK(ctx context.Context, pkg, orientation string) (bool, e
 	case "portrait":
 		return false, a.svc.SetAPKOrientation(pkg, "portrait")
 	default:
-		// Toggle based on current foreground screen geometry if available.
 		landscape := true
 		if c, err := a.svc.APKControl(pkg); err == nil {
 			if st, serr := c.CurrentApp(ctx); serr == nil && st.Orientation == "landscape" {
@@ -508,7 +499,6 @@ func (a apiAPK) DeleteAPK(ctx context.Context, pkg string, uninstall bool) error
 	return a.svc.DeleteAPK(ctx, pkg, uninstall)
 }
 
-// restartAPI stops the server and starts it again when Settings has it on.
 func (a *App) restartAPI() {
 	defer a.updateTray()
 	a.api.mu.Lock()
@@ -548,7 +538,6 @@ func (a *App) restartAPI() {
 	a.api.srv = srv
 }
 
-// OpenAgentFolder shows the uploads or recipes folder in Finder or Explorer.
 func (a *App) OpenAgentFolder(which string) error {
 	return a.must(func() error {
 		dir := a.svc.Dirs.Uploads()
@@ -562,7 +551,6 @@ func (a *App) OpenAgentFolder(which string) error {
 	})
 }
 
-// AgentProfiles lists the profiles an AI agent is driving now.
 func (a *App) AgentProfiles() ([]string, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
@@ -570,7 +558,6 @@ func (a *App) AgentProfiles() ([]string, error) {
 	return a.agent.Active(), nil
 }
 
-// ActiveHandoffs lists profiles currently paused for human takeover (CAPTCHA, 2FA, login).
 func (a *App) ActiveHandoffs() ([]api.Handoff, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
@@ -584,7 +571,6 @@ func (a *App) ActiveHandoffs() ([]api.Handoff, error) {
 	return srv.Handoffs(), nil
 }
 
-// CompleteHandoff signals that the user finished the manual step and hands control back to the agent.
 func (a *App) CompleteHandoff(profileID string) error {
 	return a.must(func() error {
 		a.api.mu.Lock()
@@ -597,7 +583,6 @@ func (a *App) CompleteHandoff(profileID string) error {
 	})
 }
 
-// CancelHandoff aborts the pending human takeover and tells the agent to stop the step.
 func (a *App) CancelHandoff(profileID string) error {
 	return a.must(func() error {
 		a.api.mu.Lock()
@@ -639,7 +624,6 @@ func (a *App) SetAPISettings(s service.APISettings) (APIStatus, error) {
 	return a.APIStatus()
 }
 
-// CopyAPIToken puts the token on the clipboard; it never reaches the web UI.
 func (a *App) CopyAPIToken() error {
 	return a.must(func() error {
 		tok, err := a.svc.APIToken()
@@ -650,9 +634,6 @@ func (a *App) CopyAPIToken() error {
 	})
 }
 
-// CopyMCPSetup copies what connects client (an AI agent: claude, codex,
-// gemini…) to the MCP endpoint, token included; the clipboard is cleared
-// after 90 s like the token.
 func (a *App) CopyMCPSetup(client string) error {
 	return a.must(func() error {
 		tok, err := a.svc.APIToken()
@@ -667,7 +648,6 @@ func (a *App) CopyMCPSetup(client string) error {
 	})
 }
 
-// NewAPIToken replaces the token, restarts the server with it and copies it.
 func (a *App) NewAPIToken() error {
 	return a.must(func() error {
 		tok, err := a.svc.NewAPIToken()
@@ -679,8 +659,6 @@ func (a *App) NewAPIToken() error {
 	})
 }
 
-// copySecret puts text on the clipboard and clears it after 90 s if it is
-// still there.
 func copySecret(ctx context.Context, text string) error {
 	if err := runtime.ClipboardSetText(ctx, text); err != nil {
 		return err
@@ -696,7 +674,6 @@ func copySecret(ctx context.Context, text string) error {
 
 func revealFolder(dir string) error {
 	if goruntime.GOOS == "windows" {
-		// explorer.exe exits 1 even when it opened the folder.
 		exec.Command("explorer", dir).Run()
 		return nil
 	}

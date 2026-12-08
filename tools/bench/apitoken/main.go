@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// apitoken prints the local API token of an installed AnyProfile, read from its
-// secrets vault. Developer tool: it exists so a bench run can drive the real
-// application instead of a copy of its launcher. The token is a secret; print
-// it into a variable, never into a log or a transcript.
 package main
 
 import (

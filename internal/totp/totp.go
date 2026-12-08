@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package totp computes RFC 6238 codes (HMAC-SHA1, 6 digits, 30 s), the
-// kind every major platform's authenticator setup uses.
 package totp
 
 import (
@@ -20,8 +18,6 @@ const Period = 30
 
 var ErrInvalid = errors.New("not a valid authenticator secret")
 
-// ParseSecret accepts a base32 secret (spaces, dashes, lowercase and padding
-// allowed) or an otpauth://totp/ link, and returns the raw key.
 func ParseSecret(s string) ([]byte, error) {
 	s = strings.TrimSpace(s)
 	if strings.HasPrefix(strings.ToLower(s), "otpauth://") {
@@ -49,7 +45,6 @@ func ParseSecret(s string) ([]byte, error) {
 	return key, nil
 }
 
-// Code returns the 6-digit code at t and how many seconds it stays valid.
 func Code(key []byte, t time.Time) (string, int) {
 	var msg [8]byte
 	binary.BigEndian.PutUint64(msg[:], uint64(t.Unix())/Period)

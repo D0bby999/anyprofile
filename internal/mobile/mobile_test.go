@@ -20,7 +20,6 @@ func newManager(t *testing.T) (*Manager, *fakeDriver, *memLaunches) {
 	return NewManager(f, st, slog.New(slog.NewTextHandler(io.Discard, nil)), nil), f, st
 }
 
-// waitState polls until the device reaches want; a watcher goroutine sets it.
 func waitState(t *testing.T, m *Manager, id string, want State) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
@@ -128,7 +127,6 @@ func TestStopsByItself(t *testing.T) {
 	}
 }
 
-// A run's late watcher must not mark the next run of the same device stopped.
 func TestRestartAfterStop(t *testing.T) {
 	m, _, _ := newManager(t)
 	ctx := context.Background()

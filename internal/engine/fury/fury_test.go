@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Fury runs on macOS only (see engines_windows.go).
-
 //go:build darwin
 
 package fury
@@ -26,7 +24,6 @@ import (
 	"github.com/ulikunitz/xz"
 )
 
-// configBinForTest is the helper built by `make fury-config`.
 func configBinForTest(t *testing.T) string {
 	p, _ := filepath.Abs("../../../tools/fury-config/target/release/fury-config")
 	if _, err := os.Stat(p); err != nil {
@@ -48,8 +45,6 @@ func fakeCore(t *testing.T, binary string) []byte {
 	return buf.Bytes()
 }
 
-// serveCore serves body over TLS as the only release in f's catalog, with
-// the given hashes, and returns that release.
 func serveCore(t *testing.T, f *Fury, body []byte, tarSHA, binSHA string) engine.Release {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body) }))
 	t.Cleanup(srv.Close)
@@ -69,7 +64,6 @@ func TestInstallVerifiesThenStamps(t *testing.T) {
 	f.skipCodesign = true
 	ctx := context.Background()
 
-	// Wrong tarball hash: refused, nothing installed, nothing left behind.
 	serveCore(t, f, core, strings.Repeat("0", 64), sha([]byte("core-binary")))
 	if err := f.Install(ctx, Version, nil); err == nil {
 		t.Fatal("bad tarball hash accepted")
@@ -78,7 +72,6 @@ func TestInstallVerifiesThenStamps(t *testing.T) {
 		t.Fatalf("leftovers after failed install: %v", left)
 	}
 
-	// Wrong binary hash: refused too.
 	serveCore(t, f, core, sha(core), strings.Repeat("1", 64))
 	if err := f.Install(ctx, Version, nil); err == nil {
 		t.Fatal("bad binary hash accepted")
@@ -99,7 +92,6 @@ func TestInstallVerifiesThenStamps(t *testing.T) {
 		t.Fatalf("fresh install reported as %+v", st)
 	}
 
-	// One changed byte (same size, new mtime) must be caught.
 	os.WriteFile(bin, []byte("core-binarY"), 0o755)
 	if st := f.Status(ctx, Version); st.Installed || st.Problem == "" {
 		t.Fatalf("tampered core reported as %+v", st)
@@ -248,7 +240,7 @@ func TestCleanStale(t *testing.T) {
 
 func TestPrepareProfileStaysOutOfChromeSignIn(t *testing.T) {
 	f := New(paths.Dirs{Root: t.TempDir()}, configBinForTest(t))
-	f.chromeApps = []string{"/nope"} // no Chrome: Widevine is skipped, not an error
+	f.chromeApps = []string{"/nope"}
 	udd := t.TempDir()
 	if err := f.PrepareProfile(testProfile(), engine.Runtime{UserDataDir: udd}); err != nil {
 		t.Fatal(err)

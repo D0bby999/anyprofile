@@ -25,8 +25,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 )
 
-// fakeADB is a shell script standing in for adb: it logs its arguments and
-// answers what the driver asks.
 const fakeADB = `#!/bin/sh
 echo "$@" >> "$AP_ADB_LOG"
 case "$*" in
@@ -38,7 +36,6 @@ esac
 exit 0
 `
 
-// connectProxy is an upstream HTTP proxy that records its targets.
 type connectProxy struct {
 	mu      sync.Mutex
 	targets []string
@@ -77,7 +74,6 @@ func setupADB(t *testing.T, d *Driver) (log, vpn string) {
 
 var reverseRe = regexp.MustCompile(`reverse tcp:(\d+) tcp:\d+`)
 
-// android plays SocksTun: once the VPN is on, it connects through the relay.
 func android(t *testing.T, log, vpn, target string) {
 	for i := 0; i < 500; i++ {
 		if _, err := os.Stat(vpn); err == nil {
@@ -148,7 +144,6 @@ func TestStartThroughTunnel(t *testing.T) {
 		t.Error("installed the tunnel app although it was there")
 	}
 
-	// LDPlayer closes the instance: Done closes, the relay goes.
 	fc.mu.Lock()
 	fc.running["ap-abc"] = false
 	fc.mu.Unlock()

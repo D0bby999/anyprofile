@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import type { KeyboardEvent } from 'react'
 
-/** Moves focus between the items of an open menu with the arrow keys. */
 export function menuArrows(e: KeyboardEvent<HTMLElement>) {
   if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
   const items = [...e.currentTarget.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')]
@@ -11,7 +10,6 @@ export function menuArrows(e: KeyboardEvent<HTMLElement>) {
   next?.focus()
 }
 
-/** Focuses the first item when a menu opens, so Escape and the arrows work at once. */
 export function focusFirstItem(menu: HTMLElement | null) {
   menu?.querySelector<HTMLElement>('[role^="menuitem"]:not(:disabled)')?.focus()
 }

@@ -6,7 +6,6 @@ package ldplayer
 
 import "syscall"
 
-// Find: LDPlayer runs on Windows only.
 func Find() (Install, error) { return Install{}, errMissing }
 
 func hidden() *syscall.SysProcAttr { return nil }

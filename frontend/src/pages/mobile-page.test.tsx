@@ -232,17 +232,14 @@ describe('MobilePage', () => {
     page([device({ id: 'd1', name: 'Phone 1' }), device({ id: 'd2', name: 'Phone 2' })], avail())
     expect(screen.queryByRole('complementary')).toBeNull()
 
-    // Clicking row opens drawer
     fireEvent.click(screen.getByText('Phone 1'))
     const drawer = await screen.findByRole('complementary', { name: t.mobile.drawerLabel('Phone 1') })
     expect(drawer).toBeTruthy()
-    expect(screen.queryByRole('dialog')).toBeNull() // Not a modal!
+    expect(screen.queryByRole('dialog')).toBeNull()
 
-    // Close drawer
     fireEvent.click(screen.getByRole('button', { name: t.drawer.close }))
     expect(screen.queryByRole('complementary')).toBeNull()
 
-    // Row menu Edit opens drawer
     await openRowMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: t.mobile.edit }))
     expect(await screen.findByRole('complementary', { name: t.mobile.drawerLabel('Phone 1') })).toBeTruthy()
@@ -268,14 +265,12 @@ describe('MobilePage', () => {
     fireEvent.click(screen.getByText('Phone 1'))
     const drawer = await screen.findByRole('complementary')
 
-    // Switch to Hardware tab
     fireEvent.click(screen.getByRole('tab', { name: t.mobile.hardware }))
     expect(within(drawer).getByText(`${t.mobile.presetAutomation} (2 CPU · 2 GB · ${t.mobile.fps60})`)).toBeTruthy()
     expect(within(drawer).getByText(`${t.mobile.presetInteractive} (6 CPU · 4 GB · ${t.mobile.fps120})`)).toBeTruthy()
     expect(within(drawer).getByText('350894121234568')).toBeTruthy()
     expect(within(drawer).getByRole('button', { name: t.mobile.regenIdentity })).toBeTruthy()
 
-    // Switch to Activity tab
     fireEvent.click(screen.getByRole('tab', { name: t.mobile.activity }))
     expect(within(drawer).getAllByText('#1').length).toBeGreaterThanOrEqual(1)
     expect(within(drawer).getByRole('button', { name: t.mobile.backupNow })).toBeTruthy()
@@ -347,7 +342,6 @@ describe('MobilePage', () => {
     const box1 = screen.getByRole('checkbox', { name: 'Phone 1' })
     fireEvent.click(box1)
 
-    // Selection bar appears
     expect(screen.getByText(t.profiles.selected(1))).toBeTruthy()
     const delBtn = screen.getByRole('button', { name: t.common.delete })
     fireEvent.click(delBtn)
@@ -367,7 +361,6 @@ describe('MobilePage', () => {
     fireEvent.click(selectAll)
     expect(screen.getByText(t.profiles.selected(2))).toBeTruthy()
 
-    // Clicking cancel clears selection
     fireEvent.click(screen.getByRole('button', { name: t.common.cancel }))
     expect(screen.queryByText(t.profiles.selected(2))).toBeNull()
   })

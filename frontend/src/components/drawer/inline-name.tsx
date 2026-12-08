@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '../../i18n'
 
-/** The profile name; click to edit, Enter saves, Escape cancels, empty keeps the old name. */
 export function InlineName({ value, onSave }: { value: string; onSave: (name: string) => void }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value)

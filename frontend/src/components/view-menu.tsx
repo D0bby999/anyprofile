@@ -5,7 +5,6 @@ import { COLUMNS, type Column, type TablePrefs } from '../lib/table-prefs'
 import { Icon } from './icons'
 import { focusFirstItem, menuArrows } from '../lib/menu-keys'
 
-/** Table density and which optional columns show. */
 export function ViewMenu({ prefs, onChange }: { prefs: TablePrefs; onChange: (p: TablePrefs) => void }) {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)

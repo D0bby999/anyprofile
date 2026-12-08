@@ -61,7 +61,6 @@ describe('NewProfileDialog', () => {
     fireEvent.click(screen.getByRole('option', { name: /Etsy/ }))
     fireEvent.click(screen.getByRole('button', { name: t.sites.done }))
     expect(urls()).toBe(`${tiktok}\nhttps://mine.example/\n${etsy}`)
-    // Removing TikTok's chip drops its start page and keeps the typed one.
     fireEvent.click(screen.getByRole('button', { name: t.sites.remove('TikTok') }))
     expect(urls()).toBe(`https://mine.example/\n${etsy}`)
     const name = screen.getByPlaceholderText(t.create.namePlaceholder)
@@ -181,7 +180,6 @@ describe('NewProfileDialog', () => {
     fireEvent.change(name, { target: { value: 'Shop' } })
     await waitFor(() => expect((screen.getByRole('combobox', { name: t.create.proxy }) as HTMLSelectElement).value).toBe(''))
     expect(screen.getByText(t.create.realIpWarning)).toBeTruthy()
-    // The warning leads to buying one, in a dialog over this one.
     fireEvent.click(screen.getByRole('button', { name: t.proxies.buy }))
     const buy = screen.getByRole('dialog', { name: t.proxies.buy })
     fireEvent.click(within(buy).getAllByRole('button', { name: t.common.close })[0])
@@ -234,8 +232,6 @@ describe('NewProfileDialog', () => {
 
     proxyList = [freeProxy('10001'), { ...freeProxy('10002'), usedBy: ['One'], assignable: false }]
     dialog()
-    // Sharing a proxy is a choice the user may make: no warning, the picker
-    // only names the other profile.
     await screen.findByRole('option', { name: /gw.example:10002.*\(One\)/ })
     expect((screen.getByRole('combobox', { name: t.create.proxy }) as HTMLSelectElement).value).toBe('10002')
     expect(document.querySelector('.realip')).toBeNull()

@@ -18,7 +18,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// fakeApp answers the profile-management tools without a database.
 type fakeApp struct {
 	status   AppStatus
 	proxies  []ProxyInfo
@@ -32,7 +31,7 @@ type fakeApp struct {
 
 func (f *fakeApp) Status(context.Context) (AppStatus, error) {
 	st := f.status
-	st.Version = "" // the tool fills it from the build
+	st.Version = ""
 	return st, nil
 }
 
@@ -88,8 +87,6 @@ func (f *fakeApp) SetExtension(_ context.Context, ids []string, _ string, _ bool
 	return len(ids), nil
 }
 
-// appSetup builds an endpoint with the profile tools, as the app does when
-// the user turned them on.
 func appSetup(t *testing.T, app AppBackend, manage bool) *mcp.ClientSession {
 	t.Helper()
 	f := &fake{pipe: &pipe{done: make(chan struct{})}, profiles: []Profile{
@@ -128,7 +125,6 @@ var appToolNames = []string{
 	"profile_trash", "profile_update", "proxy_assign", "proxy_check", "proxy_list",
 }
 
-// A tool that does not exist cannot be called: the switch is the whole gate.
 func TestAppToolsOnlyWhenTheUserTurnedThemOn(t *testing.T) {
 	off := toolNames(t, appSetup(t, &fakeApp{}, false))
 	for _, name := range appToolNames {
@@ -150,7 +146,6 @@ func TestAppToolsOnlyWhenTheUserTurnedThemOn(t *testing.T) {
 	}
 }
 
-// The client is told which tools can destroy something, so it can ask first.
 func TestAppToolsAnnotations(t *testing.T) {
 	cs := appSetup(t, &fakeApp{}, true)
 	list, err := cs.ListTools(context.Background(), nil)
@@ -173,7 +168,6 @@ func TestAppToolsAnnotations(t *testing.T) {
 	if a := by["profile_create"].Annotations; a == nil || a.DestructiveHint == nil || *a.DestructiveHint {
 		t.Fatalf("profile_create must not be destructive: %+v", a)
 	}
-	// The embedded profile field reaches the schema, while only it is required.
 	b, _ := json.Marshal(by["profile_update"].InputSchema)
 	var sc struct {
 		Properties map[string]any `json:"properties"`
@@ -193,7 +187,6 @@ func TestAppToolsAnnotations(t *testing.T) {
 func TestProfileTrashNeedsConfirm(t *testing.T) {
 	app := &fakeApp{}
 	cs := appSetup(t, app, true)
-	// confirm is required by the schema, and false still has to be refused.
 	if out, isErr := call(t, cs, "profile_trash", map[string]any{"profile": "Kênh"}); !isErr {
 		t.Fatalf("trash without confirm was accepted: %q", out)
 	}
@@ -226,8 +219,6 @@ func TestProfilePurgeNeedsTheExactName(t *testing.T) {
 	}
 }
 
-// What these tools answer is the shape of a profile, never its identity seed
-// or the proxy's username.
 func TestAppToolsCarryNoSecrets(t *testing.T) {
 	app := &fakeApp{
 		status:  AppStatus{Profiles: 3, Engines: []AppEngine{{ID: "anybrowser", Version: "0.5.1", Installed: true}}},

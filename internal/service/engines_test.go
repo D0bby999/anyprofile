@@ -9,7 +9,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/engine"
 )
 
-// shelfEngine has two releases of one catalogue and one of another.
 type shelfEngine struct {
 	fakeEngine
 	installed map[string]bool
@@ -37,7 +36,6 @@ func TestRemoveEngineVersion(t *testing.T) {
 	eng := &shelfEngine{installed: map[string]bool{"0.3.5": true, "0.4.0": true}}
 	s.Engines = map[string]engine.Engine{"fury": eng}
 	ctx := context.Background()
-	// New profiles get the newest installed version, not a newer one still to download.
 	p, err := s.CreateProfile(ctx, NewProfile{Name: "Old"})
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +46,6 @@ func TestRemoveEngineVersion(t *testing.T) {
 	s.Store.SetEngineVersion(p.ID, "0.3.5")
 	s.Store.SoftDelete(p.ID)
 
-	// 0.3.5 is used (from the trash too) and nothing of its catalogue is installed.
 	if err := s.RemoveEngineVersion(ctx, "fury", "0.3.5"); err == nil {
 		t.Fatal("removed a version its profiles need")
 	}
@@ -56,7 +53,6 @@ func TestRemoveEngineVersion(t *testing.T) {
 	if len(rels) != 3 || rels[2].Profiles != 1 || !rels[2].Installed {
 		t.Fatalf("releases = %+v", rels)
 	}
-	// With 0.4.5 installed, the profile moves there and 0.3.5 goes.
 	eng.installed["0.4.5"] = true
 	if err := s.RemoveEngineVersion(ctx, "fury", "0.3.5"); err != nil {
 		t.Fatal(err)
@@ -75,12 +71,10 @@ func TestPruneEngines(t *testing.T) {
 	eng := &shelfEngine{installed: map[string]bool{"0.3.5": true}}
 	s.Engines = map[string]engine.Engine{"fury": eng}
 	ctx := context.Background()
-	// The only version installed stays, used or not.
 	s.PruneEngines(ctx)
 	if len(eng.removed) != 0 {
 		t.Fatalf("removed %v", eng.removed)
 	}
-	// A profile in the trash still needs 0.4.0; 0.3.5 is unused once 0.4.5 is there.
 	eng.installed["0.4.0"], eng.installed["0.4.5"] = true, true
 	p, err := s.CreateProfile(ctx, NewProfile{Name: "Trashed"})
 	if err != nil {

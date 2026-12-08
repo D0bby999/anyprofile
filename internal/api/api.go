@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package api is AnyProfile's local REST API. It listens on 127.0.0.1 only,
-// answers only requests that carry the token, and refuses anything a web
-// page could send (an Origin header, or a Host that is not this loopback
-// port), so a site open in some browser cannot drive it.
 package api
 
 import (
@@ -27,77 +23,53 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// Profile is what the API tells a script about one profile.
 type Profile struct {
-	ID     string   `json:"id"`
-	Serial int      `json:"serial"`
-	Name   string   `json:"name"`
-	Sites  []string `json:"sites"`
-	Tags   []string `json:"tags"`
-	State  string   `json:"state"`
-	Mode   string   `json:"mode,omitempty"`
-	// DevToolsPort is the loopback DevTools port, 0 unless this launch has one.
-	DevToolsPort int `json:"devtoolsPort"`
-	// WebSocketDebuggerURL is what Puppeteer's connect and Playwright's
-	// connectOverCDP take; empty without a DevTools port.
-	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl,omitempty"`
+	ID                   string   `json:"id"`
+	Serial               int      `json:"serial"`
+	Name                 string   `json:"name"`
+	Sites                []string `json:"sites"`
+	Tags                 []string `json:"tags"`
+	State                string   `json:"state"`
+	Mode                 string   `json:"mode,omitempty"`
+	DevToolsPort         int      `json:"devtoolsPort"`
+	WebSocketDebuggerURL string   `json:"webSocketDebuggerUrl,omitempty"`
 }
 
-// Backend is the part of the app the API drives.
 type Backend interface {
 	Profiles() ([]Profile, error)
 	Start(ctx context.Context, id string, devtools bool) error
 	StartHeadless(ctx context.Context, id string, devtools bool) error
 	Stop(id string) error
-	// Pipe is the DevTools pipe of a running profile; a browser adopted after
-	// a crash has none.
 	Pipe(id string) (agent.Conn, bool)
 }
 
-// Server serves the API on one loopback port with one token.
 type Server struct {
-	backend Backend
-	log     *slog.Logger
-	port    int
-	token   [32]byte // SHA-256 of the token, so the comparison is constant-time
-	srv     *http.Server
-	// devtoolsURL finds a browser's WebSocket URL; tests replace it.
-	devtoolsURL func(port int) string
-	// Agent keeps the MCP endpoint's view of each browser; /mcp is served
-	// when it is set. It outlives the server, which restarts with Settings.
-	Agent *agent.Hub
-	// Uploads is the only folder upload_file takes files from; Recipes holds
-	// the recipes /mcp offers. Both are read again on every request.
+	backend          Backend
+	log              *slog.Logger
+	port             int
+	token            [32]byte
+	srv              *http.Server
+	devtoolsURL      func(port int) string
+	Agent            *agent.Hub
 	Uploads, Recipes string
-	// ProRecipes is the Pro pack's recipes folder, "" without a pack. A
-	// recipe of the user's own with the same name wins: they can change a
-	// Pro recipe by copying it into Recipes.
-	ProRecipes string
-	// Mobile serves the device tools to agents; nil leaves them out.
-	Mobile MobileBackend
-	// APK serves standalone APK tools to agents; nil leaves them out.
-	APK     APKBackend
-	prompts promptSet
-	// App serves the profile-management tools, and only when AgentManage says
-	// the user let agents change profiles. Both nil/false leaves them out.
-	App         AppBackend
-	AgentManage bool
-	// Traces is where the MCP tool trace JSONL is written; "" disables it.
-	Traces string
-	// Flows is where cached self-healing replay flows are stored; "" disables flow persistence.
-	Flows   string
-	traceMu   sync.Mutex
-	leases    leaseStore
-	handoffs  handoffStore
-	// OnHandoff fires whenever a human-in-the-loop takeover starts or finishes.
-	OnHandoff func()
+	ProRecipes       string
+	Mobile           MobileBackend
+	APK              APKBackend
+	prompts          promptSet
+	App              AppBackend
+	AgentManage      bool
+	Traces           string
+	Flows            string
+	traceMu          sync.Mutex
+	leases           leaseStore
+	handoffs         handoffStore
+	OnHandoff        func()
 }
 
 func New(b Backend, log *slog.Logger, port int, token string) *Server {
 	return &Server{backend: b, log: log, port: port, token: sha256.Sum256([]byte(token)), devtoolsURL: browserWSURL}
 }
 
-// Start listens on 127.0.0.1:port; it fails at once when the port is taken.
 func (s *Server) Start() error {
 	ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(s.port))
 	if err != nil {
@@ -109,7 +81,6 @@ func (s *Server) Start() error {
 	return nil
 }
 
-// Close stops listening; requests in flight get a few seconds to finish.
 func (s *Server) Close() {
 	if s.srv == nil {
 		return
@@ -148,12 +119,10 @@ func (s *Server) Handler() http.Handler {
 		} else {
 			mux.ServeHTTP(rec, r)
 		}
-		// The token never reaches the log: only method, path and outcome.
 		s.log.Info("api", "method", r.Method, "path", r.URL.Path, "status", rec.code)
 	})
 }
 
-// refuse returns a status and code for a request that must not run.
 func (s *Server) refuse(r *http.Request) (int, string) {
 	if r.Header.Get("Origin") != "" {
 		return http.StatusForbidden, "api_origin"
@@ -204,9 +173,6 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, p)
 }
 
-// wantAgentMode defaults API and MCP launches to headless agent mode so agents
-// never pop up a window or steal screen focus while the user is working.
-// Callers only get a visible normal window when they explicitly ask for it.
 func wantAgentMode(mode string, headless *bool) bool {
 	m := strings.TrimSpace(mode)
 	if strings.EqualFold(m, "normal") {
@@ -265,7 +231,6 @@ func (s *Server) stop(w http.ResponseWriter, r *http.Request) {
 	s.get(w, r)
 }
 
-// browserWSURL asks the browser for its WebSocket endpoint.
 func browserWSURL(port int) string {
 	c := http.Client{Timeout: 3 * time.Second}
 	resp, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port))
@@ -301,7 +266,6 @@ func writeErr(w http.ResponseWriter, status int, err error) {
 		code, msg = "not_found", "no such profile"
 	}
 	body := map[string]any{"code": code, "message": msg}
-	// Disposition is what a script may do next; without it, it does not repeat.
 	if ae != nil && ae.Retry != "" {
 		body["disposition"] = map[string]string{"retry": ae.Retry}
 	}

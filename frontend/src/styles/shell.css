@@ -3,8 +3,6 @@
 
 .app { height: 100%; display: flex; background: var(--bg); overflow: hidden; }
 
-/* The window has no title bar: the top strip of the sidebar and header is the
-   drag handle and leaves room for the traffic lights. */
 .drag { --wails-draggable: drag; }
 .nodrag { --wails-draggable: no-drag; }
 
@@ -110,7 +108,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .keyrow dd { margin: 0; color: var(--ink-soft); }
 @media (prefers-reduced-motion: reduce) { .palette { animation: none; } }
 
-/* First-run setup: a page of its own, no sidebar. */
 .welcome { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; background: var(--bg); }
 .welcome-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 24px 0 84px; min-height: 52px; }
 .welcome-col { width: 100%; max-width: 600px; margin: 0 auto; padding: 32px 24px 40px; display: flex; flex-direction: column; gap: 14px; }
@@ -145,7 +142,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .chip.engine-tag { height: 17px; padding: 0 6px; font-size: 10.5px; }
 
 .engines { display: flex; flex-direction: column; }
-/* The rule above the engine list, before the first engine's block. */
 .engines > .hint { margin: 0 0 2px; }
 .engine { display: flex; flex-direction: column; gap: 10px; padding: 14px 0; }
 .engine:first-child { padding-top: 0; }
@@ -181,12 +177,8 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 @media (max-width: 960px), (max-height: 520px) {
   .pagebody:has(> .profiles-split) { overflow: auto; }
 }
-/* A reading-width column centred in the page. The padding grows instead of the
-   box shrinking, so the scrollbar stays at the window's edge and the title
-   lines up with the column below it. */
 .pagehead.narrow, .pagebody.narrow { padding-left: max(16px, calc((100% - 720px) / 2)); padding-right: max(16px, calc((100% - 720px) / 2)); }
 .pagehead.wide, .pagebody.wide { padding-left: max(16px, calc((100% - 904px) / 2)); padding-right: max(16px, calc((100% - 904px) / 2)); }
-/* Settings: a sticky list of groups beside one column of cards. */
 .settings { display: grid; grid-template-columns: 160px minmax(0, 720px); gap: 24px; align-items: start; }
 .setnav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
 .setnav-item { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; text-align: left; border: 1px solid transparent; border-radius: var(--r-md); background: transparent; color: var(--muted); font: inherit; font-size: var(--t-sm); cursor: pointer; }
@@ -224,17 +216,12 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .table th.sortable:hover { color: var(--ink); }
 .table th[aria-sort] { color: var(--accent-ink); }
 .table td { height: 54px; padding: 6px 12px; border-bottom: 1px solid var(--line-soft); vertical-align: middle; }
-/* Every state is its own step: hover tints the row, a selected row darkens
-   further under the pointer (it used to be overridden and give nothing back),
-   and the row the drawer belongs to keeps a bar at its left edge so it never
-   reads as "just selected". */
 .table tbody td { transition: background .1s var(--ease); }
 .table tbody tr:hover td { background: var(--surface-hover); }
 .table tbody tr.running td { background: var(--running-row); }
 .table tbody tr.running:hover td { background: var(--running-row-hover); }
 .table tbody tr.agent td { background: var(--agent-row); animation: agent-pulse 1.6s ease-in-out infinite alternate; }
 .table tbody tr.agent:hover td { background: var(--agent-row-hover); animation: none; }
-/* Like a recording light: the tint breathes while an agent works. Steady without motion. */
 @keyframes agent-pulse { to { background: var(--agent-row-pulse); } }
 @media (prefers-reduced-motion: reduce) { .table tbody tr.agent td { animation: none; background: var(--agent-row-pulse); } }
 .table tbody tr.agent.selected td, .table tbody tr.agent.active td { animation: none; }
@@ -259,7 +246,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .filterchip button:hover { background: var(--surface-active); }
 .table tbody tr { cursor: default; }
 .table .col-check { width: 44px; min-width: 44px; padding-right: 0; }
-/* Inline, a checkbox sits on the text baseline, 3px above the row's middle. */
 .table .col-check input { display: block; }
 .table .col-no { width: 52px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .table .col-actions { width: 1%; text-align: right; white-space: nowrap; }
@@ -277,18 +263,9 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .cellproxy .tzline { display: block; color: var(--faint); font-size: var(--t-xs); white-space: nowrap; }
 .cellproxy .tzline.warn { display: inline-flex; align-items: center; gap: 4px; color: var(--warn-ink); }
 .cellproxy small { display: block; color: var(--faint); font-size: var(--t-xs); max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Proxies: fixed columns, so a long host, label or profile name is trimmed
-   with an ellipsis instead of running over the column beside it (a long value
-   used to spill out of its cell as soon as the table was narrower than the
-   text). The actions column keeps the room its three buttons need. */
 .table.proxies { table-layout: fixed; }
 .table.proxies tbody tr { cursor: pointer; transition: background .15s var(--ease); }
-/* Eight points a side, not twelve: the extra 8px per cell is what keeps the
-   date and the status chip whole at the smallest window. */
 .table.proxies th, .table.proxies td { padding-left: 8px; padding-right: 8px; }
-/* The name column takes whatever the others leave: it is the one that reads
-   best with a little more room, and the actions column keeps a fixed 124px for
-   its three buttons at every window size. */
 .table.proxies th:nth-child(1) { width: auto; }
 .table.proxies th:nth-child(2) { width: 20%; }
 .table.proxies th:nth-child(3) { width: 16%; }
@@ -307,21 +284,14 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .table.proxies .chip { max-width: 100%; min-width: 0; }
 .table.proxies .chiptext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table.proxies .col-usedby { min-width: 0; }
-/* Status and expiry put a chip under a date. The cell stays a table cell (a
-   flex cell leaves the column model and the columns drift); its children take
-   a line each instead. */
 .table.proxies .stack .chip { display: flex; width: fit-content; max-width: 100%; }
 .table.proxies .stack small { display: block; max-width: 100%; }
 .table.proxies .stack .muted { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .table.proxies .usedby { display: flex; align-items: center; gap: 4px; min-width: 0; overflow: hidden; }
 .table.proxies .usedby .chip { flex: 0 1 auto; min-width: 0; }
-/* The count is never the part that gets squeezed out. */
 .table.proxies .usedby .more { flex: none; }
-/* A narrow window drops the expiry column: the date is in the edit dialog, and
-   the expiry chip still shows on the row when it matters. */
 @container (max-width: 780px) {
   .table.proxies th:nth-child(4), .table.proxies td:nth-child(4) { display: none; }
-  /* The room the date gave up goes to the status chip and the names. */
   .table.proxies th:nth-child(3) { width: 17%; }
   .table.proxies th:nth-child(5) { width: 15%; }
 }
@@ -336,7 +306,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .statusbtn[aria-pressed="true"]:hover { background: var(--accent-soft-hover); }
 .statusbtn .warnicon { color: var(--warn); margin-right: 2px; }
 
-/* In a table's frame the empty state fills it, so its message sits in the middle. */
 .tablewrap > .emptystate { box-sizing: border-box; min-height: 100%; }
 .emptystate { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 56px 24px; text-align: center; color: var(--muted); }
 .emptystate .glyph { display: inline-flex; align-items: center; justify-content: center; width: 46px; height: 46px; margin-bottom: 6px; border-radius: var(--r-lg); color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-line); }
@@ -344,7 +313,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .emptystate p { max-width: 400px; margin: 0; font-size: var(--t-sm); line-height: 1.6; }
 .emptystate .row { margin-top: 10px; }
 
-/* Dialogs */
 .backdrop { position: fixed; inset: 0; z-index: 50; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--backdrop); animation: fade .15s var(--ease); }
 .dialog { width: 560px; max-width: 100%; max-height: 100%; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-xl); box-shadow: var(--sh-modal); animation: rise .2s cubic-bezier(.16, 1, .3, 1); }
 .dialog-head { display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
@@ -361,7 +329,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(.985); } }
 
-/* Platform glyphs (brand marks are filled; the icon set is stroked). */
 .platform { display: inline-flex; align-items: center; gap: 8px; color: var(--ink-soft); white-space: nowrap; }
 .glyph { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; flex: 0 0 auto; border-radius: var(--r-xs); box-shadow: inset 0 0 0 1px rgba(27, 26, 24, .08); }
 .glyph svg { width: 13px; height: 13px; display: block; }
@@ -416,52 +383,30 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .rowmenu button:disabled { opacity: .5; cursor: not-allowed; }
 .rowmenu button:hover:not(:disabled) { background: var(--surface-hover); }
 .rowmenu hr { border: 0; height: 1px; background: var(--line-soft); margin: 4px 0; }
-/* A menu rendered into the body (PopMenu): the table's scroll box would clip a
-   menu inside it, and the sticky action cells of the rows below would paint
-   over one. Its left/top come from the button it belongs to. */
 .rowmenu.floating { position: fixed; right: auto; top: auto; z-index: 40; }
 .sorthead { display: inline-flex; align-items: center; gap: 3px; }
 .card.pad > .seg, .card.pad > .row { align-self: flex-start; }
 
-/* The table drops secondary columns by its own width (the drawer can take
-   half the room), never scrolling sideways. Platform goes first: the sidebar
-   already groups profiles by platform. */
 .tablewrap { container-type: inline-size; }
-/* Columns leave in order of least use; the platform stays as its icon, which
-   tells rows apart at a glance. Each width is what the columns before it need,
-   measured with a running profile (its Focus button and the widest Open/Close
-   label are always laid out), plus room for a scrollbar and longer
-   Vietnamese labels. */
 @container (max-width: 930px) {
   .cellproxy small { display: none; }
-  /* The hidden name is anchored in its cell; anchored anywhere else it would sit
-     outside the table's scroll area and stretch the whole window. The header
-     cell is sticky, which anchors it already. */
   .table .col-site { width: 1%; }
-  /* The name shares the room the platform label leaves (and, below, the
-     room of # and Proxy); a fixed share would hand it to the checkbox. */
   .table .cellname { width: auto; }
   .table td.col-site { position: relative; }
   .table .col-site .plabel {
     position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
   }
-  /* The header stays readable without widening the icon column: it reaches
-     left into the empty end of the Name header. */
   .table th.col-site .sitehead { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); }
 }
 .proxy-inline { display: none; }
-/* The proxy column goes away before the row does: the exit a profile uses is
-   the reason it exists, so it moves beside the name instead of vanishing. */
 @container (max-width: 830px) {
   .table .col-proxy, .table .col-no { display: none; }
   .proxy-inline { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-weight: 600; }
   .proxy-inline .cc { font-style: normal; font-size: 10px; font-weight: 700; letter-spacing: .02em; padding: 1px 3px; border-radius: 3px; background: var(--surface-active); color: var(--muted); }
 }
 @container (max-width: 600px) { .table .col-status { display: none; } .table .cellname { min-width: 120px; } }
-/* The smallest window with the drawer open: the sidebar still filters by platform. */
 @container (max-width: 420px) { .table .col-site { display: none; } .table .cellname { min-width: 100px; } }
 
-/* Profiles page with the detail drawer beside the table. */
 .profiles-split { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; overflow: hidden; }
 .profiles-split.open { grid-template-columns: minmax(0, 1fr) 400px; }
 @media (max-width: 1100px) { .profiles-split.open { grid-template-columns: minmax(0, 1fr) 360px; } }
@@ -527,9 +472,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .dgroup { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .dgroup h3 { display: flex; align-items: center; gap: 8px; font-size: var(--t-sm); font-weight: 650; color: var(--ink-soft); }
 .dgroup .facts { grid-template-columns: 110px 1fr; }
-/* The pill, then the check time and the action on their own line. Kept out
-   of a squeezing flex row: with overflow-wrap: anywhere the time broke one
-   letter per line. */
 .facts dd.fpcell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; overflow-wrap: normal; }
 .fpmeta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; white-space: nowrap; }
 .linkbtn { padding: 0; border: 0; background: none; color: var(--accent-ink); font: inherit; cursor: pointer; }
@@ -568,7 +510,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .ellipsis { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
 .table td.stack > small { display: block; margin-top: 3px; font-size: var(--t-xs); }
 .field > .seg { align-self: flex-start; }
-/* A row's Open turns blue only on the row being pointed at, picked or focused. */
 .btn.open .icon { color: var(--accent); }
 .table tbody tr:hover .btn.open:not(:disabled), .table tbody tr.active .btn.open:not(:disabled),
 .table tbody tr.cursor .btn.open:not(:disabled), .btn.open:focus-visible {
@@ -577,19 +518,14 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .table tbody tr .btn.open:hover:not(:disabled) { background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); }
 .table tbody tr:hover .btn.open .icon, .table tbody tr.active .btn.open .icon, .table tbody tr.cursor .btn.open .icon, .btn.open:focus-visible .icon { color: currentColor; }
 .cellname .sub:empty { display: none; }
-/* The row's controls keep one width whatever the state, and stay in reach
-   at the right edge when the table is wider than the window. */
 .actlabel { display: inline-grid; }
 .actlabel > span { grid-area: 1 / 1; text-align: left; }
 .actlabel > .off { visibility: hidden; }
 .iconbtn.slot { visibility: hidden; }
 .table.profiles th.col-actions, .table.profiles td.col-actions { position: sticky; right: 0; }
 .table.profiles th.col-actions { z-index: 2; }
-/* Opaque under what scrolls beneath; :where keeps the row's own tint (running, selected, hover) on top. */
 :where(.table.profiles tbody) td.col-actions { z-index: 1; background: var(--surface); }
-/* A long status (Proxy sắp hết hạn…) is cut; the pill's popover says it all. */
 .table .col-status .health .chip { max-width: 124px; }
-/* The grip shows on the row under the pointer; the dragged row stands out. */
 .grip {
   display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 24px; margin-left: -4px; padding: 0;
   border: 0; border-radius: var(--r-sm); background: none; color: var(--faint); cursor: grab; touch-action: none; visibility: hidden;
@@ -598,7 +534,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .grip:hover { color: var(--ink); }
 .table tbody tr:hover .grip, .grip:focus-visible, .table tbody tr.dragging .grip { visibility: visible; }
 .table.reordering, .table.reordering * { cursor: grabbing !important; user-select: none; }
-/* While dragging, the rows passed slide aside; the dragged one is lifted above them. */
 .table.reordering tbody tr:not(.dragging) { transition: transform .16s cubic-bezier(.2, .8, .2, 1); }
 .table tbody tr.dragging { position: relative; z-index: 5; filter: drop-shadow(0 10px 22px rgb(0 0 0 / .22)); }
 .table.reordering tbody tr.dragging td { background: var(--raised); }
@@ -613,7 +548,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
   .cellname { width: 28%; }
 }
 
-/* Sidebar footer update pill, Release Notes dialog, and Settings -> Version. */
 .update-pill { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; margin-bottom: 4px; border: 1px solid var(--accent-line); border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-ink); font-size: var(--t-sm); font-weight: 550; text-align: left; transition: background .12s var(--ease), border-color .12s var(--ease); }
 .update-pill:hover { background: var(--accent-soft-hover); }
 .update-pill.ready { border-color: var(--success-line); background: var(--success-soft); color: var(--success-ink); }
@@ -681,7 +615,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .pro-banner { align-items: center; margin-bottom: 20px; }
 
 
-/* Settings → Pro: account first, plan second, recovery behind a disclosure. */
 .pro-stack { display: flex; flex-direction: column; gap: 14px; }
 .pro-block { display: flex; flex-direction: column; gap: 12px; padding: 16px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-sunken); }
 .pro-block-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
@@ -707,15 +640,10 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .pro-device-main { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
 .pro-device:first-child { border-top: 0; }
 
-/* Pro is a material, not a hue. The working accent stays blue for everyone, so
-   the colour of an action keeps one meaning after a purchase; membership shows
-   as a seal on the account row, a firmer rule on the rail, and a deeper surface
-   under the Pro blocks. No gradient wash, no glow, nothing violet. */
 .app.is-pro .sidebar { border-right-color: var(--line-strong); }
 .app.is-pro .pro-block { border-color: var(--line-strong); background: var(--surface-sunken); }
 .app.is-pro .pro-block-title { color: var(--ink); }
 
-/* The seal: a drawn mark in ink, not a coloured badge. One per window. */
 .seal {
   display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 auto;
   border: 1px solid var(--line-strong); border-radius: 6px;
@@ -742,7 +670,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
   .mobile-split.open { flex: 0 0 auto; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(260px, 42vh) auto; overflow: visible; }
 }
 
-/* Match Web's profile table: sticky non-wrapping actions, hover grip, active edge, container collapse. */
 .table.mobile-table th.col-actions, .table.mobile-table td.col-actions { position: sticky; right: 0; }
 .table.mobile-table th.col-actions { z-index: 2; }
 :where(.table.mobile-table tbody) td.col-actions { z-index: 1; background: var(--surface); }
@@ -777,7 +704,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .mobile-actions { justify-content: flex-end; gap: 6px; flex-wrap: nowrap; }
 .mobile-actions .actbtn { white-space: nowrap; }
 
-/* PhoneBox-inspired device deck: flat 1px instrument tiles, live status pills, tabular specs. */
 .mobile-deck-pill {
   display: inline-flex; align-items: center; gap: 6px;
   height: 28px; padding: 0 10px; border-radius: var(--r-pill);
@@ -795,7 +721,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .mobile-state-pill.is-busy { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-ink); }
 .mobile-state-pill .mobile-device-status { font-size: inherit; color: inherit; }
 
-/* Live Host Resource Governor strip (flat 1px instrument bar, tabular numerals). */
 .mobile-gov-bar {
   flex-shrink: 0;
   display: flex; align-items: center; justify-content: space-between;
@@ -862,7 +787,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .mumu-card.drop-target { outline: 2px solid var(--accent); outline-offset: -2px; }
 .mumu-card.dragging { opacity: .55; }
 
-/* MuMuPlayer Pro phone thumbnail stage on the left */
 .mumu-thumb {
   position: relative; flex: 0 0 auto;
   width: 120px; height: 82px;
@@ -1036,7 +960,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 
-/* App sources and installation guidance under the device table. */
 .mobile-foot { flex-shrink: 0; display: flex; flex-direction: column; gap: 4px; margin-top: -4px; }
 .mobile-help { color: var(--muted); font-size: var(--t-xs); line-height: 1.45; }
 .mobile-help > strong { color: var(--ink-soft); }
@@ -1102,7 +1025,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .mobile-create-advanced > summary:hover { color: var(--ink); }
 .mobile-create-fields { display: grid; gap: 12px; margin-top: 12px; }
 
-/* Indeterminate progress while the engine provisions a new device. */
 .mobile-creating-panel {
   display: flex;
   flex-direction: column;
@@ -1139,7 +1061,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
   }
 }
 
-/* Pro APK tab */
 .apk-table { table-layout: fixed; }
 .apk-table td:not(.col-actions) { overflow: hidden; }
 .table.apk-table .col-no { display: table-cell; width: 44px; }
@@ -1310,7 +1231,6 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 }
 .apk-progress-fill.indeterminate { opacity: .65; }
 
-/* Human-in-the-loop takeover banner shown whenever an MCP agent hands a profile to the user. */
 .handoff-stack {
   display: flex; flex-direction: column; gap: 8px;
   padding: 12px 24px 0;

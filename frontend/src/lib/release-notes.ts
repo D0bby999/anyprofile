@@ -10,7 +10,6 @@ export type InlineToken = { kind: 'text' | 'code'; text: string }
 
 const RELEASES_BASE = 'https://github.com/D0bby999/anyprofile/releases'
 
-/** GitHub release page for a version tag, or the releases index when empty. */
 export function releaseTagUrl(version: string): string {
   const clean = version.trim().replace(/^v/i, '')
   return clean ? `${RELEASES_BASE}/tag/v${clean}` : RELEASES_BASE
@@ -24,7 +23,6 @@ function splitBulletLead(raw: string): NoteItem {
   return { text: raw }
 }
 
-/** Parses plain-text or lightweight Markdown release notes into structured blocks. */
 export function parseReleaseNotes(raw: string, version?: string): NoteBlock[] {
   const lines = raw.replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim())
   const ver = (version ?? '').trim().replace(/^v/i, '')
@@ -69,7 +67,6 @@ export function parseReleaseNotes(raw: string, version?: string): NoteBlock[] {
   return blocks
 }
 
-/** Splits inline backtick code spans without HTML injection. */
 export function splitInlineCode(text: string): InlineToken[] {
   const out: InlineToken[] = []
   const re = /`([^`]+)`/g

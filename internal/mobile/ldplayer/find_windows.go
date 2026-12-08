@@ -10,12 +10,8 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// registryKeys are where LDPlayer 9's installer records its folder (to be
-// confirmed on a real install, phase 1 of the mobile plan).
 var registryKeys = []string{`Software\leidian\ldplayer9`, `Software\XuanZhi\LDPlayer9`}
 
-// Find locates LDPlayer 9: the folder its installer recorded, else the
-// default install folder.
 func Find() (Install, error) {
 	var dirs []string
 	for _, root := range []registry.Key{registry.CURRENT_USER, registry.LOCAL_MACHINE} {

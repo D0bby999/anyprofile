@@ -10,17 +10,11 @@ import (
 )
 
 const (
-	// proxyWatchEvery is how often the proxy of each running device is tried.
-	proxyWatchEvery = 2 * time.Minute
-	// proxyWatchMisses failed tries in a row mark the proxy failed, so one
-	// slow answer does not.
+	proxyWatchEvery  = 2 * time.Minute
 	proxyWatchMisses = 2
-	// proxyPingTarget is reached through the proxy; only the TCP connection
-	// is made, nothing is sent.
-	proxyPingTarget = "1.1.1.1:443"
+	proxyPingTarget  = "1.1.1.1:443"
 )
 
-// pingProxy opens one connection through up and closes it.
 func pingProxy(ctx context.Context, up netproxy.Upstream) error {
 	c, err := up.DialTunnel(ctx, proxyPingTarget)
 	if err != nil {
@@ -29,10 +23,6 @@ func pingProxy(ctx context.Context, up netproxy.Upstream) error {
 	return c.Close()
 }
 
-// WatchMobileProxies tries the proxy of every running mobile device until
-// ctx ends. A device whose proxy stops answering has no network at all (it
-// never falls back to the real IP), so the proxy is marked failed and the
-// Mobile page says so; once it answers again, a full check clears the mark.
 func (s *Service) WatchMobileProxies(ctx context.Context) {
 	misses := map[string]int{}
 	t := time.NewTicker(proxyWatchEvery)
@@ -47,7 +37,6 @@ func (s *Service) WatchMobileProxies(ctx context.Context) {
 	}
 }
 
-// watchMobileProxies is one round; misses counts failed tries per proxy.
 func (s *Service) watchMobileProxies(ctx context.Context, misses map[string]int) {
 	if s.Mobile == nil {
 		return

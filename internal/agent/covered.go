@@ -9,9 +9,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// ensureClickable refuses to click through an overlay. It checks the point in
-// the top frame; an iframe has its own document, so refs inside one skip the
-// check rather than risk a false positive.
 func (b *Browser) ensureClickable(ctx context.Context, t *tab, ref string) error {
 	node, f, err := b.resolve(t, ref)
 	if err != nil {
@@ -70,7 +67,6 @@ func (b *Browser) ensureClickable(ctx context.Context, t *tab, ref string) error
 		return r.Result.Value == "ok", r.Result.Value
 	}
 	if ok, desc := hit(); !ok {
-		// An overlay may be a menu that closes on its own; one short retry.
 		time.Sleep(350 * time.Millisecond)
 		if ok, desc = hit(); !ok {
 			return apperr.Newf("agent_covered", "the click point is covered by %s", desc)

@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Writes frontend/src/sites/icons.gen.ts from an unpacked simple-icons package,
-// keeping only the icons internal/site/catalog.json uses. Icons simple-icons no
-// longer ships come from scripts/site-icons-extra (sources in its LICENSE.txt).
-// Usage: node scripts/gen-site-icons.mjs <unpacked simple-icons package dir>
 import fs from 'node:fs'
 import path from 'node:path'
 

@@ -6,9 +6,6 @@ import { catalogs, t, type Language } from '../i18n'
 
 type Props = { title: string; icon: IconName; onClose: () => void; footer: ReactNode; children: ReactNode; onSubmit?: () => void; className?: string; lang?: Language }
 
-/** A centered dialog. Escape and the backdrop close it; Enter submits its form.
- *  It renders into <body>, so a dialog can open another without nesting forms;
- *  with dialogs stacked, only the top one answers Escape. */
 export function Dialog({ title, icon, onClose, footer, children, onSubmit, className, lang }: Props) {
   const closeLabel = (lang ? catalogs[lang] : t).common.close
   const ref = useRef<HTMLDivElement>(null)

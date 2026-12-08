@@ -26,14 +26,12 @@ func TestCompare(t *testing.T) {
 		t.Fatalf("tz drift = %q %v", v, d)
 	}
 
-	// 8 and 8.0 are equal floats.
 	got = base
 	got.Mem = 8.0
 	if v, _ := Compare(base, got, "America/New_York", "en-US,en", false); v != "match" {
 		t.Fatalf("mem 8 vs 8.0 = %q", v)
 	}
 
-	// The browser may report a deprecated zone link; it must not count as drift.
 	got = base
 	got.TZ = "Asia/Saigon"
 	if v, d := Compare(base, got, "Asia/Ho_Chi_Minh", "en-US,en", false); v != "match" || d != nil {
@@ -82,22 +80,16 @@ func TestCompareOrRenew(t *testing.T) {
 	old := Sample{Canvas: "4b92cc9c0a0f033b", UA: ua155, Platform: "MacIntel", HWC: 8, Mem: 16, Screen: "1712x1112", TZ: "Asia/Saigon", Langs: "en-US"}
 	raw, _ := json.Marshal(old)
 
-	// Nothing stored yet: this measurement becomes the baseline.
 	if v, d := CompareOrRenew("", old, "Asia/Saigon", "en-US", true); v != "baseline" || d != nil {
 		t.Fatalf("empty baseline = %q %v", v, d)
 	}
-	// An unreadable baseline starts over instead of comparing with nothing.
 	if v, _ := CompareOrRenew("{not json", old, "Asia/Saigon", "en-US", true); v != "baseline" {
 		t.Fatalf("corrupt baseline = %q", v)
 	}
-	// Same build, nothing moved: a plain match.
 	if v, d := CompareOrRenew(string(raw), old, "Asia/Saigon", "en-US", true); v != "match" || d != nil {
 		t.Fatalf("same build = %q %v", v, d)
 	}
 
-	// The engine moved to a new Chromium: the user agent and the canvas hash
-	// both change, which is the browser's doing, not the profile's. That
-	// replaces the baseline instead of reporting drift on every launch.
 	updated := old
 	updated.UA = ua156
 	updated.Canvas = "07464365c6ce7358"
@@ -107,8 +99,6 @@ func TestCompareOrRenew(t *testing.T) {
 	if !Renewed(old, updated) {
 		t.Fatal("a new Chromium major is not a renewal")
 	}
-	// A patch release keeps the major in the user agent: same build, so the
-	// values stay comparable and a real change still shows as drift.
 	patch := old
 	patch.Canvas = "different"
 	if Renewed(old, patch) {
@@ -118,7 +108,6 @@ func TestCompareOrRenew(t *testing.T) {
 		t.Fatalf("canvas drift on the same build = %q %v", v, d)
 	}
 
-	// A baseline that names no browser cannot describe one either.
 	bare := Sample{Canvas: "x"}
 	if v, _ := CompareOrRenew(mustJSON(t, bare), old, "Asia/Saigon", "en-US", true); v != "renewed" {
 		t.Fatalf("baseline without a user agent = %q", v)

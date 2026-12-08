@@ -7,8 +7,6 @@ import { useSites } from '../hooks/use-sites'
 import { SitePicker } from './site-picker'
 import { Icon } from './icons'
 
-/** The saved defaults. A change is applied to a fresh read, so two sections
- *  of the Settings page never write back each other's stale values. */
 function useDefaults() {
   const [d, setD] = useState<service.Defaults>(service.Defaults.createFrom({ site: 'other', proxy: 'auto', onOpen: 'start' }))
   const [error, setError] = useState('')
@@ -57,7 +55,6 @@ export function DefaultsSettings() {
   )
 }
 
-/** What every profile opens with: the tabs of last time, or its start pages. */
 export function OnOpenSettings() {
   const { d, set, error } = useDefaults()
   const [maxLaunches, setMaxLaunches] = useState(0)

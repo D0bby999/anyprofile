@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Guards the Pro decision: membership is a material (seal, firmer rule, deeper
-// surface), never a second accent. A paid tier that recolours the working
-// accent changes what a colour means for the people who paid, and the violet
-// ramp it used was the default every generated UI reaches for.
 import { describe, expect, it } from 'vitest'
 import css from './shell.css?raw'
 import tokens from './tokens.css?raw'

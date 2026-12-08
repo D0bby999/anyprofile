@@ -24,7 +24,7 @@ describe('SessionsTab', () => {
     sessions = [s(3, '2.2.2.2', 'DE', false), s(2, '1.1.1.1', 'US'), s(1, '1.1.1.1', 'US')]
     render(<SessionsTab profileId="a" />)
     const rows = await screen.findAllByRole('row')
-    expect(rows).toHaveLength(4) // header and three sessions
+    expect(rows).toHaveLength(4)
     expect(within(rows[1]).getByText(t.flags.country_changed as string)).toBeTruthy()
     expect(within(rows[1]).getByText(t.sessions.running)).toBeTruthy()
     expect(within(rows[2]).queryByText(t.flags.country_changed as string)).toBeNull()

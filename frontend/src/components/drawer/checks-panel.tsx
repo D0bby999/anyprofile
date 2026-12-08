@@ -5,7 +5,6 @@ import { Icon } from '../icons'
 
 export type CheckResult = { id: string; ok: boolean; level: string; got?: string; want?: string }
 
-/** The consistency checks of the last launch: a one-line summary that opens into each condition. */
 export function ChecksPanel({ checks }: { checks: CheckResult[] }) {
   const [open, setOpen] = useState(false)
   if (checks.length === 0) {

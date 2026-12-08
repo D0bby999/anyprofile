@@ -107,7 +107,6 @@ func TestCatalog(t *testing.T) {
 	for _, r := range c.For("fury") {
 		got = append(got, r.Version)
 	}
-	// Newest first; another platform, a too-new MinApp and the broken one are out.
 	if strings.Join(got, ",") != "0.5.0,0.4.5,0.3.5" {
 		t.Fatalf("For = %v", got)
 	}
@@ -140,7 +139,6 @@ func TestInstallReleaseAndCheck(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "fury", "1.0.0")
 	ctx := context.Background()
 
-	// A check that fails keeps everything out of place.
 	if err := InstallRelease(ctx, r, dir, nil, func(string) error { return os.ErrPermission }); err == nil {
 		t.Fatal("a failed check installed")
 	}
@@ -179,9 +177,6 @@ func TestInstallReleaseAndCheck(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(dir), ".staging-*")); len(left) != 0 {
 		t.Fatalf("staging left: %v", left)
 	}
-	// Any file changed is caught, not only the binary. Changed later: Windows
-	// file times move in ~15 ms steps, and an unchanged size and time is what
-	// lets a launch skip the hash.
 	lib := filepath.Join(dir, "App", "lib")
 	os.WriteFile(lib, []byte("librarY"), 0o644)
 	later := time.Now().Add(time.Minute)

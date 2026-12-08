@@ -13,7 +13,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// How long Settings → Pro waits for a purchase to be paid, and how often it asks.
 const (
 	proWaitFor   = 30 * time.Minute
 	proWaitEvery = 5 * time.Second
@@ -27,8 +26,6 @@ func (a *App) proStatus() service.ProStatus {
 	return st
 }
 
-// checkPro is the daily check, from the update loop; it says nothing when
-// all is well and logs a failure.
 func (a *App) checkPro() {
 	before := a.svc.ProStatus().Version
 	st, err := a.svc.ProCheck(context.Background(), false)
@@ -56,7 +53,6 @@ func (a *App) ProActivate(key string) (service.ProStatus, error) {
 	return a.proStatus(), err
 }
 
-// ProRedeemGift activates a promo or paid gift code without Stripe.
 func (a *App) ProRedeemGift(code string) (service.ProStatus, error) {
 	if err := a.ready(); err != nil {
 		return service.ProStatus{}, err
@@ -65,7 +61,6 @@ func (a *App) ProRedeemGift(code string) (service.ProStatus, error) {
 	return a.proStatus(), err
 }
 
-// ProCheck asks the server now, as "Check for updates" in Settings → Pro.
 func (a *App) ProCheck() (service.ProStatus, error) {
 	if err := a.ready(); err != nil {
 		return service.ProStatus{}, err
@@ -74,12 +69,8 @@ func (a *App) ProCheck() (service.ProStatus, error) {
 	return a.proStatus(), err
 }
 
-// purchaseWait is one wait for a payment; a pointer, so a finished wait
-// can tell whether a newer one replaced it.
 type purchaseWait struct{ cancel context.CancelFunc }
 
-// ProBuy opens the purchase page in the default browser and waits for the
-// payment, activating the key it brings. A second Buy replaces the wait.
 func (a *App) ProBuy(plan string) error {
 	if err := a.ready(); err != nil {
 		return err
@@ -102,7 +93,6 @@ func (a *App) ProBuy(plan string) error {
 	return nil
 }
 
-// ProBuyGift opens the paid-gift checkout. The code is emailed after payment.
 func (a *App) ProBuyGift() error {
 	if err := a.ready(); err != nil {
 		return err
@@ -140,8 +130,6 @@ func (a *App) waitForPurchase(ctx context.Context, w *purchaseWait, ref string) 
 	}
 }
 
-// ProCancelBuy stops waiting for a purchase; a payment made later still
-// works with the key from the mail.
 func (a *App) ProCancelBuy() error {
 	a.proMu.Lock()
 	if a.proWait != nil {
@@ -153,7 +141,6 @@ func (a *App) ProCancelBuy() error {
 	return nil
 }
 
-// ProDevices lists the machines on this licence.
 func (a *App) ProDevices() ([]pro.DeviceInfo, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
@@ -161,7 +148,6 @@ func (a *App) ProDevices() ([]pro.DeviceInfo, error) {
 	return a.svc.ProDevices()
 }
 
-// ProRemoveDevice frees another machine's place on this licence.
 func (a *App) ProRemoveDevice(installID string) error {
 	if err := a.ready(); err != nil {
 		return err
@@ -169,7 +155,6 @@ func (a *App) ProRemoveDevice(installID string) error {
 	return a.svc.ProRemoveDevice(installID)
 }
 
-// ProDeactivate frees this computer's place and removes the key and the pack.
 func (a *App) ProDeactivate() error {
 	return a.must(func() error {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
@@ -178,7 +163,6 @@ func (a *App) ProDeactivate() error {
 	})
 }
 
-// ProOpenPortal opens Stripe's page for the subscription in the default browser.
 func (a *App) ProOpenPortal() error {
 	return a.must(func() error {
 		ctx, cancel := context.WithTimeout(a.ctx, 15*time.Second)
@@ -192,7 +176,6 @@ func (a *App) ProOpenPortal() error {
 	})
 }
 
-// ProOpenScripts shows the Pro pack's scripts folder.
 func (a *App) ProOpenScripts() error {
 	return a.must(func() error {
 		dir := a.svc.ProScripts()
@@ -206,8 +189,6 @@ func (a *App) ProOpenScripts() error {
 	})
 }
 
-// ProAccountStatus reports the signed-in account, if any, without exposing
-// access or refresh tokens to the frontend.
 func (a *App) ProAccountStatus() (service.ProAccountStatus, error) {
 	if err := a.ready(); err != nil {
 		return service.ProAccountStatus{}, err
@@ -215,8 +196,6 @@ func (a *App) ProAccountStatus() (service.ProAccountStatus, error) {
 	return a.svc.ProAccountStatus(a.ctx)
 }
 
-// ProAccountLogin opens Google in the system browser and waits for the
-// loopback callback, then activates this device through the account.
 func (a *App) ProAccountLogin() (service.ProAccountStatus, error) {
 	if err := a.ready(); err != nil {
 		return service.ProAccountStatus{}, err
@@ -261,7 +240,6 @@ func (a *App) ProAccountRemoveDevice(installID string) error {
 	return a.svc.ProAccountRemoveDevice(a.ctx, installID)
 }
 
-// ProAccountActivate binds this computer to the signed-in account's licence.
 func (a *App) ProAccountActivate() (service.ProStatus, error) {
 	if err := a.ready(); err != nil {
 		return service.ProStatus{}, err

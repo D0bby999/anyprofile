@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// One stroke weight (1.7, set in CSS), 24-unit grid. Paths drawn for AnyProfile.
 
 const paths = {
   plus: 'M12 5v14M5 12h14',
@@ -61,7 +60,6 @@ export function Icon({ name, className = 'icon' }: { name: IconName; className?:
   )
 }
 
-/** Two offset cards: several identities, one manager. */
 export function LogoMark({ className = 'mark' }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" aria-hidden="true">

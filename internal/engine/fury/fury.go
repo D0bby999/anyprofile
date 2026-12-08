@@ -16,19 +16,16 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// Fury implements engine.Engine.
 type Fury struct {
 	dirs      paths.Dirs
-	configBin string // absolute path to the bundled fury-config
+	configBin string
 	mu        sync.Mutex
 	cat       *engine.Catalog
 
-	// Overridable in tests only.
 	skipCodesign bool
-	chromeApps   []string // where to look for Chrome's Widevine CDM
+	chromeApps   []string
 }
 
-// New returns the engine. configBin must be an absolute path.
 func New(dirs paths.Dirs, configBin string) *Fury {
 	return &Fury{dirs: dirs, configBin: configBin, cat: engine.NewCatalog("", Builtin()...),
 		chromeApps: defaultChromeApps()}
@@ -36,9 +33,6 @@ func New(dirs paths.Dirs, configBin string) *Fury {
 
 func (f *Fury) ID() string { return "fury" }
 
-// PrepareProfile stages the Widevine CDM from the user's own Chrome, when
-// present. Missing Chrome is not fatal: DRM video simply will not play. It
-// also keeps the browser out of Google sign-in (engine.StayOutOfChromeSignIn).
 func (f *Fury) PrepareProfile(p store.Profile, rt engine.Runtime) error {
 	if err := stageWidevine(f.chromeApps, rt.UserDataDir); err != nil && !errors.Is(err, errNoChrome) {
 		return err
@@ -46,8 +40,6 @@ func (f *Fury) PrepareProfile(p store.Profile, rt engine.Runtime) error {
 	return engine.EditPrefs(filepath.Join(rt.UserDataDir, "Default", "Preferences"), engine.StayOutOfChromeSignIn)
 }
 
-// BuildLaunch mirrors the switches the Fury agent passes its core
-// (agent/src/launcher.rs), minus everything AnyProfile does not use.
 func (f *Fury) BuildLaunch(ctx context.Context, p store.Profile, rt engine.Runtime) (engine.LaunchSpec, error) {
 	if len(rt.CookieKey) != 32 {
 		return engine.LaunchSpec{}, fmt.Errorf("cookie key must be 32 bytes")
@@ -89,12 +81,11 @@ func (f *Fury) BuildLaunch(ctx context.Context, p store.Profile, rt engine.Runti
 		args = append(args,
 			"--proxy-server=http://127.0.0.1:"+strconv.Itoa(rt.RelayPort),
 			"--proxy-bypass-list=<-loopback>",
-			"--disable-quic", // QUIC cannot ride an HTTP proxy and would go direct
+			"--disable-quic",
 			"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		)
 	}
 	if rt.CDP {
-		// Loopback only, and deliberately no --remote-allow-origins.
 		args = append(args, "--remote-debugging-port=0")
 	}
 	if rt.CDPPipe {

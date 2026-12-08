@@ -7,7 +7,6 @@ import { useConfirm } from './confirm'
 import { Icon } from './icons'
 import { useToast } from './toast'
 
-/** Render pack changelog notes as clean bullets and inline code spans. */
 function ProNotes({ notes }: { notes: string }) {
   const inline = (text: string) => text.split(/(`[^`]+`)/g).map((part, i) =>
     part.startsWith('`') && part.endsWith('`') && part.length > 2
@@ -21,8 +20,6 @@ function ProNotes({ notes }: { notes: string }) {
   return <p className="pro-note">{inline(notes)}</p>
 }
 
-/** Settings → Pro. Account is the primary path; buying and key recovery are
- *  separated so the common case never looks like a settings form. */
 export function ProSettings() {
   const [st, setSt] = useState<service.ProStatus | null>(null)
   const [account, setAccount] = useState<service.ProAccountStatus | null>(null)

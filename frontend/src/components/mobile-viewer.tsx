@@ -11,8 +11,6 @@ type Props = {
   onOpenGps?: () => void
 }
 
-/** MuMu-class in-app phone shell: iPhone 19.5:9 bezel + docked right toolbar +
- *  tap, drag-to-swipe and mouse-wheel scrolling. */
 export function MobileViewer({ row, onClose, onOpenGps }: Props) {
   const [src, setSrc] = useState('')
   const [err, setErr] = useState('')

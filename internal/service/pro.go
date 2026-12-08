@@ -19,8 +19,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/update"
 )
 
-// The Pro key, certificate and device seed live in the vault. The vault's key
-// is in the Keychain, so no plaintext secret sits in the database or logs.
 const (
 	proVault        = "anyprofile-pro"
 	proAccount      = "license"
@@ -30,36 +28,33 @@ const (
 	proLegacyWindow = 30 * 24 * time.Hour
 )
 
-// ProStatus is what Settings → Pro shows.
 type ProStatus struct {
-	Active           bool     `json:"active"`           // a key is entered on this computer
-	Key              string   `json:"key"`              // the key with all but its last group hidden
-	State            string   `json:"state"`            // pending | active | past_due | expired | revoked; "" before the first check
-	Kind             string   `json:"kind"`             // subscription | gift | lifetime | test
-	Source           string   `json:"source"`           // stripe | gift | admin | legacy
-	Features         []string `json:"features"`         // what the certificate grants
-	PaidThrough      string   `json:"paidThrough"`      // RFC 3339, "" when unknown
-	LicenseExpiresAt string   `json:"licenseExpiresAt"` // RFC 3339, "" when none
-	GraceUntil       string   `json:"graceUntil"`       // RFC 3339, offline use ends
-	UpdatesThrough   string   `json:"updatesThrough"`   // RFC 3339, "" means unlimited
-	Version          string   `json:"version"`          // the installed pack, "" when none
-	Notes            string   `json:"notes"`            // what the installed pack changed
-	CheckedAt        string   `json:"checkedAt"`        // RFC 3339, "" when never
-	Error            string   `json:"error"`            // the last check's failure, "" when it went well
-	Offline          bool     `json:"offline"`          // certificate expired but grace is still open
-	Test             bool     `json:"test"`             // a short admin test licence
-	Waiting          bool     `json:"waiting"`          // a purchase started here waits for payment (set by the app)
+	Active           bool     `json:"active"`
+	Key              string   `json:"key"`
+	State            string   `json:"state"`
+	Kind             string   `json:"kind"`
+	Source           string   `json:"source"`
+	Features         []string `json:"features"`
+	PaidThrough      string   `json:"paidThrough"`
+	LicenseExpiresAt string   `json:"licenseExpiresAt"`
+	GraceUntil       string   `json:"graceUntil"`
+	UpdatesThrough   string   `json:"updatesThrough"`
+	Version          string   `json:"version"`
+	Notes            string   `json:"notes"`
+	CheckedAt        string   `json:"checkedAt"`
+	Error            string   `json:"error"`
+	Offline          bool     `json:"offline"`
+	Test             bool     `json:"test"`
+	Waiting          bool     `json:"waiting"`
 }
 
 type proSaved struct {
-	State       string `json:"state"`
-	PaidThrough int64  `json:"paidThrough"`
-	CheckedAt   string `json:"checkedAt"`
-	Notes       string `json:"notes"`
-	Error       string `json:"error"`
-	// Runtimes are what the server offered at the last check, signatures
-	// checked; their links expire within minutes.
-	Runtimes []pro.Runtime `json:"runtimes,omitempty"`
+	State       string        `json:"state"`
+	PaidThrough int64         `json:"paidThrough"`
+	CheckedAt   string        `json:"checkedAt"`
+	Notes       string        `json:"notes"`
+	Error       string        `json:"error"`
+	Runtimes    []pro.Runtime `json:"runtimes,omitempty"`
 }
 
 func (s *Service) proClient() pro.Client {
@@ -157,7 +152,6 @@ func (s *Service) saveProState(p proSaved) error {
 	return s.Store.SetSetting("pro_state", string(b))
 }
 
-// proInstallID is this computer's random id for the license server, made once.
 func (s *Service) proInstallID() (string, error) {
 	if v, _ := s.Store.GetSetting("pro_install_id"); v != "" {
 		return v, nil
@@ -189,8 +183,6 @@ func (s *Service) ProStatus() ProStatus {
 	if p.PaidThrough > 0 {
 		st.PaidThrough = time.Unix(p.PaidThrough, 0).UTC().Format(time.RFC3339)
 	}
-	// The signed certificate is the source of truth when this computer has
-	// one. The old unsigned pro_state only fills the gap during migration.
 	if cert, err := s.verifiedCert(); err == nil {
 		st.State = cert.Status
 		if !cert.Allowed(s.now()) && st.State != "revoked" {
@@ -226,9 +218,6 @@ func (s *Service) proAsk(key string) (pro.Ask, error) {
 		Platform: runtime.GOOS + "-" + runtime.GOARCH}, err
 }
 
-// activateCertLocked claims a device and stores a verified certificate. It
-// returns ErrUnsupported when the server predates /v1/activate; the caller
-// then uses the legacy key path for one release.
 func (s *Service) activateCertLocked(ctx context.Context, key string) (*pro.Certificate, error) {
 	id, err := s.proInstallID()
 	if err != nil {
@@ -260,8 +249,6 @@ func (s *Service) activateCertLocked(ctx context.Context, key string) (*pro.Cert
 	return cert, nil
 }
 
-// ProActivate checks a key with the server and, when it is good, keeps it
-// and installs the pack it may have. A key the server refuses is not kept.
 func (s *Service) ProActivate(ctx context.Context, key string) (ProStatus, error) {
 	key = strings.ToUpper(strings.TrimSpace(key))
 	if key == "" {
@@ -270,7 +257,6 @@ func (s *Service) ProActivate(ctx context.Context, key string) (ProStatus, error
 	s.proMu.Lock()
 	_, err := s.activateCertLocked(ctx, key)
 	if errors.Is(err, pro.ErrUnsupported) {
-		// Old server: keep the proven key path until it is upgraded.
 		ask, aerr := s.proAsk(key)
 		if aerr != nil {
 			s.proMu.Unlock()
@@ -293,14 +279,10 @@ func (s *Service) ProActivate(ctx context.Context, key string) (ProStatus, error
 	if err != nil {
 		return s.ProStatus(), err
 	}
-	// The certificate is stored; the normal check downloads the pack and
-	// refreshes the cache. A pack download failure does not discard the key.
 	_, err = s.ProCheck(ctx, true)
 	return s.ProStatus(), err
 }
 
-// checkCertLocked refreshes the snapshot when due, then asks for the pack
-// with a device-signed request.
 func (s *Service) checkCertLocked(ctx context.Context) (pro.Answer, error) {
 	var out pro.Answer
 	cert, err := s.verifiedCert()
@@ -311,7 +293,6 @@ func (s *Service) checkCertLocked(ctx context.Context) (pro.Answer, error) {
 		if fresh, rerr := s.refreshCertLocked(ctx, cert); rerr == nil {
 			cert = fresh
 		} else if errors.Is(rerr, pro.ErrUnsupported) {
-			// A server too old to refresh cannot serve the new pack path.
 			return out, rerr
 		} else if s.Log != nil {
 			s.Log.Warn("pro: refresh certificate", "err", rerr)
@@ -360,8 +341,6 @@ func (s *Service) refreshCertLocked(ctx context.Context, cert *pro.Certificate) 
 	return s.acceptCert(ans.Cert, pub)
 }
 
-// ProRedeemGift exchanges a promo/paid gift code for a certificate. It does
-// not need Stripe, and it can extend the licence already on this computer.
 func (s *Service) ProRedeemGift(ctx context.Context, code string) (ProStatus, error) {
 	code = strings.TrimSpace(code)
 	if code == "" {
@@ -412,8 +391,6 @@ func (s *Service) ProRedeemGift(ctx context.Context, code string) (ProStatus, er
 	return s.ProStatus(), nil
 }
 
-// ProCheck asks the server about the key, at most once a day unless forced,
-// and installs a newer pack it offers. Without a key it does nothing.
 func (s *Service) ProCheck(ctx context.Context, force bool) (ProStatus, error) {
 	key := s.proKey()
 	if key == "" && s.proCertToken() == "" {
@@ -421,8 +398,6 @@ func (s *Service) ProCheck(ctx context.Context, force bool) (ProStatus, error) {
 	}
 	if !force {
 		if t, err := time.Parse(time.RFC3339, s.proSaved().CheckedAt); err == nil && s.now().Sub(t) < proEvery {
-			// Legacy customers (no certificate yet) keep the old once-a-day
-			// behaviour; v2 customers skip only while the snapshot is fresh.
 			if s.proCertToken() == "" {
 				return s.ProStatus(), nil
 			}
@@ -434,8 +409,6 @@ func (s *Service) ProCheck(ctx context.Context, force bool) (ProStatus, error) {
 	s.proMu.Lock()
 	defer s.proMu.Unlock()
 
-	// First run after an upgrade: make the certificate once. An old server
-	// answers 404, and the legacy key path below keeps that customer working.
 	if s.proCertToken() == "" {
 		if _, err := s.activateCertLocked(ctx, key); err != nil && !errors.Is(err, pro.ErrUnsupported) {
 			return s.proCheckError(err)
@@ -465,7 +438,6 @@ func (s *Service) proCheckError(err error) (ProStatus, error) {
 	p.CheckedAt, p.Error = s.now().UTC().Format(time.RFC3339), err.Error()
 	var ae *apperr.Error
 	if errors.As(err, &ae) && (ae.Code == "pro_revoked" || ae.Code == "pro_bad_key") {
-		// Refunded or disputed: the pack goes with the money.
 		p.State, p.Runtimes = "revoked", nil
 		s.clearCert()
 		_ = pro.Remove(s.Dirs.Pro())
@@ -476,12 +448,9 @@ func (s *Service) proCheckError(err error) (ProStatus, error) {
 	return s.ProStatus(), err
 }
 
-// applyPro records the server's answer and installs the pack it offers.
 func (s *Service) applyPro(ctx context.Context, ans pro.Answer) error {
 	p := s.proSaved()
 	p.State, p.PaidThrough, p.CheckedAt, p.Error = ans.State, ans.PaidThrough, s.now().UTC().Format(time.RFC3339), ""
-	// Use only current offers; their links expire and the server can stop
-	// offering updates without invalidating any installed runtime.
 	p.Runtimes = ans.Runtimes
 	defer s.notify("pro")
 	defer s.OfferMobileRuntime()
@@ -506,9 +475,6 @@ func (s *Service) applyPro(ctx context.Context, ans pro.Answer) error {
 	return s.saveProState(p)
 }
 
-// ProDeactivate removes the key and the pack from this computer and frees
-// its place on the key (when the server can be reached; else it frees itself
-// after 30 days).
 func (s *Service) ProDeactivate(ctx context.Context) error {
 	s.proMu.Lock()
 	defer s.proMu.Unlock()
@@ -529,7 +495,6 @@ func (s *Service) ProDeactivate(ctx context.Context) error {
 	return pro.Remove(s.Dirs.Pro())
 }
 
-// ProPortalURL is the Stripe page where the user manages the subscription.
 func (s *Service) ProPortalURL(ctx context.Context) (string, error) {
 	if key := s.proKey(); key != "" {
 		return s.proClient().Portal(ctx, key)
@@ -537,7 +502,6 @@ func (s *Service) ProPortalURL(ctx context.Context) (string, error) {
 	return s.proAccountPortal(ctx)
 }
 
-// ProBuyURL starts a purchase: the page to open, and the ref to claim its key with.
 func (s *Service) ProBuyURL(plan string) (url, ref string, err error) {
 	if plan != "month" && plan != "year" {
 		return "", "", apperr.New("pro_bad_plan", "plan is month or year")
@@ -546,14 +510,10 @@ func (s *Service) ProBuyURL(plan string) (url, ref string, err error) {
 	return s.proClient().BuyURLWithEmail(plan, s.Language(), ref, s.accountEmail()), ref, nil
 }
 
-// ProBuyGiftURL is the page that sells a paid gift code. The code is emailed
-// after payment; it is not a subscription and does not activate this computer.
 func (s *Service) ProBuyGiftURL() string {
 	return s.proClient().BuyURLWithEmail("gift", s.Language(), "", s.accountEmail())
 }
 
-// ProClaim takes the key of a paid purchase and activates it; false while
-// the purchase is not paid yet.
 func (s *Service) ProClaim(ctx context.Context, ref string) (bool, error) {
 	key, err := s.proClient().Claim(ctx, ref)
 	if errors.Is(err, pro.ErrNotYet) {
@@ -566,7 +526,6 @@ func (s *Service) ProClaim(ctx context.Context, ref string) (bool, error) {
 	return true, err
 }
 
-// ProScripts is the installed pack's scripts folder, "" without a pack.
 func (s *Service) ProScripts() string {
 	if pro.Installed(s.Dirs.Pro()) == "" {
 		return ""
@@ -574,8 +533,6 @@ func (s *Service) ProScripts() string {
 	return pro.Scripts(s.Dirs.Pro())
 }
 
-// ProDevices lists this licence's machines; the request is signed by the
-// current device key, so the result is only available on an activated computer.
 func (s *Service) ProDevices() ([]pro.DeviceInfo, error) {
 	cert, err := s.verifiedCert()
 	if err != nil {
@@ -599,8 +556,6 @@ func (s *Service) ProDevices() ([]pro.DeviceInfo, error) {
 	})
 }
 
-// ProRemoveDevice frees another machine's slot. Removing the current machine
-// makes its next refresh fail; the app asks before doing that.
 func (s *Service) ProRemoveDevice(installID string) error {
 	cert, err := s.verifiedCert()
 	if err != nil {

@@ -16,8 +16,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// capture measures the browser once and records the verdict. It never fails
-// the launch: any error is logged and recorded as "unchecked".
 func (l *Launcher) capture(prof store.Profile, eng engine.Engine, c *cdppipe.Conn, sessionID int64) {
 	pl, ok := eng.(engine.PrimaryLanguageProbe)
 	primaryOnly := ok && pl.ProbeSeesPrimaryLanguageOnly()
@@ -35,7 +33,7 @@ func (l *Launcher) capture(prof store.Profile, eng engine.Engine, c *cdppipe.Con
 		prev, _ := l.st.FingerprintBaseline(prof.ID)
 		verdict, diff = fingerprint.CompareOrRenew(prev, s, prof.Timezone, prof.Languages, primaryOnly)
 		if verdict == "baseline" || verdict == "renewed" {
-			baseline = last // the stored baseline no longer describes this browser
+			baseline = last
 		}
 	}
 	if err := l.st.SaveFingerprint(prof.ID, baseline, last, verdict, diff); err != nil {
@@ -47,13 +45,12 @@ func (l *Launcher) capture(prof store.Profile, eng engine.Engine, c *cdppipe.Con
 	}
 }
 
-// saveChecks records the consistency checks of this launch on its session.
 func (l *Launcher) saveChecks(prof store.Profile, eng engine.Engine, s fingerprint.Sample, primaryOnly bool, sessionID int64) {
 	e := fingerprint.Expect{Engine: prof.Engine, Timezone: prof.Timezone, Languages: prof.Languages, OS: prof.Platform,
 		ChromiumMajor: fingerprint.MajorVersion(releaseChromium(eng, prof.EngineVersion)), Proxied: prof.ProxyID != "",
 		PrimaryLangOnly: primaryOnly, GeolocationAllowed: prof.Engine == "anybrowser" && anybrowser.HasGeolocation(prof)}
 	if (prof.Engine == "anybrowser" || prof.Engine == "apostate") && prof.EngineMeta.HWC > 0 {
-		e.HWC = min(prof.EngineMeta.HWC, runtime.NumCPU()) // the engine clamps to the host the same way
+		e.HWC = min(prof.EngineMeta.HWC, runtime.NumCPU())
 	}
 	b, _ := json.Marshal(fingerprint.Checks(s, e))
 	if err := l.st.SetSessionChecks(sessionID, b); err != nil {

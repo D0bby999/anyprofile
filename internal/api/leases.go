@@ -14,13 +14,11 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// lease is one session's hold on a profile or device. It lives in memory: a
-// lease only means something while the app runs.
 type lease struct {
 	id      string
 	key     string
 	owner   string
-	surface string // profile/device as the caller named it
+	surface string
 	record  bool
 	steps   []actRequest
 	expires time.Time
@@ -47,8 +45,6 @@ func (l *leaseStore) acquire(key string, ttl time.Duration) (*lease, error) {
 	return l.acquireFor(key, "", ttl)
 }
 
-// acquireFor lets the same owner (an MCP session) re-open its profile without
-// colliding with itself, while a different owner gets busy.
 func (l *leaseStore) acquireFor(key, owner string, ttl time.Duration) (*lease, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -92,9 +88,6 @@ func (l *leaseStore) touch(id string) (*lease, error) {
 	return x, nil
 }
 
-// releaseFor releases a key only for the owner that holds it.
-// ownerOf returns the live owner of a key, or "" when it is free. Expired
-// leases are removed on the way.
 func (l *leaseStore) ownerOf(key string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -150,7 +143,6 @@ func (l *leaseStore) releaseOwner(owner string) {
 	}
 }
 
-// ReleaseLease drops any lease held on key (e.g. "profile:<id>" or "device:<id>").
 func (s *Server) ReleaseLease(key string) {
 	(&s.leases).releaseKey(key)
 }
@@ -236,8 +228,6 @@ func (l *leaseStore) setRecord(id, surface string) {
 	}
 }
 
-// recordable actions are intent, not observation: find/read/screenshot are
-// skipped, and a step marked secret keeps only a placeholder.
 var recordable = map[string]bool{
 	"navigate": true, "goto": true, "click": true, "click_text": true, "type": true, "press": true, "press_key": true,
 	"scroll": true, "select": true, "select_option": true, "upload": true, "upload_file": true,
@@ -359,8 +349,6 @@ func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"released": id})
 }
 
-// checkSession validates a session id against the action's surface and
-// extends its lease. An empty session is allowed for backward compatibility.
 func (s *Server) checkSession(id string, in actRequest) error {
 	key, err := s.sessionKey(sessionIn{Profile: in.Profile, Device: in.Device})
 	if err != nil {

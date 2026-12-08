@@ -8,8 +8,6 @@ import (
 	"fmt"
 )
 
-// Account is a profile's login on one platform. The password and the 2FA
-// secret live in the Keychain under SecretKey; only flags are stored here.
 type Account struct {
 	Site        string `json:"site"`
 	Login       string `json:"login"`
@@ -27,7 +25,6 @@ func scanAccount(rows *sql.Rows) (string, Account, error) {
 	return id, a, err
 }
 
-// accountsByProfile loads the accounts of one profile, or of all when id is "".
 func (s *Store) accountsByProfile(id string) (map[string][]Account, error) {
 	q := `SELECT profile_id, ` + accountCols + ` FROM accounts`
 	var args []any
@@ -51,8 +48,6 @@ func (s *Store) accountsByProfile(id string) (map[string][]Account, error) {
 	return out, rows.Err()
 }
 
-// Account returns the profile's account on site; a new one (not yet saved)
-// when there is none, with the Keychain key it will use.
 func (s *Store) Account(profileID, site string) (Account, error) {
 	a := Account{Site: site, SecretKey: profileID + "/" + site}
 	err := s.db.QueryRow(`SELECT `+accountCols+` FROM accounts WHERE profile_id = ? AND site = ?`, profileID, site).
@@ -63,7 +58,6 @@ func (s *Store) Account(profileID, site string) (Account, error) {
 	return a, err
 }
 
-// SaveAccount writes the account, or deletes it once it holds nothing.
 func (s *Store) SaveAccount(profileID string, a Account) error {
 	if a.Site == "" || a.SecretKey == "" {
 		return fmt.Errorf("account needs a site and a secret key")
@@ -82,7 +76,6 @@ func (s *Store) SaveAccount(profileID string, a Account) error {
 	return err
 }
 
-// DeleteAccount forgets the account row; the caller removes its Keychain items.
 func (s *Store) DeleteAccount(profileID, site string) error {
 	_, err := s.db.Exec(`DELETE FROM accounts WHERE profile_id = ? AND site = ?`, profileID, site)
 	return err

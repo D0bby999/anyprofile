@@ -69,7 +69,6 @@ func TestUnpackFolderZipAndCRX(t *testing.T) {
 func TestUnpackRefusesUnsafeOrBrokenInput(t *testing.T) {
 	link := t.TempDir()
 	os.WriteFile(filepath.Join(link, "manifest.json"), []byte(manifest), 0o600)
-	// Windows without Developer Mode cannot make symlinks; that case is then moot.
 	linked := os.Symlink("/etc/passwd", filepath.Join(link, "passwd")) == nil
 
 	cases := map[string]string{

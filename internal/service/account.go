@@ -13,15 +13,11 @@ import (
 	"github.com/D0bby999/anyprofile/internal/totp"
 )
 
-// TOTPCode is the code valid right now and how long it stays valid.
 type TOTPCode struct {
 	Code        string `json:"code"`
 	SecondsLeft int    `json:"secondsLeft"`
 }
 
-// account loads the profile's account on site. A new account may only be
-// made for one of the profile's platforms; an existing one (its platform
-// since removed) can still be read, changed and forgotten.
 func (s *Service) account(id, site string) (store.Account, error) {
 	p, err := s.Store.GetProfile(id)
 	if err != nil {
@@ -38,7 +34,6 @@ func (s *Service) account(id, site string) (store.Account, error) {
 	return a, nil
 }
 
-// SetAccountLogin saves the login (email or username) of one platform.
 func (s *Service) SetAccountLogin(id, site, login string) error {
 	a, err := s.account(id, site)
 	if err != nil {
@@ -52,8 +47,6 @@ func (s *Service) SetAccountLogin(id, site, login string) error {
 	return nil
 }
 
-// SetAccountPassword stores the password in the Keychain; only the flag goes
-// into SQLite. The password never reaches the frontend.
 func (s *Service) SetAccountPassword(id, site, pw string) error {
 	if pw == "" {
 		return apperr.New("password_empty", "type a password")
@@ -69,7 +62,6 @@ func (s *Service) SetAccountPassword(id, site, pw string) error {
 	return s.saveAccount(id, a)
 }
 
-// ClearAccountPassword removes the stored password.
 func (s *Service) ClearAccountPassword(id, site string) error {
 	a, err := s.account(id, site)
 	if err != nil {
@@ -82,8 +74,6 @@ func (s *Service) ClearAccountPassword(id, site string) error {
 	return s.saveAccount(id, a)
 }
 
-// AccountPassword reads the password for the clipboard binding only. It is
-// never bound to the frontend.
 func (s *Service) AccountPassword(id, site string) ([]byte, error) {
 	a, err := s.Store.Account(id, site)
 	if err != nil {
@@ -96,7 +86,6 @@ func (s *Service) AccountPassword(id, site string) ([]byte, error) {
 	return pw, err
 }
 
-// SetTOTP parses an authenticator secret and stores the raw key in the Keychain.
 func (s *Service) SetTOTP(id, site, secret string) error {
 	key, err := totp.ParseSecret(secret)
 	if err != nil {
@@ -114,7 +103,6 @@ func (s *Service) SetTOTP(id, site, secret string) error {
 	return s.saveAccount(id, a)
 }
 
-// ClearTOTP removes the stored 2FA secret.
 func (s *Service) ClearTOTP(id, site string) error {
 	a, err := s.account(id, site)
 	if err != nil {
@@ -127,7 +115,6 @@ func (s *Service) ClearTOTP(id, site string) error {
 	return s.saveAccount(id, a)
 }
 
-// TOTPCode returns the code valid right now. The secret never leaves Go.
 func (s *Service) TOTPCode(id, site string) (TOTPCode, error) {
 	a, err := s.Store.Account(id, site)
 	if err != nil {
@@ -145,7 +132,6 @@ func (s *Service) TOTPCode(id, site string) (TOTPCode, error) {
 	return TOTPCode{Code: code, SecondsLeft: left}, nil
 }
 
-// ForgetAccount removes an account and its Keychain items.
 func (s *Service) ForgetAccount(id, site string) error {
 	a, err := s.Store.Account(id, site)
 	if err != nil {

@@ -4,7 +4,6 @@ import { t } from '../i18n'
 import { shownDonateLinks } from '../lib/donate'
 import { Icon } from './icons'
 
-/** Settings → Support AnyProfile: one button per donation link, opened in the default browser. */
 export function DonateSettings() {
   const links = shownDonateLinks()
   return (

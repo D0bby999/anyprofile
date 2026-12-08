@@ -15,16 +15,8 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
 )
 
-// Measured on LineageOS 23.2 (Android 16) without root:
-//   - the timezone: turn off automatic detection, then `cmd alarm set-timezone`;
-//   - the language: the system language needs root (persist.sys.locale), so
-//     each app gets it as its own language (`cmd locale set-app-locales`,
-//     Android 13+): every installed app and the built-in browser. An app
-//     installed while the device runs gets it at the next start.
 const browserPkg = "org.lineageos.jelly"
 
-// localeScript is the shell line that sets tz and locale on pkgs. Every value
-// was checked against a strict pattern, so none can reach the shell as code.
 func localeScript(tz, locale string, pkgs []string) (string, error) {
 	var cmds []string
 	if tz != "" {
@@ -46,7 +38,6 @@ func localeScript(tz, locale string, pkgs []string) (string, error) {
 	return strings.Join(cmds, "; "), nil
 }
 
-// thirdPartyPackages lists the apps the user installed.
 func thirdPartyPackages(ctx context.Context, a adb.Client) ([]string, error) {
 	out, err := a.Shell(ctx, "pm list packages -3")
 	if err != nil {
@@ -61,10 +52,6 @@ func thirdPartyPackages(ctx context.Context, a adb.Client) ([]string, error) {
 	return pkgs, nil
 }
 
-// setClock sets Android's clock to now. The VM boots with the time of its
-// image build (measured: 3.5 days behind), and the network time it would
-// fetch goes over UDP, which the VM has no way out for; with a clock in the
-// past, HTTPS fails on every certificate issued since.
 func setClock(ctx context.Context, a adb.Client, now time.Time) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

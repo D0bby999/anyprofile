@@ -12,7 +12,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/imgmark"
 )
 
-// MaxText caps what one snapshot or read returns, in characters.
 const MaxText = 40000
 
 type axValue struct {
@@ -44,24 +43,19 @@ type axNode struct {
 	BackendDOMNodeID int64    `json:"backendDOMNodeId"`
 }
 
-// Roles a person acts on; they get a ref.
 var actionable = map[string]bool{
 	"button": true, "link": true, "textbox": true, "searchbox": true, "combobox": true, "checkbox": true,
 	"radio": true, "switch": true, "menuitem": true, "menuitemcheckbox": true, "menuitemradio": true,
 	"tab": true, "option": true, "slider": true, "spinbutton": true, "listbox": true, "treeitem": true,
 }
 
-// Roles that only wrap others; their children are shown in their place.
 var wrappers = map[string]bool{
 	"generic": true, "none": true, "presentation": true, "group": true, "LayoutTable": true,
 	"LayoutTableRow": true, "LayoutTableCell": true, "Section": true, "Iframe": true,
 }
 
-// Shown states, in this order.
 var states = []string{"checked", "selected", "expanded", "pressed", "disabled", "required", "focused", "level"}
 
-// Snapshot returns the page as an outline of roles and names. Elements a person
-// acts on carry [ref=eN] for click and type. With ref, only that part.
 func (b *Browser) Snapshot(ctx context.Context, id, ref string) (string, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -113,9 +107,6 @@ func (b *Browser) Snapshot(ctx context.Context, id, ref string) (string, error) 
 	return head + "\n" + body, nil
 }
 
-// SnapshotMode returns Snapshot filtered by mode: ""/"full", "interactive"
-// (only lines with refs), or "diff" (line diff against the tab's previous
-// full snapshot, falling back to full on first call or major navigation).
 func (b *Browser) SnapshotMode(ctx context.Context, id, ref, mode string) (string, error) {
 	if mode == "" || mode == "full" {
 		return b.Snapshot(ctx, id, ref)
@@ -153,10 +144,6 @@ func (b *Browser) SnapshotMode(ctx context.Context, id, ref, mode string) (strin
 	return head + "\n\n" + diff, nil
 }
 
-// outline renders the tree under root as indented lines, at most limit
-// characters.
-// ref writes an element's ref; frame, when not nil, renders the frame an
-// <iframe> element shows, at depth.
 func outline(nodes []axNode, root string, limit int, ref func(int64) string, frame func(owner int64, depth int) string) string {
 	if ref == nil {
 		ref = func(n int64) string { return "e" + strconv.FormatInt(n, 10) }
@@ -239,7 +226,6 @@ func outline(nodes []axNode, root string, limit int, ref func(int64) string, fra
 	return out
 }
 
-// clean folds whitespace and caps a name at 200 characters.
 func clean(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > 200 {

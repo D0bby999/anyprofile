@@ -10,12 +10,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// pickVersion settles the engine version prof opens on. A newer installed
-// release of the same catalogue draws the same machine from the profile's
-// seed, so the profile moves to it and keeps it, as Chrome updates itself;
-// with a new Chromium its fingerprint baseline starts again, since the user
-// agent changes. A release of another catalogue would be another machine:
-// that move is the user's, never made here.
 func (l *Launcher) pickVersion(ctx context.Context, eng engine.Engine, prof *store.Profile) error {
 	rels := eng.Releases()
 	cur := -1
@@ -24,7 +18,7 @@ func (l *Launcher) pickVersion(ctx context.Context, eng engine.Engine, prof *sto
 			cur = i
 		}
 	}
-	for i := 0; cur > 0 && i < cur; i++ { // newest first: only the newer ones
+	for i := 0; cur > 0 && i < cur; i++ {
 		r := rels[i]
 		if r.Catalogue != rels[cur].Catalogue || !eng.Status(ctx, r.Version).Installed {
 			continue
@@ -50,7 +44,6 @@ func (l *Launcher) pickVersion(ctx context.Context, eng engine.Engine, prof *sto
 	return nil
 }
 
-// releaseChromium is the Chromium version of an engine release, "" if unknown.
 func releaseChromium(eng engine.Engine, version string) string {
 	for _, r := range eng.Releases() {
 		if r.Version == version {

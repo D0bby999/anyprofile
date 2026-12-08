@@ -16,8 +16,6 @@ type Props = {
   sites: Site[]
   onClose: () => void
   onCreated: () => void
-  /** 1 for one profile; more opens the dialog in bulk mode ("Create several
-   *  profiles"), the only mode that asks how many. */
   initialCount?: number
 }
 
@@ -26,10 +24,8 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
   const several = initialCount > 1
   const [count, setCount] = useState(initialCount)
   const [platforms, setPlatforms] = useState<string[]>(defaultSite && defaultSite !== 'other' ? [defaultSite] : [])
-  // null until the user picks in this dialog: the last profile's choice is offered first.
   const [proxyId, setProxyId] = useState<string | null>(null)
   const [lastProxy] = useState(() => readLastProxy())
-  // null until the user picks in this dialog: see bulkProxy below.
   const [bulkPick, setBulkPick] = useState<'auto' | 'none' | null>(null)
   const [startUrl, setStartUrl] = useState(() => syncStartUrls('', [], platforms, sites))
   const [tags, setTags] = useState('')
@@ -40,12 +36,8 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
 
   useEffect(() => { Api.ListProxies().then((p) => setProxies(p ?? [])).catch(() => setProxies([])) }, [])
   const chosen = proxyId ?? usableLastProxy(lastProxy, proxies, defaults.proxy === 'auto' ? 'auto' : '')
-  // Auto with nothing free starts on No proxy, so Create works at once; the
-  // real-IP note below says so.
   const free = proxies === null ? null : freeProxies(proxies)
   const pick = chosen === 'auto' && free === 0 ? '' : chosen
-  // Platforms that differ by country (TikTok Shop) open the proxy country's
-  // page; only a change of country rewrites the lines, picks go through pickSites.
   const country = proxies?.find((p) => p.id === pick)?.country ?? ''
   useEffect(() => setStartUrl((u) => regionStartUrls(u, platforms, sites, country)), [country])
 
@@ -54,7 +46,6 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
     setPlatforms(ids)
   }
 
-  // A pasted start page names the platform when none is picked yet.
   const guessFromUrl = () => {
     if (platforms.length) return
     const id = guessSite(startUrl.split('\n')[0], sites)
@@ -62,7 +53,6 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
   }
 
   const bulk = count > 1
-  // Auto when enough proxies are free for every profile, No proxy otherwise.
   const bulkProxy = bulkPick ?? (defaults.proxy === 'auto' && (free === null || free >= count) ? 'auto' : 'none')
   const direct = bulk ? bulkProxy === 'none' : pick === ''
 
@@ -79,7 +69,7 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
         await Api.CreateProfile(service.NewProfile.createFrom({
           engine, name: name.trim(), proxyId: pick, sites: platforms, startUrl: startUrl.trim(), notes: '', tags: parseTags(tags),
         }))
-        writeLastProxy(chosen) // Auto stays remembered when it fell back to No proxy
+        writeLastProxy(chosen)
       }
       onCreated()
     } catch (e) {

@@ -8,7 +8,6 @@
   const hash = async (s) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
     new TextEncoder().encode(s)))).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
   const gl = document.createElement('canvas').getContext('webgl');
-  // WebRTC candidates: addresses a page could learn without asking.
   const ice = await (async () => {
     try {
       const pc = new RTCPeerConnection({ iceServers: [] });
@@ -27,8 +26,6 @@
   })();
   let geo = '';
   try { geo = (await navigator.permissions.query({ name: 'geolocation' })).state; } catch {}
-  // A hidden tab may have no viewport at all (innerHeight 0): then the
-  // difference means nothing and the check is skipped.
   const chromeH = innerHeight > 0 ? outerHeight - innerHeight : -1;
   const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
   return { canvas: await hash(c.toDataURL()),

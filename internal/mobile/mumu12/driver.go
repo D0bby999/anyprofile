@@ -16,7 +16,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 )
 
-// Driver manages MuMuPlayer 12 instances on Windows via MuMuManager.exe.
 type Driver struct {
 	log *slog.Logger
 
@@ -60,7 +59,6 @@ func (d *Driver) Create(ctx context.Context, dev mobile.Device) (string, string,
 	}
 	infos, err := parseInfo(out)
 	if err != nil || len(infos) == 0 {
-		// Fall back to listing all and picking the highest index.
 		allOut, lerr := m.run(ctx, "info", "-v", "all")
 		if lerr != nil {
 			return "", "", fmt.Errorf("mumu12 create parse: %v", err)
@@ -89,7 +87,6 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 	if _, err := m.run(ctx, "control", "-v", strconv.Itoa(idx), "launch"); err != nil {
 		return mobile.Run{}, err
 	}
-	// Poll info until ADB port is assigned and Android is up.
 	deadline := time.Now().Add(2 * time.Minute)
 	var info Info
 	for time.Now().Before(deadline) {

@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// runFunc runs a program and returns its trimmed output; tests replace it.
 type runFunc func(ctx context.Context, bin string, args ...string) (string, error)
 
 func execRun(ctx context.Context, bin string, args ...string) (string, error) {
@@ -25,8 +24,6 @@ func execRun(ctx context.Context, bin string, args ...string) (string, error) {
 	return s, nil
 }
 
-// console is ldconsole.exe. Every command names the instance by its name,
-// never by index: LDPlayer gives a deleted instance's index to the next one.
 type console struct {
 	bin string
 	run runFunc
@@ -36,8 +33,6 @@ func (c console) do(ctx context.Context, args ...string) (string, error) {
 	return c.run(ctx, c.bin, args...)
 }
 
-// Instance is one line of `ldconsole list2`:
-// index,title,top window,bind window,android started,pid,vbox pid[,...]
 type Instance struct {
 	Index   int
 	Name    string
@@ -62,8 +57,6 @@ func parseList2(out string) []Instance {
 	return all
 }
 
-// find is the instance called name; ok is false when there is none (deleted
-// in LDPlayer itself).
 func (c console) find(ctx context.Context, name string) (Instance, bool, error) {
 	out, err := c.do(ctx, "list2")
 	if err != nil {
@@ -82,5 +75,4 @@ func (c console) running(ctx context.Context, name string) bool {
 	return err == nil && strings.TrimSpace(out) == "running"
 }
 
-// adbPort is the instance's adb port on 127.0.0.1 (LDPlayer: 5555 + 2×index).
 func adbPort(index int) int { return 5555 + 2*index }

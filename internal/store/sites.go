@@ -9,7 +9,6 @@ import (
 	"slices"
 )
 
-// CustomSite is a platform the user added. ID is "custom-<hex>".
 type CustomSite struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
@@ -54,8 +53,6 @@ func (s *Store) UpdateCustomSite(c CustomSite) error {
 	return affected(res, err)
 }
 
-// DeleteCustomSite removes the site from every profile (one left with none
-// becomes "other"), then the site itself.
 func (s *Store) DeleteCustomSite(id string) error {
 	tx, err := s.db.Begin()
 	if err != nil {

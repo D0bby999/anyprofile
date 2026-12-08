@@ -9,9 +9,6 @@ import (
 	"time"
 )
 
-// Handoff is an active human-in-the-loop takeover on one running profile.
-// While active, mutating MCP tools on that profile are blocked so the user
-// and agent never fight over the mouse or keyboard.
 type Handoff struct {
 	ProfileID   string `json:"profileId"`
 	ProfileName string `json:"profileName"`
@@ -91,13 +88,10 @@ func (h *handoffStore) list() []Handoff {
 	return out
 }
 
-// Handoffs returns every profile currently paused for human takeover.
 func (s *Server) Handoffs() []Handoff {
 	return (&s.handoffs).list()
 }
 
-// ResolveHandoff hands control back to the agent (cancelled=false) or cancels
-// the pending human takeover (cancelled=true).
 func (s *Server) ResolveHandoff(profileID string, cancelled bool, note string) bool {
 	ok := (&s.handoffs).resolve(profileID, cancelled, strings.TrimSpace(note))
 	if ok && s.OnHandoff != nil {
@@ -119,4 +113,3 @@ func handoffBypassTool(name string) bool {
 	}
 	return false
 }
-

@@ -17,25 +17,19 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// Bounds on what a pack may unpack to.
 const (
 	maxFile  = 50 << 20
 	maxTotal = 200 << 20
 	maxFiles = 2000
 )
 
-// The pack lives in root ("<data>/pro"): current/ is installed, previous/
-// the one before, kept for going back.
 func Current(root string) string  { return filepath.Join(root, "current") }
 func previous(root string) string { return filepath.Join(root, "previous") }
 
-// Recipes is the installed pack's recipes folder.
 func Recipes(root string) string { return filepath.Join(Current(root), "recipes") }
 
-// Scripts is the installed pack's scripts folder.
 func Scripts(root string) string { return filepath.Join(Current(root), "scripts") }
 
-// Installed is the installed pack's version, "" when none.
 func Installed(root string) string {
 	b, err := os.ReadFile(filepath.Join(Current(root), "VERSION"))
 	if err != nil {
@@ -48,10 +42,6 @@ func Installed(root string) string {
 	return v
 }
 
-// Install unpacks a verified pack zip as root/current. It unpacks into a
-// staging folder first and swaps folders only when every file is out, so a
-// failure leaves the installed pack as it was. The scripts' node_modules
-// (the user's npm install) moves over, so an update does not undo it.
 func Install(zipPath, version, root string) error {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return err
@@ -81,14 +71,13 @@ func Install(zipPath, version, root string) error {
 		}
 	}
 	if err := os.Rename(stage, cur); err != nil {
-		_ = os.Rename(prev, cur) // put the old one back
+		_ = os.Rename(prev, cur)
 		os.RemoveAll(stage)
 		return err
 	}
 	return nil
 }
 
-// Remove deletes the pack from this computer.
 func Remove(root string) error { return os.RemoveAll(root) }
 
 func readVersion(dir string) string {
@@ -101,8 +90,6 @@ func dirExists(p string) bool {
 	return err == nil && fi.IsDir()
 }
 
-// unzip writes plain files only: no absolute or escaping paths, no links,
-// within the bounds above.
 func unzip(zipPath, dst string) error {
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {

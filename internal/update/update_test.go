@@ -32,7 +32,6 @@ func TestNewer(t *testing.T) {
 	}
 }
 
-// release serves a signed manifest and its file from a TLS test server.
 type release struct {
 	srv  *httptest.Server
 	body []byte
@@ -94,7 +93,6 @@ func TestRefusesWhatTheKeyDidNotSign(t *testing.T) {
 	r := newRelease(t, "9.0.0")
 	good := r.m.Assets[Platform()]
 
-	// The file on the server changed after signing: removed after download.
 	r.body = []byte("tampered build")
 	dir := t.TempDir()
 	if _, err := Download(context.Background(), r.srv.Client(), good, dir, nil); err == nil {
@@ -104,27 +102,23 @@ func TestRefusesWhatTheKeyDidNotSign(t *testing.T) {
 		t.Fatalf("tampered file left behind: %v", entries)
 	}
 
-	// An older signed release relabelled as newer: the signature names its version.
 	m := r.m
 	m.Version = "10.0.0"
 	if _, err := m.AssetFor(Platform()); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("relabelled version: %v", err)
 	}
-	// Another platform's file offered for this one.
 	m = Manifest{Version: "9.0.0", Assets: map[string]Asset{Platform(): r.m.Assets[Platform()]}}
 	r.sign("plan9-mips", "9.0.0", good.SHA256)
 	m.Assets[Platform()] = r.m.Assets["plan9-mips"]
 	if _, err := m.AssetFor(Platform()); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("other platform's signature: %v", err)
 	}
-	// Signed by someone else.
 	_, other, _ := ed25519.GenerateKey(nil)
 	r.key = other
 	r.sign(Platform(), "9.0.0", good.SHA256)
 	if _, err := r.m.AssetFor(Platform()); !errors.Is(err, ErrBadSignature) {
 		t.Fatalf("foreign key: %v", err)
 	}
-	// No file for this platform, or plain http.
 	if _, err := (Manifest{Version: "9.0.0"}).AssetFor(Platform()); !errors.Is(err, ErrNoAsset) {
 		t.Fatalf("missing asset: %v", err)
 	}
@@ -153,8 +147,6 @@ func TestFetchRejectsBadManifest(t *testing.T) {
 	}
 }
 
-// Current must match wails.json, which make build passes in; the default is
-// what `go run` and tests see.
 func TestCurrentMatchesWailsJSON(t *testing.T) {
 	b, err := os.ReadFile("../../wails.json")
 	if err != nil {
@@ -176,7 +168,6 @@ func TestEngineListSignature(t *testing.T) {
 	msg, _ := EnginesMessage(compact)
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, msg))
 
-	// latest.json is indented after signing: the list still verifies.
 	m := Manifest{Version: "0.2.0", Engines: compact, EnginesSig: sig}
 	pretty, _ := json.MarshalIndent(m, "", "  ")
 	var back Manifest
@@ -187,7 +178,6 @@ func TestEngineListSignature(t *testing.T) {
 	if err != nil || len(rs) != 1 || rs[0].Version != "0.4.6" {
 		t.Fatalf("verify = %+v, %v", rs, err)
 	}
-	// One changed value, or another key: refused.
 	if _, err := verifyEngines(pub, []byte(`[{"engine":"fury","version":"0.4.7"}]`), sig); !errors.Is(err, ErrBadEnginesSignature) {
 		t.Fatalf("changed list = %v", err)
 	}

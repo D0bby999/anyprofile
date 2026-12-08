@@ -27,7 +27,6 @@ type Props = {
   onChanged: () => void
 }
 
-/** Standalone APK editor panel: mirrors ProfileDrawer's split-drawer design next to the table. */
 export function ApkDrawer({
   app, proxies, canUse, working, hostRunning = false, onClose, onOpen, onMultiAcc, onCloseApp, onClearCache, onClearData, onCreateShortcut, onRemove, onChanged,
 }: Props) {

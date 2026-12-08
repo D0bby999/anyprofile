@@ -7,30 +7,26 @@ import (
 	"errors"
 )
 
-// Proxy is an upstream proxy. Its password is not here: it lives in the
-// Keychain under secrets.ServiceProxy with the proxy id as the account.
 type Proxy struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	Scheme   string `json:"scheme"` // "http" | "https" | "socks5"
-	Host     string `json:"host"`
-	Port     int    `json:"port"`
-	Username string `json:"username"`
-	ExitIP   string `json:"exitIp"`
-	Country  string `json:"country"`
-	Timezone string `json:"timezone"`
-	// ExitIP6 and Timezone6 are set when sites with IPv6 see the proxy at
-	// another address than ExitIP.
+	ID        string   `json:"id"`
+	Label     string   `json:"label"`
+	Scheme    string   `json:"scheme"`
+	Host      string   `json:"host"`
+	Port      int      `json:"port"`
+	Username  string   `json:"username"`
+	ExitIP    string   `json:"exitIp"`
+	Country   string   `json:"country"`
+	Timezone  string   `json:"timezone"`
 	ExitIP6   string   `json:"exitIp6"`
 	Timezone6 string   `json:"timezone6"`
 	Lat       *float64 `json:"lat"`
 	Lon       *float64 `json:"lon"`
 	Rotating  bool     `json:"rotating"`
 	CheckedAt string   `json:"checkedAt"`
-	FailedAt  string   `json:"failedAt"` // when the last check failed; "" if it passed
+	FailedAt  string   `json:"failedAt"`
 	CreatedAt string   `json:"createdAt"`
 	Note      string   `json:"note"`
-	ExpiresOn string   `json:"expiresOn"` // YYYY-MM-DD, "" = no date
+	ExpiresOn string   `json:"expiresOn"`
 }
 
 const proxyCols = `id, label, scheme, host, port, username, COALESCE(exit_ip, ''), COALESCE(country, ''),
@@ -78,13 +74,11 @@ func (s *Store) ListProxies() ([]Proxy, error) {
 	return out, rows.Err()
 }
 
-// UpdateProxyMeta saves the editable proxy fields.
 func (s *Store) UpdateProxyMeta(id, label, note, expiresOn string) error {
 	res, err := s.db.Exec(`UPDATE proxies SET label = ?, note = ?, expires_on = ? WHERE id = ?`, label, note, expiresOn, id)
 	return affected(res, err)
 }
 
-// SaveProxyCheck records where the proxy exits, as measured through it.
 func (s *Store) SaveProxyCheck(p Proxy) error {
 	res, err := s.db.Exec(`UPDATE proxies SET exit_ip=?, country=?, timezone=?, lat=?, lon=?, rotating=?,
 		exit_ip6=?, timezone6=?, checked_at=?, failed_at='' WHERE id=?`,
@@ -92,20 +86,17 @@ func (s *Store) SaveProxyCheck(p Proxy) error {
 	return affected(res, err)
 }
 
-// SaveProxyFailure records a failed check. The last good exit stays.
 func (s *Store) SaveProxyFailure(id string) error {
 	t := now()
 	res, err := s.db.Exec(`UPDATE proxies SET checked_at=?, failed_at=? WHERE id=?`, t, t, id)
 	return affected(res, err)
 }
 
-// DeleteProxy detaches it from profiles (ON DELETE SET NULL); the caller drops the Keychain item.
 func (s *Store) DeleteProxy(id string) error {
 	res, err := s.db.Exec(`DELETE FROM proxies WHERE id = ?`, id)
 	return affected(res, err)
 }
 
-// ProxyUsage maps proxy id to the names of live profiles and mobile devices using it.
 func (s *Store) ProxyUsage() (map[string][]string, error) {
 	rows, err := s.db.Query(`SELECT proxy_id, name FROM profiles WHERE proxy_id IS NOT NULL AND deleted_at IS NULL
 		UNION ALL SELECT proxy_id, name FROM mobile_devices WHERE proxy_id IS NOT NULL AND deleted_at IS NULL

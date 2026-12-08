@@ -10,8 +10,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile"
 )
 
-// Android permissions an agent may grant. A fixed allowlist keeps a typo or a
-// prompt-injected package from granting something broad.
 var grantable = map[string]string{
 	"camera":        "android.permission.CAMERA",
 	"microphone":    "android.permission.RECORD_AUDIO",
@@ -20,7 +18,6 @@ var grantable = map[string]string{
 	"photos":        "android.permission.READ_MEDIA_IMAGES",
 }
 
-// GrantPermission grants one allowlisted permission to an installed package.
 func (d *Device) GrantPermission(ctx context.Context, pkg, permission string) error {
 	perm, err := grantablePermission(permission)
 	if err != nil {
@@ -33,7 +30,6 @@ func (d *Device) GrantPermission(ctx context.Context, pkg, permission string) er
 	return err
 }
 
-// RevokePermission removes one allowlisted permission.
 func (d *Device) RevokePermission(ctx context.Context, pkg, permission string) error {
 	perm, err := grantablePermission(permission)
 	if err != nil {

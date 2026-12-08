@@ -9,7 +9,6 @@ import (
 	"os"
 )
 
-// CopyFile copies src to dst on non-macOS platforms.
 func CopyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {

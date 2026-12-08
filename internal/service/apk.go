@@ -25,7 +25,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// APKInspect is the offline preview returned right after choosing an APK/split bundle.
 type APKInspect struct {
 	FilePath       string   `json:"filePath"`
 	SizeBytes      int64    `json:"sizeBytes"`
@@ -44,7 +43,6 @@ type APKInspect struct {
 	ABIWarning     string   `json:"abiWarning,omitempty"`
 }
 
-// APKInput configures adding and installing an APK into AnyProfile's Pro APK tab.
 type APKInput struct {
 	FilePath         string `json:"filePath"`
 	Label            string `json:"label"`
@@ -56,7 +54,6 @@ type APKInput struct {
 	CreateShortcut   bool   `json:"createShortcut"`
 }
 
-// APKUpdate updates editable metadata, network and hardware fingerprint settings for a cataloged APK.
 type APKUpdate struct {
 	Package          string `json:"package"`
 	Label            string `json:"label"`
@@ -86,10 +83,6 @@ func (s *Service) apkCacheDir() string {
 	return filepath.Join(os.TempDir(), "anyprofile-apks")
 }
 
-// ListAPKs returns all saved standalone APK entries. Readable even if Pro has
-// lapsed so users can see and remove previously added apps. Lazily backfills a
-// unique hardware identity & android_id for legacy entries so every APK has its
-// own anti-detect fingerprint.
 func (s *Service) ListAPKs() ([]store.MobileAPK, error) {
 	list, err := s.Store.ListMobileAPKs()
 	if err != nil {
@@ -179,7 +172,6 @@ func (s *Service) ensureAPKIdentityFields(pkg, curIdentity, curAndroidID, templa
 	return idn, aid
 }
 
-// InspectAPK parses an .apk/.xapk/.apks/.apkm completely offline (Pro-gated).
 func (s *Service) InspectAPK(_ context.Context, pkgPath string) (APKInspect, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return APKInspect{}, err
@@ -223,8 +215,6 @@ func (s *Service) InspectAPK(_ context.Context, pkgPath string) (APKInspect, err
 	return res, nil
 }
 
-// AddAPK inspects, caches, installs onto the chosen (or shared) Android device,
-// catalogs the APK, and optionally creates a desktop shortcut (Pro-gated).
 func (s *Service) AddAPK(ctx context.Context, in APKInput) (store.MobileAPK, error) {
 	return s.addAPK(ctx, in, true)
 }
@@ -246,8 +236,6 @@ func (s *Service) addAPK(ctx context.Context, in APKInput, cacheFile bool) (stor
 		return store.MobileAPK{}, err
 	}
 	idn, aid := s.ensureAPKIdentityFields(info.Package, "", "", in.IdentityTemplate)
-	// Align the APK host's hardware identity BEFORE booting it so an immediate
-	// LaunchAPK right after AddAPK doesn't need to reboot the VM mid-dexopt.
 	if !s.mobileRunning(devID) {
 		if hostDev, herr := s.liveMobile(devID); herr == nil {
 			hostDev.IdentityJSON = idn
@@ -267,9 +255,6 @@ func (s *Service) addAPK(ctx context.Context, in APKInput, cacheFile bool) (stor
 		return store.MobileAPK{}, err
 	}
 
-	// Local file installs keep a cached copy so re-installing on another device
-	// survives moving the original file; Store downloads can be re-fetched on
-	// demand and skip caching to avoid piling up hundreds of MB in mobile/apks/.
 	cachedPath := ""
 	if cacheFile {
 		cachedPath = in.FilePath
@@ -283,7 +268,6 @@ func (s *Service) addAPK(ctx context.Context, in APKInput, cacheFile bool) (stor
 			}
 		}
 	} else if dir := s.apkCacheDir(); dir != "" {
-		// Remove any stale cached installer from a previous install of this package.
 		for _, ext := range []string{".apk", ".apks", ".xapk", ".apkm"} {
 			_ = os.Remove(filepath.Join(dir, info.Package+ext))
 		}
@@ -331,14 +315,10 @@ func (s *Service) addAPK(ctx context.Context, in APKInput, cacheFile bool) (stor
 	return s.Store.GetMobileAPK(rec.Package)
 }
 
-// LaunchAPK opens a cataloged Android app directly on its assigned (or override)
-// Mobile device, booting or waking the VM first if needed (Pro-gated).
 func (s *Service) LaunchAPK(ctx context.Context, pkg, deviceID string) error {
 	return s.launchAPK(ctx, pkg, deviceID, true)
 }
 
-// LaunchAPKHeadless launches a cataloged Android app on the dedicated APK host
-// without opening a viewport window, for AI agents and automation (Pro-gated).
 func (s *Service) LaunchAPKHeadless(ctx context.Context, pkg string) error {
 	return s.launchAPK(ctx, pkg, "", false)
 }
@@ -366,9 +346,6 @@ func (s *Service) launchAPK(ctx context.Context, pkg, deviceID string, showWindo
 		rec.IdentityJSON, rec.AndroidID = s.ensureAPKIdentityFields(rec.Package, rec.IdentityJSON, rec.AndroidID, "")
 		_ = s.Store.SetMobileAPKIdentity(rec.Package, rec.IdentityJSON, rec.AndroidID)
 	}
-	// Ensure the dedicated APK host boots with THIS APK's exact hardware identity
-	// (ro.product.model, IMEI, serial, build fingerprint, GPU vendor/renderer, MIDR).
-	// Same identity = instant (~1s) launch; different identity = clean reboot with new props.
 	if hostDev, err := s.liveMobile(targetID); err == nil {
 		idChanged := hostDev.IdentityJSON != rec.IdentityJSON
 		if idChanged || hostDev.ProxyID != rec.ProxyID {
@@ -386,24 +363,16 @@ func (s *Service) launchAPK(ctx context.Context, pkg, deviceID string, showWindo
 		}
 	}
 
-	// Hot-swap the userspace vnet upstream proxy on the running APK host so each
-	// standalone APK routes through its own configured proxy (or direct) in 0ms.
 	if err := s.applyAPKProxy(ctx, targetID, rec.ProxyID); err != nil {
 		return err
 	}
 
-	// If the APK host was previously paused by anyprofile-view on window close,
-	// thaw its vCPUs (and cancel any idle auto-stop timer) before any ADB shell command.
 	s.resumeAPKHost(targetID)
 
 	c, err := s.MobileControl(targetID)
 	if err != nil {
 		return err
 	}
-	// Wake Android from Doze/sleep (headless boot sets screen_off_timeout=15000 & stayon=false,
-	// which otherwise leaves SurfaceFlinger producing black frames), apply per-APK runtime
-	// identity (SSAID android_id, device_name, battery), and tombstone other cataloged APKs
-	// unless Keep-Alive / AFK Farm mode is enabled.
 	_, _ = c.ADB.Shell(ctx, "dumpsys deviceidle unforce 2>/dev/null || true; settings put system screen_off_timeout 2147483647; svc power stayon true; input keyevent 224; wm dismiss-keyguard")
 	s.flushPendingAPKUninstalls(ctx, c)
 	s.apkApplyRuntimeIdentity(ctx, c, rec)
@@ -415,7 +384,6 @@ func (s *Service) launchAPK(ctx context.Context, pkg, deviceID string, showWindo
 		s.SetMobileKeepAlive(targetID, true)
 	}
 
-	// If the APK is not yet installed on the dedicated APK host, install from cache.
 	if out, err := c.ADB.Shell(ctx, "pm path "+rec.Package); err != nil || !strings.Contains(out, "package:") {
 		if rec.FilePath != "" {
 			if _, stErr := os.Stat(rec.FilePath); stErr == nil {
@@ -426,8 +394,6 @@ func (s *Service) launchAPK(ctx context.Context, pkg, deviceID string, showWindo
 		}
 	}
 
-	// Apply orientation preference: "auto" unlocks Android auto-rotation so the
-	// window follows the app's natural orientation; portrait/landscape hard-locks it.
 	switch rec.Orientation {
 	case "portrait":
 		_ = s.SetMobileOrientation(ctx, targetID, "portrait")
@@ -455,8 +421,6 @@ func (s *Service) launchAPK(ctx context.Context, pkg, deviceID string, showWindo
 	return nil
 }
 
-// ShowAPK opens the clean standalone app-mode viewport window for a cataloged APK
-// when its host is already running (Pro-gated).
 func (s *Service) ShowAPK(ctx context.Context, pkg string) error {
 	if err := s.mobileAllowed(); err != nil {
 		return err
@@ -472,8 +436,6 @@ func (s *Service) ShowAPK(ctx context.Context, pkg string) error {
 	return s.showMobileDeviceWithTitle(ctx, hostID, rec.Label, true)
 }
 
-// CloseAPK force-stops pkg on the APK host and either pauses the host (~0% idle CPU)
-// or powers it off completely when stopHost is true.
 func (s *Service) CloseAPK(ctx context.Context, pkg string, stopHost bool) error {
 	rec, err := s.Store.GetMobileAPK(pkg)
 	if err != nil {
@@ -506,7 +468,6 @@ func (s *Service) CloseAPK(ctx context.Context, pkg string, stopHost bool) error
 	return nil
 }
 
-// APKControl returns the ADB UI controller for the running APK host.
 func (s *Service) APKControl(pkg string) (*control.Device, error) {
 	rec, err := s.Store.GetMobileAPK(pkg)
 	if err != nil {
@@ -520,7 +481,6 @@ func (s *Service) APKControl(pkg string) (*control.Device, error) {
 	return s.MobileControl(hostID)
 }
 
-// APKHostRunning reports whether the dedicated standalone APK host VM is running.
 func (s *Service) APKHostRunning() bool {
 	id, ok := s.apkHostID("")
 	return ok && s.mobileRunning(id)
@@ -544,7 +504,6 @@ func (s *Service) apkHostID(preferredID string) (string, bool) {
 	return "", false
 }
 
-// UpdateAPK saves custom label, orientation, proxy and notes for a cataloged APK (Pro-gated).
 func (s *Service) UpdateAPK(ctx context.Context, in APKUpdate) (store.MobileAPK, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return store.MobileAPK{}, err
@@ -580,8 +539,6 @@ func (s *Service) UpdateAPK(ctx context.Context, in APKUpdate) (store.MobileAPK,
 	if err != nil {
 		return store.MobileAPK{}, err
 	}
-	// If the APK host is currently running with this APK's identity and proxy changed,
-	// hot-swap vnet immediately (0ms) so the running app picks up the new route.
 	if rec.ProxyID != cur.ProxyID {
 		if hostID, ok := s.apkHostID(rec.DeviceID); ok && s.mobileRunning(hostID) {
 			if hostDev, herr := s.liveMobile(hostID); herr == nil && hostDev.IdentityJSON == rec.IdentityJSON {
@@ -589,7 +546,6 @@ func (s *Service) UpdateAPK(ctx context.Context, in APKUpdate) (store.MobileAPK,
 			}
 		}
 	}
-	// If the shortcut already existed, refresh it so its name stays in sync.
 	if rec.ShortcutPath != "" {
 		_ = os.RemoveAll(rec.ShortcutPath)
 		if sc, serr := s.makeAPKShortcut(rec); serr == nil {
@@ -622,7 +578,6 @@ func (s *Service) applyAPKProxy(ctx context.Context, devID, proxyID string) erro
 	if err := swapper.SetUpstream(devID, up); err != nil {
 		return err
 	}
-	// Update titlebar proxy/country badge immediately on 0ms hot-swap.
 	badgeStatus, badgeCountry, badgeLabel := "direct", "", "Direct connection"
 	if proxyID != "" {
 		badgeStatus = "ok"
@@ -662,9 +617,8 @@ func (s *Service) applyAPKProxy(ctx context.Context, devID, proxyID string) erro
 	return nil
 }
 
-// APKHostConfig configures the dedicated standalone APK Runner VM.
 type APKHostConfig struct {
-	Profile     string `json:"profile"` // "light", "game", "custom"
+	Profile     string `json:"profile"`
 	RAMMB       int    `json:"ramMb"`
 	CPUs        int    `json:"cpus"`
 	WithGMS     bool   `json:"withGms"`
@@ -673,7 +627,6 @@ type APKHostConfig struct {
 
 const apkHostConfigKey = "apk_host_config"
 
-// APKHostConfig returns the persisted configuration for the dedicated APK Runner VM.
 func (s *Service) APKHostConfig() APKHostConfig {
 	cfg := APKHostConfig{
 		Profile:     "light",
@@ -697,9 +650,6 @@ func (s *Service) APKHostConfig() APKHostConfig {
 	return cfg
 }
 
-// UpdateAPKHostConfig updates RAM, CPU, GMS, and AFK Keep-Alive for the dedicated APK host.
-// If the host is running and hardware specs (RAM/CPU/GMS) changed, it stops the host so the
-// next launch boots cleanly with the new resources.
 func (s *Service) UpdateAPKHostConfig(ctx context.Context, cfg APKHostConfig) (APKHostConfig, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return APKHostConfig{}, err
@@ -760,10 +710,9 @@ func (s *Service) UpdateAPKHostConfig(ctx context.Context, cfg APKHostConfig) (A
 	return cfg, nil
 }
 
-// APKHostInfo reports live state, config, and physical disk usage of the dedicated APK host VM.
 type APKHostInfo struct {
 	HostID      string `json:"hostId"`
-	State       string `json:"state"` // "stopped", "running", "paused"
+	State       string `json:"state"`
 	DiskMB      int64  `json:"diskMb"`
 	Profile     string `json:"profile"`
 	RAMMB       int    `json:"ramMb"`
@@ -772,7 +721,6 @@ type APKHostInfo struct {
 	KeepRunning bool   `json:"keepRunning"`
 }
 
-// APKHostStatus returns the dedicated APK host's current state, config, and physical APFS disk size.
 func (s *Service) APKHostStatus() APKHostInfo {
 	cfg := s.APKHostConfig()
 	info := APKHostInfo{
@@ -806,7 +754,6 @@ func (s *Service) APKHostStatus() APKHostInfo {
 	return info
 }
 
-// StopAPKHost stops the dedicated standalone APK host VM to immediately reclaim host RAM.
 func (s *Service) StopAPKHost(ctx context.Context) error {
 	hostID, ok := s.apkHostID("")
 	if !ok || !s.mobileRunning(hostID) {
@@ -819,8 +766,6 @@ func (s *Service) StopAPKHost(ctx context.Context) error {
 	return nil
 }
 
-// CompactAPKHostDisk trims caches/fstrim (when running) or punches APFS sparse
-// holes (when stopped) on the dedicated APK host VM.
 func (s *Service) CompactAPKHostDisk(ctx context.Context) (CompactDiskResult, error) {
 	hostID, ok := s.apkHostID("")
 	if !ok {
@@ -834,8 +779,6 @@ func (s *Service) CompactAPKHostDisk(ctx context.Context) (CompactDiskResult, er
 	}
 	res, err := s.CompactMobileDisk(ctx, hostID)
 	if err == nil {
-		// Also prune redundant installer copies in mobile/apks/ (apps are already
-		// installed inside userdata.img; frees hundreds of MB to GBs immediately).
 		if prunedBytes := s.pruneAPKCacheCopies(); prunedBytes > 0 {
 			prunedMB := prunedBytes >> 20
 			res.BeforeMB += prunedMB
@@ -846,8 +789,6 @@ func (s *Service) CompactAPKHostDisk(ctx context.Context) (CompactDiskResult, er
 	return res, err
 }
 
-// FixAPKHostPlayProtect resets Google Services (gsf/gms/vending) on the running
-// APK host without touching any installed standalone APKs.
 func (s *Service) FixAPKHostPlayProtect(ctx context.Context) error {
 	hostID, ok := s.apkHostID("")
 	if !ok || !s.mobileRunning(hostID) {
@@ -861,8 +802,6 @@ func (s *Service) FixAPKHostPlayProtect(ctx context.Context) error {
 	return s.FixMobilePlayProtect(ctx, hostID)
 }
 
-// ClearAPKCache clears temporary video/image cache directories for a single APK
-// without logging the user out or deleting app data.
 func (s *Service) ClearAPKCache(ctx context.Context, pkg string) error {
 	if !apk.ValidPackageName(pkg) {
 		return apperr.New("mobile_package", "invalid package name")
@@ -878,8 +817,6 @@ func (s *Service) ClearAPKCache(ctx context.Context, pkg string) error {
 	return nil
 }
 
-// ClearAPKData wipes a single APK's local data (pm clear) while keeping the app
-// installed, and rotates its Android ID for a clean fresh login.
 func (s *Service) ClearAPKData(ctx context.Context, pkg string) error {
 	if !apk.ValidPackageName(pkg) {
 		return apperr.New("mobile_package", "invalid package name")
@@ -900,8 +837,6 @@ func (s *Service) ClearAPKData(ctx context.Context, pkg string) error {
 	return nil
 }
 
-// apkApplyRuntimeIdentity sets the per-APK SSAID (android_id), friendly device
-// name, and deterministic battery level inside Android.
 func (s *Service) apkApplyRuntimeIdentity(ctx context.Context, c *control.Device, rec store.MobileAPK) {
 	var script strings.Builder
 	if rec.AndroidID != "" {
@@ -916,7 +851,6 @@ func (s *Service) apkApplyRuntimeIdentity(ctx context.Context, c *control.Device
 	_, _ = c.ADB.Shell(ctx, script.String())
 }
 
-// SetAPKOrientation saves the preferred window orientation for pkg (Pro-gated).
 func (s *Service) SetAPKOrientation(pkg, orientation string) error {
 	if err := s.mobileAllowed(); err != nil {
 		return err
@@ -938,18 +872,6 @@ func (s *Service) SetAPKOrientation(pkg, orientation string) error {
 	return nil
 }
 
-// CloneAPKToMobile creates 1..10 independent AFK-optimized Mobile devices configured
-// for multi-account farming of pkg.
-//   - mode "clean" (default): creates fresh AFK devices and queues the local cached
-//     APK/split bundle (or auto-pulls it from the APK host via ADB if installed via
-//     Aurora Store / pruned) for automatic first-boot install + launch without
-//     re-downloading from the internet.
-//   - mode "clone": performs an instant macOS APFS copy-on-write clone of the APK
-//     host (<1s, ~0 extra SSD bytes initially), preserving installed APKs & OBBs,
-//     assigning fresh hardware/Android/Google IDs, clearing pkg's account login
-//     session, and auto-launching pkg on first boot.
-//   - autoProxy: assigns a distinct free sticky proxy to each created account,
-//     falling back to direct cleanly when the free proxy pool runs out.
 func (s *Service) CloneAPKToMobile(ctx context.Context, pkg, baseName string, count int, withGMS bool, mode string, autoProxy bool) ([]store.MobileDevice, error) {
 	if err := s.mobileReady(); err != nil {
 		return nil, err
@@ -1017,9 +939,6 @@ func (s *Service) CloneAPKToMobile(ctx context.Context, pkg, baseName string, co
 	return created, nil
 }
 
-// cloneAPKViaAPFS clones the APK host's disks via APFS copy-on-write (<1s, ~0 extra
-// SSD bytes initially) so heavy games and OBBs are immediately ready on every account,
-// while resetting hardware/Android/Google IDs and clearing pkg's login session.
 func (s *Service) cloneAPKViaAPFS(ctx context.Context, rec store.MobileAPK, baseName string, count int, autoProxy bool) ([]store.MobileDevice, error) {
 	cloner, ok := s.Mobile.Driver().(interface {
 		CloneDevice(context.Context, mobile.Device, mobile.Device, bool) (string, string, error)
@@ -1035,7 +954,6 @@ func (s *Service) cloneAPKViaAPFS(ctx context.Context, rec store.MobileAPK, base
 	if err != nil {
 		return nil, err
 	}
-	// Stop the APK host cleanly so the APFS clone captures a crash-consistent userdata.img.
 	if s.mobileRunning(hostID) {
 		s.cancelAPKIdleStop()
 		if err := s.StopMobileDevice(ctx, hostID); err != nil {
@@ -1091,8 +1009,6 @@ func (s *Service) cloneAPKViaAPFS(ctx context.Context, rec store.MobileAPK, base
 		if err := s.Store.SetMobileDriverState(dst.ID, ref, img); err != nil {
 			return created, err
 		}
-		// Wipe pkg's account session (preserving /data/app and /sdcard/Android/obb)
-		// and launch pkg automatically after first-boot identity regeneration.
 		if mobile.ValidPackage(rec.Package) {
 			instDir := filepath.Join(s.Dirs.MobileDevice(dst.ID), "inst")
 			_ = os.MkdirAll(instDir, 0o700)
@@ -1125,9 +1041,6 @@ func (s *Service) writeAutoInstallMarker(devID, bundlePath, pkg string) {
 	_ = os.WriteFile(filepath.Join(instDir, ".auto_install_apk"), payload, 0o600)
 }
 
-// resolveAPKBundleForClone returns an existing local installer for rec, or pulls
-// all installed APK splits directly from the running/paused APK host into a local
-// uncompressed .apks archive so multi-account cloning never re-downloads from the web.
 func (s *Service) resolveAPKBundleForClone(ctx context.Context, rec store.MobileAPK) string {
 	if rec.FilePath != "" {
 		if st, err := os.Stat(rec.FilePath); err == nil && !st.IsDir() && st.Size() > 0 {
@@ -1242,7 +1155,6 @@ func addZipStoreFile(zw *zip.Writer, entryName, srcPath string) error {
 	return err
 }
 
-// SetAPKDevice assigns pkg to a specific Mobile device (or empty for auto) (Pro-gated).
 func (s *Service) SetAPKDevice(pkg, deviceID string) error {
 	if err := s.mobileAllowed(); err != nil {
 		return err
@@ -1259,7 +1171,6 @@ func (s *Service) SetAPKDevice(pkg, deviceID string) error {
 	return nil
 }
 
-// CreateAPKShortcut creates an OS launcher shortcut (.app / .lnk / .desktop) (Pro-gated).
 func (s *Service) CreateAPKShortcut(pkg string) (string, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return "", err
@@ -1277,13 +1188,10 @@ func (s *Service) CreateAPKShortcut(pkg string) (string, error) {
 	return sc, nil
 }
 
-// ListTrashedAPKs returns standalone APK entries currently in the Trash.
 func (s *Service) ListTrashedAPKs() ([]store.MobileAPK, error) {
 	return s.Store.ListTrashedMobileAPKs()
 }
 
-// TrashAPK moves a standalone APK entry to Trash (closing the app if running
-// while keeping the installed package and data intact for instant Restore).
 func (s *Service) TrashAPK(ctx context.Context, pkg string) error {
 	if _, err := s.Store.GetMobileAPK(pkg); err != nil {
 		return err
@@ -1296,7 +1204,6 @@ func (s *Service) TrashAPK(ctx context.Context, pkg string) error {
 	return nil
 }
 
-// RestoreAPK restores a trashed standalone APK entry back to the APK list.
 func (s *Service) RestoreAPK(pkg string) error {
 	if err := s.Store.RestoreMobileAPK(pkg); err != nil {
 		return err
@@ -1305,14 +1212,10 @@ func (s *Service) RestoreAPK(pkg string) error {
 	return nil
 }
 
-// PurgeAPK permanently deletes a trashed APK entry, uninstalling it from the host.
 func (s *Service) PurgeAPK(ctx context.Context, pkg string) error {
 	return s.DeleteAPK(ctx, pkg, true)
 }
 
-// DeleteAPK removes an APK entry from AnyProfile, deletes its shortcut & cached
-// file, and optionally uninstalls it from its target device (immediately when
-// running/paused, or queued for next boot so deleted apps never resurrect).
 func (s *Service) DeleteAPK(ctx context.Context, pkg string, uninstall bool) error {
 	rec, err := s.Store.GetMobileAPK(pkg)
 	if err != nil {
@@ -1332,7 +1235,6 @@ func (s *Service) DeleteAPK(ctx context.Context, pkg string, uninstall bool) err
 			if c, cerr := s.MobileControl(hostID); cerr == nil {
 				if uninstallAPKOnDevice(ctx, c, rec.Package) {
 					s.removePendingAPKUninstall(rec.Package)
-					// Trim freed blocks inside Android so subsequent sparse hole-punch reclaims SSD space.
 					trimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 					_, _ = c.ADB.Shell(trimCtx, "pm trim-caches 999G >/dev/null 2>&1 || true; sm fstrim >/dev/null 2>&1 || true")
 					cancel()
@@ -1377,9 +1279,6 @@ func (s *Service) cancelAPKIdleStop() {
 	s.apkIdleMu.Unlock()
 }
 
-// scheduleAPKIdleStop powers off a paused APK host after a quiet period (default 3m)
-// to reclaim ~1.8 GB of host RAM + GPU memory, then punches APFS sparse holes on its
-// stopped userdata.img to reclaim freed SSD blocks automatically.
 func (s *Service) scheduleAPKIdleStop(hostID string) {
 	if hostID == "" {
 		return
@@ -1415,7 +1314,6 @@ func (s *Service) scheduleAPKIdleStop(hostID string) {
 		err := s.StopMobileDevice(stopCtx, hostID)
 		cancel()
 		if err == nil {
-			// StopMobileDevice already runs stop-time cache trim + fstrim before poweroff.
 			s.notify("apk")
 		}
 	})
@@ -1423,9 +1321,6 @@ func (s *Service) scheduleAPKIdleStop(hostID string) {
 	s.apkIdleMu.Unlock()
 }
 
-// pruneAPKCacheCopies removes redundant cached .apk/.xapk installer files in
-// mobile/apks/ for apps already installed on the APK host, while keeping any
-// installer still queued in a pending multi-account device's .auto_install_apk.
 func (s *Service) pruneAPKCacheCopies() int64 {
 	dir := s.apkCacheDir()
 	if dir == "" {
@@ -1555,8 +1450,6 @@ func uninstallAPKOnDevice(ctx context.Context, c *control.Device, pkg string) bo
 	uctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	_, _ = c.ADB.Run(uctx, "uninstall", pkg)
-	// `pm path` exits non-zero when pkg is absent, so append a sentinel that only
-	// prints if ADB shell itself succeeded and pkg is gone.
 	out, err := c.ADB.Shell(uctx, "pm path "+pkg+" 2>/dev/null || echo __ABSENT__")
 	return err == nil && !strings.Contains(out, "package:") && strings.Contains(out, "__ABSENT__")
 }
@@ -1602,14 +1495,11 @@ func (s *Service) ensureAPKDevice(ctx context.Context, preferredID string) (stri
 	if err != nil {
 		return "", err
 	}
-	// Standalone APKs always run on a dedicated hidden Android host so they
-	// never collide with or leak into the user's Mobile profiles.
 	for _, d := range devs {
 		if d.DeletedAt == "" && d.Notes == apkHostNotes {
 			return d.ID, nil
 		}
 	}
-	// Create dedicated APK host using the persisted APKHostConfig.
 	cfg := s.APKHostConfig()
 	withGMS := cfg.WithGMS
 	preset := "automation"
@@ -1630,8 +1520,6 @@ func (s *Service) ensureAPKDevice(ctx context.Context, preferredID string) (stri
 	return created.ID, nil
 }
 
-// apkTrimBloat disables unused Android background packages on the dedicated APK
-// host (mirroring apkstart's container trim list) so memory and idle CPU stay low.
 func (s *Service) apkTrimBloat(ctx context.Context, c *control.Device) {
 	const cmd = "for p in com.android.printspooler com.android.wallpapercropper " +
 		"com.android.dreams.basic com.android.providers.calendar com.android.providers.contacts " +
@@ -1641,8 +1529,6 @@ func (s *Service) apkTrimBloat(ctx context.Context, c *control.Device) {
 	_, _ = c.ADB.Shell(ctx, cmd)
 }
 
-// apkTombstoneOthers force-stops other previously cataloged user APKs so only
-// the active app holds memory inside the shared 2 GB host.
 func (s *Service) apkTombstoneOthers(ctx context.Context, c *control.Device, activePkg string) {
 	list, err := s.Store.ListMobileAPKs()
 	if err != nil {
@@ -1659,7 +1545,6 @@ func copyAPKFile(src, dst string) error {
 	if src == dst {
 		return nil
 	}
-	// Prefer APFS copy-on-write clonefile (0 extra SSD bytes on macOS) via vm.CopyFile.
 	if err := vm.CopyFile(src, dst); err == nil {
 		return nil
 	}
@@ -1679,5 +1564,4 @@ func copyAPKFile(src, dst string) error {
 	return err
 }
 
-// Keep mobile import referenced for state constants if needed in future hooks.
 var _ = mobile.Running

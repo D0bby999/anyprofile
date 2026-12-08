@@ -14,7 +14,6 @@ type Props = {
   onMatchIp: () => void
 }
 
-/** Proxy and what it gives the profile. A new proxy is saved only on Apply. */
 export function NetworkGroup({ row, proxies, running, onApply, onMatchIp }: Props) {
   const [proxyId, setProxyId] = useState(row.proxyId)
   const [busy, setBusy] = useState(false)

@@ -1,19 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// release signs AnyProfile releases for the in-app updater.
-//
-//	go run ./tools/release keygen     make the release key; prints its public half
-//	go run ./tools/release pubkey     print the public half again
-//	go run ./tools/release export-key | gh secret set UPDATE_SIGNING_KEY
-//	                                   hand the key to CI; refuses a terminal
-//	go run ./tools/release manifest -version 0.2.0 -base-url URL [-notes-file F] [-engines engines.json] \
-//	    [-o latest.json] darwin-arm64=AnyProfile-macos-arm64.zip windows-amd64=AnyProfile-amd64-installer.exe
-//	go run ./tools/release engines -manifest latest.json engines.json
-//	                                   sign engines.json into an existing latest.json, so a tested
-//	                                   engine version reaches users without an app release
-//
-// The private key comes from UPDATE_SIGNING_KEY (base64 Ed25519 seed; CI) or,
-// on a Mac, from the Keychain item keygen made. It is never printed.
 package main
 
 import (
@@ -84,7 +70,6 @@ func keygen() error {
 	return nil
 }
 
-// exportKey writes the key for a pipe, never to a terminal or a log.
 func exportKey() error {
 	if fi, err := os.Stdout.Stat(); err != nil || fi.Mode()&os.ModeCharDevice != 0 {
 		return errors.New("export-key only writes into a pipe, e.g. | gh secret set UPDATE_SIGNING_KEY")
@@ -161,7 +146,6 @@ func manifest(args []string) error {
 	return os.WriteFile(*out, append(b, '\n'), 0o644)
 }
 
-// engines signs an engine list into an existing latest.json, in place.
 func engines(args []string) error {
 	fs := flag.NewFlagSet("engines", flag.ExitOnError)
 	path := fs.String("manifest", "", "latest.json to update")
@@ -188,8 +172,6 @@ func engines(args []string) error {
 	return os.WriteFile(*path, append(out, '\n'), 0o644)
 }
 
-// signEngines reads engines.json, refuses any release the app would refuse,
-// and signs the list's compact form.
 func signEngines(key ed25519.PrivateKey, path string) (json.RawMessage, string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {

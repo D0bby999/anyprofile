@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package ldplayer is the Windows mobile driver: each device is an LDPlayer 9
-// instance the user's own LDPlayer runs, driven with ldconsole.exe. Its
-// network is a SOCKS5 relay in AnyProfile, reached through SocksTun inside
-// Android (see tunnel.go). The code builds everywhere so its tests run on
-// any machine; the app uses it on Windows only.
 package ldplayer
 
 import (
@@ -33,10 +28,8 @@ const (
 	backupFile  = "device.ldbk"
 )
 
-// tunnelTimeout is how long the tunnel gets to carry its first connection.
 var tunnelTimeout = 30 * time.Second
 
-// Install is where LDPlayer is.
 type Install struct {
 	Dir, Console, ADB string
 }
@@ -48,7 +41,7 @@ var (
 
 type Driver struct {
 	find    func() (Install, error)
-	runtime string // where the tunnel app is kept
+	runtime string
 	log     *slog.Logger
 	run     runFunc
 	poll    time.Duration
@@ -61,10 +54,9 @@ type proc struct {
 	name  string
 	relay *netproxy.SOCKSRelay
 	adb   adb.Client
-	stop  chan struct{} // closes the watcher early (Delete)
+	stop  chan struct{}
 }
 
-// New makes the driver; runtimeDir keeps the tunnel app between uses.
 func New(runtimeDir string, log *slog.Logger) *Driver {
 	return &Driver{find: Find, runtime: runtimeDir, log: log, run: execRun, poll: pollEvery, procs: map[string]*proc{}}
 }
@@ -111,8 +103,6 @@ func (d *Driver) Create(ctx context.Context, dev mobile.Device) (string, string,
 	return name, "ldplayer", nil
 }
 
-// modify sets the instance's hardware and turns on root, which the tunnel's
-// setup needs. LDPlayer applies it at the next launch.
 func (d *Driver) modify(ctx context.Context, c console, name string, dev mobile.Device) error {
 	_, err := c.do(ctx, "modify", "--name", name, "--cpu", strconv.Itoa(dev.CPUs),
 		"--memory", strconv.Itoa(dev.RAMMB), "--resolution", "1080,2400,420", "--root", "1")
@@ -172,8 +162,6 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 	return d.track(dev.ID, c, p, in.PID), nil
 }
 
-// network puts the device on its proxy through the tunnel, or on the plain
-// network for a device without one.
 func (d *Driver) network(ctx context.Context, p *proc) error {
 	root, err := asRoot(ctx, p.adb)
 	if err != nil {
@@ -201,8 +189,6 @@ func (d *Driver) network(ctx context.Context, p *proc) error {
 	if _, err := p.adb.Shell(ctx, root(tunnelSetup(tmpPrefs))); err != nil {
 		return err
 	}
-	// Android checks its connection as soon as the VPN is up; that first
-	// connection reaching the relay proves the tunnel carries traffic.
 	select {
 	case <-p.relay.Used():
 		return nil
@@ -213,8 +199,6 @@ func (d *Driver) network(ctx context.Context, p *proc) error {
 	}
 }
 
-// asRoot returns how to run a line as root: LDPlayer's adb is root itself
-// when root is on, older setups go through su. Lines never hold a single quote.
 func asRoot(ctx context.Context, a adb.Client) (func(string) string, error) {
 	out, err := a.Shell(ctx, "id -u")
 	if err != nil {
@@ -226,7 +210,6 @@ func asRoot(ctx context.Context, a adb.Client) (func(string) string, error) {
 	return func(l string) string { return "su -c '" + l + "'" }, nil
 }
 
-// ensureTunnel installs SocksTun when the device does not have it.
 func (d *Driver) ensureTunnel(ctx context.Context, a adb.Client) error {
 	if out, _ := a.Shell(ctx, "pm path "+tunnelPkg); strings.HasPrefix(out, "package:") {
 		return nil
@@ -239,9 +222,6 @@ func (d *Driver) ensureTunnel(ctx context.Context, a adb.Client) error {
 	return err
 }
 
-// locale sets the timezone at once and the language for the next start:
-// LDPlayer 9 is Android 9, where the language is the persist.sys.locale
-// property, read at boot.
 func (d *Driver) locale(ctx context.Context, a adb.Client, tz, locale string) error {
 	var cmds []string
 	if tz != "" && mobile.ValidTimezone(tz) {
@@ -262,7 +242,6 @@ func (d *Driver) locale(ctx context.Context, a adb.Client, tz, locale string) er
 	return err
 }
 
-// track watches a running instance; Done closes once LDPlayer reports it stopped.
 func (d *Driver) track(id string, c console, p *proc, pid int) mobile.Run {
 	d.mu.Lock()
 	d.procs[id] = p
@@ -306,7 +285,6 @@ func (d *Driver) proc(id string) *proc {
 	return d.procs[id]
 }
 
-// ADB is the adb of a running device.
 func (d *Driver) ADB(dev mobile.Device) (adb.Client, bool) {
 	p := d.proc(dev.ID)
 	if p == nil {
@@ -344,7 +322,7 @@ func (d *Driver) Delete(ctx context.Context, dev mobile.Device) error {
 		close(p.stop)
 	}
 	if _, ok, err := c.find(ctx, name); err != nil || !ok {
-		return err // already gone in LDPlayer
+		return err
 	}
 	if c.running(ctx, name) {
 		c.do(ctx, "quit", "--name", name)
@@ -375,9 +353,6 @@ func (d *Driver) Restore(ctx context.Context, dev mobile.Device, dir string) err
 	return err
 }
 
-// Adopt takes back an instance that kept running while the app was away. Its
-// tunnel points at the old relay port, so the relay comes back there; when
-// that port is taken, the tunnel is set up again on a new one.
 func (d *Driver) Adopt(ctx context.Context, dev mobile.Device, l mobile.Launch, up *netproxy.Upstream) (mobile.Run, error) {
 	c, inst, err := d.console()
 	if err != nil {

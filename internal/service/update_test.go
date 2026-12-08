@@ -33,15 +33,12 @@ func TestCheckUpdateOncePerDayAndOnDemand(t *testing.T) {
 	if err != nil || !st.Available || st.Latest != "99.0.0" || st.Notes != "Faster." || st.CheckedAt == "" {
 		t.Fatalf("auto check = %+v, %v", st, err)
 	}
-	// A second automatic check the same day does not ask the server again.
 	if _, err := s.CheckUpdate(ctx, false); err != nil || hits.Load() != 1 {
 		t.Fatalf("second auto check: hits %d, %v", hits.Load(), err)
 	}
-	// The button always asks.
 	if _, err := s.CheckUpdate(ctx, true); err != nil || hits.Load() != 2 {
 		t.Fatalf("forced check: hits %d, %v", hits.Load(), err)
 	}
-	// Automatic checks off: nothing is asked even when a day has passed.
 	if err := s.SetUpdateAuto(false); err != nil {
 		t.Fatal(err)
 	}
@@ -85,17 +82,15 @@ func TestReadyUpdateAndCleanUp(t *testing.T) {
 	pkg := filepath.Join(s.updatesDir(), "AnyProfile.zip")
 	os.MkdirAll(s.updatesDir(), 0o700)
 	os.WriteFile(pkg, []byte("x"), 0o600)
-	ready, _ := json.Marshal(readyUpdate{Version: "99.0.0", Path: pkg}) // JSON-escaped: a Windows path has backslashes
+	ready, _ := json.Marshal(readyUpdate{Version: "99.0.0", Path: pkg})
 	s.Store.SetSetting("update_ready", string(ready))
 	if st := s.UpdateStatus(); !st.Available || !st.Ready {
 		t.Fatalf("status = %+v", st)
 	}
-	// A ready release newer than this one survives the clean-up at launch.
 	s.CleanUpdates()
 	if _, err := os.Stat(pkg); err != nil {
 		t.Fatal("the ready update was removed")
 	}
-	// Once it is the running version (or older), it goes.
 	s.Store.SetSetting("update_ready", `{"version":"`+update.Current+`","path":"`+pkg+`"}`)
 	s.CleanUpdates()
 	if _, err := os.Stat(pkg); !os.IsNotExist(err) {
@@ -109,7 +104,7 @@ func TestReadyUpdateAndCleanUp(t *testing.T) {
 func TestPrefetchUpdateKeepsNothingUnverified(t *testing.T) {
 	s, _ := newService(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(update.Manifest{Version: "99.0.0"}) // no package for this computer
+		json.NewEncoder(w).Encode(update.Manifest{Version: "99.0.0"})
 	}))
 	defer srv.Close()
 	t.Setenv(update.EnvManifestURL, srv.URL)
@@ -126,11 +121,9 @@ func TestPrefetchUpdateKeepsNothingUnverified(t *testing.T) {
 
 func TestWhatsNewOnceAfterAnUpdate(t *testing.T) {
 	s, _ := newService(t)
-	// First install: nothing to show, the version is remembered.
 	if w := s.TakeWhatsNew(); w.Version != "" {
 		t.Fatalf("first run = %+v", w)
 	}
-	// An update to the release whose notes were fetched before.
 	s.Store.SetSetting("last_version", "0.0.1")
 	s.Store.SetSetting("update_latest", `{"version":"`+update.Current+`","notes":"Backups."}`)
 	if w := s.TakeWhatsNew(); w.Version != update.Current || w.Notes != "Backups." {

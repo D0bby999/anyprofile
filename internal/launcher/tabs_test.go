@@ -50,7 +50,6 @@ func TestTabsFileRoundTrip(t *testing.T) {
 	if err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
 		t.Fatalf("tabs file mode = %v, %v", fi.Mode().Perm(), err)
 	}
-	// Anything not http(s) in the file is dropped on the way back in.
 	os.WriteFile(filepath.Join(udd, tabsFile), []byte(`["javascript:alert(1)","https://ok.example/"]`), 0o600)
 	if got := readTabs(udd); !slices.Equal(got, []string{"https://ok.example/"}) {
 		t.Fatalf("readTabs kept %v", got)

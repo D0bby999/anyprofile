@@ -14,14 +14,11 @@ import (
 )
 
 const (
-	maxConns      = 256              // per relay; a runaway page must not starve the app
-	headerTimeout = 30 * time.Second // client must send its request line within this
-	idleTimeout   = 10 * time.Minute // tunnel with no traffic either way is closed
+	maxConns      = 256
+	headerTimeout = 30 * time.Second
+	idleTimeout   = 10 * time.Minute
 )
 
-// Relay is an unauthenticated HTTP proxy on 127.0.0.1 that forwards every
-// request to one upstream with credentials. The browser only ever sees the
-// loopback address; the password stays in this process.
 type Relay struct {
 	up    Upstream
 	ln    net.Listener
@@ -31,7 +28,6 @@ type Relay struct {
 	wg    sync.WaitGroup
 }
 
-// StartRelay listens on 127.0.0.1:port (0 picks a free port).
 func StartRelay(up Upstream, port int) (*Relay, error) {
 	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 	if err != nil {
@@ -45,7 +41,6 @@ func StartRelay(up Upstream, port int) (*Relay, error) {
 
 func (r *Relay) Port() int { return r.ln.Addr().(*net.TCPAddr).Port }
 
-// Close stops listening and drops every open connection.
 func (r *Relay) Close() error {
 	err := r.ln.Close()
 	r.mu.Lock()
@@ -81,7 +76,7 @@ func (r *Relay) serve() {
 		select {
 		case r.sem <- struct{}{}:
 		default:
-			c.Close() // over the limit
+			c.Close()
 			continue
 		}
 		r.track(c, true)
@@ -122,9 +117,6 @@ func (r *Relay) tunnel(c net.Conn, br *bufio.Reader, target string) {
 	pipe(&bufConn{Conn: c, r: br}, up)
 }
 
-// forwardHTTP handles plain-http requests (absolute URI). For an HTTP upstream
-// each request is re-sent with the credential; for SOCKS5 the connection is
-// bound to the first request's host.
 func (r *Relay) forwardHTTP(c net.Conn, br *bufio.Reader, req *http.Request) {
 	var up net.Conn
 	var err error
@@ -163,7 +155,7 @@ func (r *Relay) forwardHTTP(c net.Conn, br *bufio.Reader, req *http.Request) {
 			return
 		}
 		if !httpProxy && req.URL.Host != host {
-			return // a SOCKS tunnel is bound to one host; the browser reconnects
+			return
 		}
 	}
 }

@@ -181,8 +181,6 @@ func geo(m map[string]any) any {
 	return v["geolocation"]
 }
 
-// A profile with a position answers it, and the permission is allowed: a page
-// that asks would otherwise wait for a prompt nobody is there to answer.
 func TestPrepareProfileAllowsAConfiguredPosition(t *testing.T) {
 	a := testEngine(t)
 	udd := t.TempDir()
@@ -233,7 +231,6 @@ func TestPrepareProfileGeolocation(t *testing.T) {
 	if g := geo(readPrefs(t, prefs)); g != float64(2) {
 		t.Fatalf("new prefs geolocation = %v", g)
 	}
-	// Out of Chrome sign-in, so the reconcilor never signs the web out.
 	if s := readPrefs(t, prefs)["signin"].(map[string]any); s["allowed"] != false || s["allowed_on_next_startup"] != false {
 		t.Fatalf("signin prefs = %v", s)
 	}
@@ -300,9 +297,6 @@ func TestCompleteIsIdempotent(t *testing.T) {
 	}
 }
 
-// The readback noise is on for profiles created from here on: it separates two
-// profiles on one machine and passed every detector we can read. Profiles made
-// before the change keep their stored value, so their pixels do not move.
 func TestNewProfilesOptIntoCanvasNoise(t *testing.T) {
 	if !canvasNoiseForNewProfiles {
 		t.Fatal("new profiles should opt into the readback noise; the policy lives in compose.go")

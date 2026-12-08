@@ -1,31 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package fury runs the Fury core (github.com/furyteamtop/fury-antidetect-browser),
-// a patched Chromium, as an AnyProfile engine. AnyProfile only downloads and
-// executes the notarized core; it never modifies or redistributes it.
 package fury
 
 import "github.com/D0bby999/anyprofile/internal/engine"
 
-// Version is the newest compiled-in release. A core release that needs a new
-// config format also needs the fury-shared rev in tools/fury-config/Cargo.toml
-// moved with it, so it ships in an AnyProfile release; one that does not can
-// be offered through the signed list (docs/releasing.md).
 const Version = "0.4.5"
 
 const (
-	teamID  = "JKN8WHX7FS"
-	appName = "Fury.app"
-	binRel  = "Fury.app/Contents/MacOS/Fury"
-	// catalogue: the machines come from the bundled fury-config, not the
-	// core, so every core release keeps a profile's machine.
+	teamID    = "JKN8WHX7FS"
+	appName   = "Fury.app"
+	binRel    = "Fury.app/Contents/MacOS/Fury"
 	catalogue = "fury-config"
 )
 
-// Builtin is every compiled-in core release, newest first. Hashes come from
-// each release's SHA256SUMS and REPORT.md ("core sha256") and were checked
-// against the downloaded files: 0.3.5 on 2026-10-12, 0.4.5 on 2026-10-17.
-// 0.3.5 stays listed so profiles on it keep opening until 0.4.5 is installed.
 func Builtin() []engine.Release {
 	rel := func(version, date, tarSHA, binSHA string) engine.Release {
 		return engine.Release{Engine: "fury", Version: version, Chromium: "155.0.8059.39", Platform: "darwin-arm64",

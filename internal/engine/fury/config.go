@@ -16,8 +16,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// configCLI runs the bundled fury-config helper by absolute path (never via
-// PATH). Its inputs are not secret; its output stays in memory.
 func (f *Fury) configCLI(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -31,8 +29,6 @@ func (f *Fury) configCLI(ctx context.Context, args ...string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// NewIdentity draws a macOS persona by population weight. Only macOS personas
-// are offered on a Mac host: a Windows persona leaks the host's speech voices.
 func (f *Fury) NewIdentity(ctx context.Context, roll uint64) (engine.Identity, error) {
 	b, err := f.configCLI(ctx, "pick", "--os", "macos", "--roll", strconv.FormatUint(roll, 10))
 	if err != nil {
@@ -47,10 +43,8 @@ func (f *Fury) NewIdentity(ctx context.Context, roll uint64) (engine.Identity, e
 	return engine.Identity{PersonaID: r.PersonaID, Platform: "macos"}, nil
 }
 
-// UsesCookieKey is true: Fury reads a per-profile cookie key from a pipe.
 func (f *Fury) UsesCookieKey() bool { return true }
 
-// Locale is Chrome's own UI locale and language list for an exit country.
 type Locale struct {
 	UILocale  string   `json:"uiLocale"`
 	Languages []string `json:"languages"`
@@ -65,7 +59,6 @@ func (f *Fury) LocaleFor(ctx context.Context, country string) (Locale, error) {
 	return l, json.Unmarshal(b, &l)
 }
 
-// Persona is one catalogue entry, for display.
 type Persona struct {
 	ID     string  `json:"id"`
 	Screen string  `json:"screen"`
@@ -82,9 +75,6 @@ func (f *Fury) Personas(ctx context.Context) ([]Persona, error) {
 	return out, json.Unmarshal(b, &out)
 }
 
-// deriveConfig produces the core's fingerprint config for a profile. The
-// same profile always yields the same bytes.
-// chromium is the core's version, for the UA and client hints.
 func (f *Fury) deriveConfig(ctx context.Context, p store.Profile, chromium string) ([]byte, error) {
 	major, _, _ := strings.Cut(chromium, ".")
 	args := []string{"derive", "--persona", p.PersonaID, "--seed", p.SeedHex,

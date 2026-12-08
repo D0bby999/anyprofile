@@ -2,7 +2,6 @@
    Primitives shared by every screen: type, buttons, fields, chips, banners. */
 
 * { box-sizing: border-box; }
-/* The window never scrolls: each page scrolls inside .pagebody. */
 html, body, #root { height: 100%; margin: 0; overflow: hidden; }
 body {
   font: var(--t-base)/1.5 var(--font);
@@ -21,7 +20,6 @@ button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; }
 
-/* Browser surfaces follow the palette. Focus shows at once, never animated. */
 ::selection { background: var(--accent-selection); color: var(--ink); }
 input, textarea { caret-color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -39,7 +37,6 @@ input, textarea { caret-color: var(--accent); }
 .spacer { flex: 1; min-width: 0; }
 .row { display: flex; align-items: center; gap: 8px; }
 
-/* Buttons */
 .btn, .iconbtn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   height: 32px; padding: 0 12px;
@@ -62,10 +59,8 @@ input, textarea { caret-color: var(--accent); }
 .btn.primary .icon { color: currentColor; }
 .btn.primary:hover:not(:disabled) { color: var(--on-fill); background: var(--accent-fill-hover); border-color: var(--accent-fill-hover); box-shadow: var(--glow-strong); }
 .btn.primary:active:not(:disabled) { background: var(--accent-fill-press); box-shadow: none; }
-/* Close a running browser: an ordinary button with a red square, since closing loses nothing. */
 .btn.stop .icon { color: var(--danger); }
 .btn.stop:hover:not(:disabled) .icon { color: var(--danger); }
-/* Buy: green, so it never reads as the page's blue primary action or a plain tool button. */
 .btn.buy { color: var(--success-ink); background: var(--success-soft); border-color: var(--success-line); }
 .btn.buy .icon { color: currentColor; }
 .btn.buy:hover:not(:disabled) { color: var(--success-ink); background: var(--success-line); border-color: var(--success); }
@@ -81,7 +76,6 @@ input, textarea { caret-color: var(--accent); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Fields */
 .input, .select, .textarea {
   height: 32px; padding: 0 10px; width: 100%;
   color: var(--ink); background: var(--surface);
@@ -103,11 +97,9 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field > .label { font-size: var(--t-sm); font-weight: 600; color: var(--ink-soft); }
-/* A hint is small print wherever it sits: under a field, in the drawer, in a card. */
 .hint { font-size: var(--t-xs); color: var(--muted); }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 
-/* Segmented control */
 .seg { display: inline-flex; padding: 3px; gap: 2px; background: var(--surface-sunken); border: 1px solid var(--line); border-radius: var(--r-md); }
 .seg button {
   display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px;
@@ -118,7 +110,6 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .seg button[aria-pressed="true"] { color: var(--ink); background: var(--raised); border-color: var(--line); box-shadow: var(--sh-ctl); }
 .seg button[aria-pressed="true"]:hover { box-shadow: var(--sh-ctl-hover); }
 
-/* Chips and status pills: colour always comes with a word. */
 .chip {
   display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
   color: var(--ink-soft); background: var(--surface-hover); border: 1px solid var(--line);
@@ -132,7 +123,6 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .cc { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 26px; height: 18px; padding: 0 5px; border-radius: var(--r-xs); background: var(--surface-active); color: var(--ink-soft); font-size: 10.5px; font-weight: 700; letter-spacing: .02em; white-space: nowrap; }
 .cc-flag { font-size: 13px; line-height: 1; flex: 0 0 auto; }
 
-/* Banners: full hairline border and a tint, never a coloured edge. */
 .banner { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--surface-sunken); color: var(--ink-soft); font-size: var(--t-sm); }
 .banner .icon { margin-top: 1px; }
 .banner.warn { background: var(--warn-soft); border-color: var(--warn-line); color: var(--warn-ink); }
@@ -140,7 +130,6 @@ input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var
 .banner.ok { background: var(--success-soft); border-color: var(--success-line); color: var(--success-ink); }
 .banner .grow { flex: 1; min-width: 0; }
 
-/* Reduced motion: things appear at once; busy buttons keep their label change. */
 @media (prefers-reduced-motion: reduce) {
   * { transition-duration: 0s !important; }
   .btn.busy .icon, .iconbtn.busy .icon, .backdrop, .dialog, .toast, .rowmenu { animation: none !important; }

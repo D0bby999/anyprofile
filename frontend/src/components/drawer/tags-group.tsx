@@ -5,7 +5,6 @@ import { Icon } from '../icons'
 
 type Props = { tags: string[]; known: string[]; onChange: (tags: string[]) => void }
 
-/** Tags as chips. Enter adds; × or Backspace in the empty field removes. */
 export function TagsGroup({ tags, known, onChange }: Props) {
   const [draft, setDraft] = useState('')
   const listId = useId()

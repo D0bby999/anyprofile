@@ -55,7 +55,6 @@ describe('APISettings', () => {
     fireEvent.click(screen.getByRole('button', { name: new RegExp(t.api.clients.claude.copy) }))
     await waitFor(() => expect(copyMCPSetup).toHaveBeenCalledWith('claude'))
     expect(await screen.findByText(t.api.mcpCopied)).toBeTruthy()
-    // Codex reads a config file: the button and the hint say so, and the choice is kept.
     fireEvent.change(screen.getByRole('combobox', { name: t.api.mcpClient }), { target: { value: 'codex' } })
     expect(screen.getByText(t.api.clients.codex.where)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: new RegExp(t.api.clients.codex.copy) }))

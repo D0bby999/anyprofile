@@ -51,7 +51,6 @@ func TestAccount(t *testing.T) {
 	if err != nil || string(pw) != "S3cret-pass!" {
 		t.Fatalf("password = %q, %v", pw, err)
 	}
-	// Each platform has its own account: TikTok has no password, Gmail no 2FA.
 	if _, err := s.AccountPassword(id, "tiktok"); err == nil || !strings.Contains(err.Error(), "password_missing") {
 		t.Fatalf("tiktok password err = %v", err)
 	}
@@ -68,7 +67,6 @@ func TestAccount(t *testing.T) {
 	if len(got.Accounts) != 2 || got.Accounts[0].Login != "@vault" || !got.Accounts[0].HasTOTP || !got.Accounts[1].HasPassword {
 		t.Fatalf("accounts = %+v", got.Accounts)
 	}
-	// Removing a platform keeps its account until it is forgotten.
 	if err := s.SetSitesMany([]string{id}, []string{"tiktok"}); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +83,6 @@ func TestAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The password never reaches the frontend.
 	rows, err := s.ListProfiles(store.ProfileFilter{})
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +95,6 @@ func TestAccount(t *testing.T) {
 		t.Fatalf("hasPassword flag missing: %s", b)
 	}
 
-	// Purging deletes every secret of the profile.
 	if err := s.Trash(id); err != nil {
 		t.Fatal(err)
 	}

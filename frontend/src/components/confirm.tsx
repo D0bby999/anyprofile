@@ -8,7 +8,6 @@ type Ask = (opts: ConfirmOptions) => Promise<boolean>
 
 const ConfirmContext = createContext<Ask>(() => Promise.resolve(false))
 
-/** Asks before a destructive or surprising action. Cancel is the default button. */
 export function useConfirm(): Ask {
   return useContext(ConfirmContext)
 }
@@ -17,7 +16,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
   const [opts, setOpts] = useState<ConfirmOptions | null>(null)
   const resolve = useRef<(ok: boolean) => void>(() => {})
   const ask = useCallback<Ask>((o) => new Promise((res) => {
-    resolve.current(false) // a newer question replaces an unanswered one
+    resolve.current(false)
     resolve.current = res
     setOpts(o)
   }), [])

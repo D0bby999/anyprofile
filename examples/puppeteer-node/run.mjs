@@ -1,8 +1,4 @@
 // SPDX-License-Identifier: 0BSD
-// AnyProfile + Puppeteer starter. Put your steps in task(); the rest opens the
-// profile through the local API, connects to its browser and closes it again.
-//
-//   ANYPROFILE_TOKEN=… node run.mjs "<profile id, exact name or #serial>" [url]
 import puppeteer from 'puppeteer-core'
 
 const port = process.env.ANYPROFILE_PORT ?? '51525'
@@ -20,7 +16,6 @@ async function call(method, path, body) {
   return j
 }
 
-// A profile by id, exact name (any case) or #serial, as AnyProfile finds them.
 async function findProfile(ref) {
   const { profiles } = await call('GET', '/profiles')
   const serial = ref.replace(/^#/, '')
@@ -29,7 +24,6 @@ async function findProfile(ref) {
   return hits[0]
 }
 
-// Your steps. Wait for selectors or navigation, never for a fixed time.
 async function task(page, url) {
   await page.goto(url, { waitUntil: 'domcontentloaded' })
   return { title: await page.title(), url: page.url() }
@@ -43,17 +37,15 @@ async function main() {
   }
   const profile = await findProfile(ref)
   const wasOpen = profile.state === 'running'
-  // A profile open without DevTools is refused (api_running_without_devtools): close it first.
   const opened = await call('POST', `/profiles/${profile.id}/start`, { devtools: true })
   let browser
   try {
-    // defaultViewport: null keeps the window's own size, which matches the fingerprint.
     browser = await puppeteer.connect({ browserWSEndpoint: opened.webSocketDebuggerUrl, defaultViewport: null })
-    const pages = await browser.pages() // the profile's own pages, with its cookies
+    const pages = await browser.pages()
     const page = pages[0] ?? (await browser.newPage())
     console.log(JSON.stringify(await task(page, url)))
   } finally {
-    await browser?.disconnect() // never browser.close(): AnyProfile closes it and saves the session
+    await browser?.disconnect()
     if (!wasOpen) await call('POST', `/profiles/${profile.id}/stop`).catch((e) => console.error(e.message))
   }
 }

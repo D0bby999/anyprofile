@@ -271,7 +271,6 @@ func TestBuildLaunchSpecAndClusters(t *testing.T) {
 			t.Fatalf("PropertiesText missing %q:\n%s", want, spec.PropertiesText)
 		}
 	}
-	// 4 vCPUs fitted across 2+1 clusters grows the slowest cluster to 3 cores + 1 prime core.
 	if spec.CPUClusters != "3x410fd800@300000-2265600,1x410fd820@576000-3302400" {
 		t.Fatalf("CPUClusters = %q", spec.CPUClusters)
 	}
@@ -295,7 +294,6 @@ func TestBuildLaunchSpecConsistentLegacyAliasAndReleaseProps(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(profiles, "samsung-galaxy-s24-ultra.json"), []byte(tpl), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// Legacy s23ultra aliases to samsung-galaxy-s24-ultra; build/partition props must stay consistent.
 	dev := mobile.Device{
 		ID:           "legacy-s23",
 		CPUs:         3,
@@ -414,7 +412,6 @@ func TestShowOnPlacesMultipleDevicesSideBySideWithoutOverlap(t *testing.T) {
 		t.Fatal(err)
 	}
 	drv := New(dir, dir, nil)
-	// Both devices have identical stale window.json from earlier single-device runs.
 	slot0 := vm.DefaultWindow(0, 780, 1688)
 	d1 := mobile.Device{ID: "dev-1", Name: "Phone 1", ScreenW: 780, ScreenH: 1688}
 	d2 := mobile.Device{ID: "dev-2", Name: "Phone 2", ScreenW: 780, ScreenH: 1688}
@@ -434,7 +431,6 @@ func TestShowOnPlacesMultipleDevicesSideBySideWithoutOverlap(t *testing.T) {
 		drv.closeWindow(p2)
 	}()
 
-	// Neither proc is in drv.procs yet (simulating concurrent onReady boot).
 	drv.showOn(context.Background(), d1, p1)
 	drv.showOn(context.Background(), d2, p2)
 
@@ -556,7 +552,6 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 		t.Fatalf("post-install InstallStatus = %+v", st1)
 	}
 
-	// Reproduce a dev layout with an existing image, like the one on older installs.
 	for _, dir := range []string{"bin", "gfxstream"} {
 		if err := os.Rename(filepath.Join(avoRoot, "engine", dir), filepath.Join(avoRoot, dir)); err != nil {
 			t.Fatal(err)
@@ -578,7 +573,6 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 	if st := drv.InstallStatus(); st.CanUpdate || st.Runtime.Installed != "1.0.0" || !exists(filepath.Join(avoRoot, "bin", "anyprofile-vmm")) {
 		t.Fatalf("official runtime should take priority without deleting dev files: %+v", st)
 	}
-	// A cancelled first preparation must not mark the Google Play base ready.
 	rt, err := Locate(avoRoot)
 	if err != nil {
 		t.Fatal(err)
@@ -638,7 +632,6 @@ func TestShowOnFocusesOrRelaunchesOpenView(t *testing.T) {
 	drv.procs[dev.ID] = p
 	t.Cleanup(func() { drv.closeWindow(p) })
 
-	// 1. Initial show launches view.
 	drv.showOn(context.Background(), dev, p)
 	first := p.view
 	if first == nil || first.Process == nil {
@@ -653,19 +646,16 @@ func TestShowOnFocusesOrRelaunchesOpenView(t *testing.T) {
 		return true
 	}
 
-	// 2. NoFocus keeps existing view without activating.
 	drv.showOn(context.Background(), mobile.Device{ID: dev.ID, Name: dev.Name, ScreenW: dev.ScreenW, ScreenH: dev.ScreenH, NoFocus: true}, p)
 	if activated != 0 || p.view != first {
 		t.Fatalf("NoFocus should not activate or relaunch: activated=%d same=%v", activated, p.view == first)
 	}
 
-	// 3. Explicit Show (NoFocus: false) activates existing view PID when not minimized.
 	drv.showOn(context.Background(), dev, p)
 	if activated != first.Process.Pid || p.view != first {
 		t.Fatalf("expected activate PID %d without relaunch, got %d same=%v", first.Process.Pid, activated, p.view == first)
 	}
 
-	// 4. Minimized window relaunches so it un-minimizes and focuses.
 	if err := drv.saveWindow(dev, vm.WindowState{X: 100, Y: 100, W: 360, H: 720, Minimized: true}); err != nil {
 		t.Fatal(err)
 	}

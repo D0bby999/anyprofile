@@ -23,19 +23,17 @@ func target(t *testing.T) *httptest.Server {
 	return s
 }
 
-// getVia fetches u through the relay as a browser would: CONNECT for https, absolute URI for http.
 func getVia(t *testing.T, r *Relay, u string, tunnel bool) string {
 	t.Helper()
 	tr := &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: fmt.Sprintf("127.0.0.1:%d", r.Port())})}
 	if tunnel {
-		// Force CONNECT for a plain-http target by dialing through the tunnel ourselves.
 		tr = &http.Transport{DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return Upstream{Scheme: "http", Host: "127.0.0.1", Port: r.Port()}.DialTunnel(ctx, addr)
 		}}
 	}
 	c := &http.Client{Transport: tr}
 	defer tr.CloseIdleConnections()
-	for i := 0; i < 2; i++ { // twice: the second request reuses the connection
+	for i := 0; i < 2; i++ {
 		resp, err := c.Get(u)
 		if err != nil {
 			t.Fatal(err)
@@ -148,7 +146,7 @@ func TestCheckThroughProxy(t *testing.T) {
 	old := [5]string{ipinfoURL, ipwhoURL, ipifyURL, ip64URL, ipinfoAt}
 	defer func() { ipinfoURL, ipwhoURL, ipifyURL, ip64URL, ipinfoAt = old[0], old[1], old[2], old[3], old[4] }()
 	ipinfoURL, ipwhoURL, ipinfoAt = geo.URL+"/json", geo.URL+"/none", geo.URL+"/at/%s/json"
-	ip64URL = geo.URL + "/ip-sticky" // no IPv6: the same address
+	ip64URL = geo.URL + "/ip-sticky"
 
 	up, _ := fakeHTTPProxy(t)
 	ipifyURL = geo.URL + "/ip-sticky"
@@ -159,7 +157,6 @@ func TestCheckThroughProxy(t *testing.T) {
 	if e.IP != "1.2.3.4" || e.Timezone != "Asia/Ho_Chi_Minh" || e.Lat == nil || *e.Lat != 21.0 || e.Rotating || e.IPv6 != "" {
 		t.Fatalf("exit = %+v", e)
 	}
-	// Sites with IPv6 see another address, in another place.
 	ip64URL = geo.URL + "/ip64-v6"
 	if e, _ := Check(context.Background(), up); e.IPv6 != "2001:db8::7" || e.IPv6Timezone != "America/Chicago" {
 		t.Fatalf("ipv6 exit = %q %q", e.IPv6, e.IPv6Timezone)

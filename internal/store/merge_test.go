@@ -11,7 +11,6 @@ import (
 
 func TestMergeAddsOnlyWhatIsMissing(t *testing.T) {
 	ctx := context.Background()
-	// The backup: two proxies, three profiles (one in the trash), accounts, an extension.
 	src, _ := openTemp(t)
 	for _, id := range []string{"pxA", "pxB"} {
 		if err := src.CreateProxy(&Proxy{ID: id, Label: id, Scheme: "http", Host: "gw", Port: 1, Username: "u"}); err != nil {
@@ -35,7 +34,6 @@ func TestMergeAddsOnlyWhatIsMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// This computer already has pxA and "shared" (serial 1), and "mine" (serial 2).
 	dst, _ := openTemp(t)
 	dst.CreateProxy(&Proxy{ID: "pxA", Label: "mine", Scheme: "http", Host: "here", Port: 2, Username: "x"})
 	here := sample("shared")
@@ -74,7 +72,6 @@ func TestMergeAddsOnlyWhatIsMissing(t *testing.T) {
 		t.Fatalf("an existing profile got an account: %+v", a)
 	}
 
-	// Again: everything is here already.
 	res, err = dst.Merge(ctx, bak, nil)
 	if err != nil || len(res.Profiles)+len(res.Proxies)+len(res.Extensions) != 0 || res.ProfilesHere != 3 {
 		t.Fatalf("second merge = %+v, %v", res, err)
@@ -95,7 +92,6 @@ func TestMergeRollsBack(t *testing.T) {
 	if _, err := dst.GetProfile("p1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("profile added despite the error: %v", err)
 	}
-	// The database is usable afterwards (bak detached, connection back).
 	if err := dst.CreateProfile(sample("p2")); err != nil {
 		t.Fatal(err)
 	}

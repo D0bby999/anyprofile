@@ -12,7 +12,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/cdppipe"
 )
 
-// watch waits for exit (wait is nil for an adopted process) and cleans up.
 func (l *Launcher) watch(p *proc, pid int, wait <-chan error) {
 	if wait != nil {
 		<-wait
@@ -34,11 +33,8 @@ func (l *Launcher) watch(p *proc, pid int, wait <-chan error) {
 	l.mu.Lock()
 	delete(l.procs, p.info.ProfileID)
 	if p.gated {
-		// The browser is gone: hand its launch slot to a queued start.
 		l.gate.Release()
 	}
-	// The browser and its DevTools port are gone; the Stopped event must not
-	// carry the old port or mode, or the list keeps warning that it is open.
 	p.info.PID, p.info.CDPPort, p.info.Mode = 0, 0, ""
 	l.mu.Unlock()
 	l.set(p, Stopped, "")
@@ -52,8 +48,6 @@ func (l *Launcher) watch(p *proc, pid int, wait <-chan error) {
 	}
 }
 
-// Stop asks the browser to quit and save its session, then kills its process
-// group if it is still there after the grace period.
 func (l *Launcher) Stop(profileID string) error {
 	l.mu.Lock()
 	p, ok := l.procs[profileID]
@@ -95,8 +89,6 @@ func (l *Launcher) Stop(profileID string) error {
 	}
 }
 
-// closeOverPipe sends Browser.close: the browser saves its session and
-// cookie jar and quits. It reports whether the browser took the request.
 func closeOverPipe(cdp *cdppipe.Conn) bool {
 	if cdp == nil {
 		return false
@@ -107,9 +99,6 @@ func closeOverPipe(cdp *cdppipe.Conn) bool {
 	return err == nil
 }
 
-// Focus brings a running profile's windows to the front. If the profile is
-// running in agent mode (headless), it switches to normal mode first so the
-// user gets an interactive window with the same tabs.
 func (l *Launcher) Focus(profileID string) bool {
 	l.mu.Lock()
 	p, ok := l.procs[profileID]
@@ -131,7 +120,6 @@ func (l *Launcher) Focus(profileID string) bool {
 	return activate(pid)
 }
 
-// StopAll stops every running browser in parallel.
 func (l *Launcher) StopAll() {
 	l.mu.Lock()
 	if l.stoppingAll {
@@ -143,7 +131,6 @@ func (l *Launcher) StopAll() {
 	l.stoppingAll = true
 	l.stopAllDone = make(chan struct{})
 	ids := make([]string, 0, len(l.procs))
-	// Cancel queued/starting requests before releasing any running slots.
 	for id, p := range l.procs {
 		ids = append(ids, id)
 		if (p.info.State == Queued || p.info.State == Starting) && p.cancel != nil {

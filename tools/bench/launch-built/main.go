@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// launch-built opens one throwaway profile on an AnyBrowser build that is not
-// in any published list yet, through AnyProfile's real launcher: the archive
-// from pro/chrome/scripts/package.sh and its .release.json. It prints the
-// DevTools port; closing stdin stops it. Developer tool, not part of the app.
-// -installed runs a compiled-in release from an existing install instead, for
-// a side-by-side baseline under the same launcher.
-//
-//	go run ./tools/bench/launch-built -zip <archive.zip> -seed <hex16> < /tmp/ctl
-//	go run ./tools/bench/launch-built -installed <engines/anybrowser/version> -seed <hex16> < /tmp/ctl
 package main
 
 import (
@@ -99,7 +90,6 @@ func run(zip, installed, seed, tz, proxyURL string) error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	engines := map[string]engine.Engine{"anybrowser": ap}
 	l := launcher.New(st, sec, dirs, []engine.Engine{ap}, nil, log)
-	// The app takes each country's locale from fury-config, for every engine.
 	cfgBin, _ := filepath.Abs("tools/fury-config/target/release/fury-config")
 	f := fury.New(dirs, cfgBin)
 	svc := &service.Service{Dirs: dirs, Store: st, Secrets: sec, Launcher: l, Log: log,
@@ -121,7 +111,6 @@ func run(zip, installed, seed, tz, proxyURL string) error {
 	if err != nil {
 		return err
 	}
-	// A chosen seed on the build under test: copy the derived row.
 	q := p
 	q.ID, q.SeedHex, q.EngineVersion, q.CDPNextLaunch = p.ID+"b", seed, rel.Version, true
 	if proxyID == "" {

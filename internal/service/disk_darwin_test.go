@@ -13,7 +13,7 @@ import (
 
 func TestUniqueDirSizeDeduplicatesAPFSClones(t *testing.T) {
 	dir := t.TempDir()
-	const fileSize = 8 << 20 // 8 MiB (>= 4 MiB threshold)
+	const fileSize = 8 << 20
 	src := filepath.Join(dir, "base.img")
 	if err := os.WriteFile(src, bytes.Repeat([]byte{0x42}, fileSize), 0o600); err != nil {
 		t.Fatal(err)
@@ -30,7 +30,6 @@ func TestUniqueDirSizeDeduplicatesAPFSClones(t *testing.T) {
 	if naive < 3*fileSize {
 		t.Fatalf("expected naive dirSize >= %d, got %d", 3*fileSize, naive)
 	}
-	// All 3 files share the same 8 MiB of physical APFS extents.
 	if unique < fileSize || unique > fileSize+(1<<20) {
 		t.Fatalf("expected uniqueDirSize around %d, got %d (naive=%d)", fileSize, unique, naive)
 	}

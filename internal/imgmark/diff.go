@@ -7,10 +7,6 @@ import (
 	"strings"
 )
 
-// SnapshotDiff compares two text snapshots line by line and returns a compact
-// +/- diff when the change is localized. If prev is empty or more than 65% of
-// the current snapshot changed, it falls back to returning curr in full so the
-// agent never loses page context after a full navigation.
 func SnapshotDiff(prev, curr string) (out string, isDiff bool) {
 	if prev == "" {
 		return curr, false
@@ -21,7 +17,6 @@ func SnapshotDiff(prev, curr string) (out string, isDiff bool) {
 	a := strings.Split(strings.TrimRight(prev, "\n"), "\n")
 	b := strings.Split(strings.TrimRight(curr, "\n"), "\n")
 
-	// Trim identical prefix and suffix first to keep LCS small and fast.
 	pre := 0
 	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
 		pre++
@@ -33,13 +28,12 @@ func SnapshotDiff(prev, curr string) (out string, isDiff bool) {
 	am := a[pre : len(a)-suf]
 	bm := b[pre : len(b)-suf]
 
-	// Guard against quadratic LCS on very large full-page navigations.
 	if len(am)*len(bm) > 400000 {
 		return curr, false
 	}
 
 	type op struct {
-		kind byte // ' ', '-', '+'
+		kind byte
 		line string
 	}
 	var ops []op
@@ -52,7 +46,6 @@ func SnapshotDiff(prev, curr string) (out string, isDiff bool) {
 			ops = append(ops, op{'-', l})
 		}
 	} else {
-		// Standard LCS table on the middle slice.
 		m, n := len(am), len(bm)
 		dp := make([][]int, m+1)
 		for i := range dp {
@@ -103,7 +96,6 @@ func SnapshotDiff(prev, curr string) (out string, isDiff bool) {
 		return curr, false
 	}
 
-	// Render hunks with 1 line of surrounding context.
 	full := make([]op, 0, len(ops)+pre+suf)
 	for _, l := range a[:pre] {
 		full = append(full, op{' ', l})

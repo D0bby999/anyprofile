@@ -57,7 +57,6 @@ func TestLegacyEngineMigrationFailsClosed(t *testing.T) {
 				}
 				t.Fatalf("Open error = %v; want migration blocked", err)
 			}
-			// Reopen without newer migrations to confirm schema and rows remain intact.
 			old, err = openUpTo(path, dir, tc.version)
 			if err != nil {
 				t.Fatal(err)
@@ -76,9 +75,6 @@ func TestLegacyEngineMigrationFailsClosed(t *testing.T) {
 	}
 }
 
-// A database from a released Apostate build is exactly what migration 21 was
-// written for: the known 0.5.1 profile becomes AnyBrowser with the persona
-// renamed, and templates follow. The guard must not strand those users.
 func TestKnownLegacyEngineMigrates(t *testing.T) {
 	for _, kind := range []string{"profile", "template"} {
 		t.Run(kind, func(t *testing.T) {
@@ -148,9 +144,6 @@ func TestNoLegacyEngineMigrationStillOpens(t *testing.T) {
 	}
 }
 
-// Launch history names the engine that ran; it carries no profile identity.
-// It must not make a database impossible to migrate after Apostate became an
-// explicit option again (schema 22).
 func TestLegacySessionHistoryDoesNotBlockMigration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "profiles.db")

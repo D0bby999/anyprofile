@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package pro talks to the AnyProfile Pro license server and keeps the Pro
-// pack (recipes and scripts) on disk. Nothing here runs without a key the
-// user entered or a purchase the user started: the free app never calls it.
-//
-// What the server learns: the key, a random install id made on this
-// computer, the pack and app versions and the platform. Nothing about
-// profiles, proxies or sites.
 package pro
 
 import (
@@ -28,14 +21,11 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// DefaultURL is the license server. EnvURL overrides it, for tests and staging.
 const (
 	DefaultURL = "https://pro.anytools.world"
 	EnvURL     = "ANYPROFILE_PRO_URL"
 )
 
-// publicKey verifies packs. Its private half is the Pro signing key, apart
-// from the app's update key: it can sign a pack, never an app update.
 var publicKey = mustKey("lmdkGy4IWL7pDEG7AoHf9tEYDRdgGnPILkC6MJGxWvI=")
 
 func mustKey(b64 string) ed25519.PublicKey {
@@ -46,13 +36,10 @@ func mustKey(b64 string) ed25519.PublicKey {
 	return ed25519.PublicKey(k)
 }
 
-// SignedMessage is what a pack signature covers; its first line keeps it
-// apart from an app update's ("anyprofile-update\n…").
 func SignedMessage(version, sha256hex string) []byte {
 	return []byte("anyprofile-pro\n" + version + "\n" + sha256hex)
 }
 
-// Release is a pack the server offers.
 type Release struct {
 	Version string `json:"version"`
 	SHA256  string `json:"sha256"`
@@ -62,16 +49,10 @@ type Release struct {
 	URL     string `json:"url"`
 }
 
-// RuntimeMessage is what a runtime signature covers; its first line keeps it
-// apart from a pack's and an app update's.
 func RuntimeMessage(engine, platform, version, sha256hex string) []byte {
 	return []byte("anyprofile-runtime\n" + engine + "\n" + platform + "\n" + version + "\n" + sha256hex)
 }
 
-// Runtime is a runtime Pro brings along, offered while the key may use Pro:
-// today AnyMobile (QEMU) for mobile devices. The archive's hash is
-// signed; the files are checked against the record after unpacking. The
-// links last minutes, so a download asks the server again first.
 type Runtime struct {
 	Engine    string            `json:"engine"`
 	Version   string            `json:"version"`
@@ -84,19 +65,16 @@ type Runtime struct {
 	Files     map[string]string `json:"files"`
 	Bin       string            `json:"bin"`
 	URL       string            `json:"url"`
-	SourceURL string            `json:"source_url"` // its complete source, as the GPL asks
+	SourceURL string            `json:"source_url"`
 }
 
-// Answer is the server's word on a key: its state, the pack to install, if
-// any, and the runtimes it may use.
 type Answer struct {
-	State       string    `json:"state"` // pending | active | past_due | expired
+	State       string    `json:"state"`
 	PaidThrough int64     `json:"paid_through"`
 	Release     *Release  `json:"release"`
 	Runtimes    []Runtime `json:"runtimes"`
 }
 
-// Ask is what the app tells the server when it checks.
 type Ask struct {
 	Key       string `json:"key"`
 	InstallID string `json:"install_id"`
@@ -105,24 +83,17 @@ type Ask struct {
 	Platform  string `json:"platform"`
 }
 
-// ErrNotYet: the purchase this ref started has not been paid (yet).
 var ErrNotYet = errors.New("not paid yet")
 
-// maxPack bounds a download; packs are text and a few scripts.
 const maxPack = 50 << 20
 
-// Client calls the license server.
 type Client struct {
-	Base string // no slash at the end
-	HTTP *http.Client
-	// Key verifies packs; nil means the built-in Pro key. Tests set their own.
-	Key ed25519.PublicKey
-	// LicenseVerifyKey verifies licence certificates; nil means the built-in
-	// licence key (separate from the pack key).
+	Base             string
+	HTTP             *http.Client
+	Key              ed25519.PublicKey
 	LicenseVerifyKey ed25519.PublicKey
 }
 
-// NewClient uses EnvURL when set, else DefaultURL.
 func NewClient() Client {
 	base := DefaultURL
 	if v := strings.TrimRight(os.Getenv(EnvURL), "/"); v != "" {
@@ -131,26 +102,18 @@ func NewClient() Client {
 	return Client{Base: base, HTTP: &http.Client{Timeout: 30 * time.Second}}
 }
 
-// NewRef makes the one-purchase ref the app polls with.
 func NewRef() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// NewInstallID makes this computer's random id; it says nothing about the machine.
 func NewInstallID() string {
 	b := make([]byte, 18)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// BuyURL is the page that starts a purchase whose key this app will claim with ref.
-func (c Client) BuyURL(plan, lang, ref string) string {
-	return c.BuyURLWithEmail(plan, lang, ref, "")
-}
-
-// BuyURLWithEmail starts a purchase and prefills customer_email when known.
 func (c Client) BuyURLWithEmail(plan, lang, ref, email string) string {
 	q := url.Values{"plan": {plan}, "lang": {lang}, "ref": {ref}}
 	if email != "" {
@@ -215,7 +178,6 @@ func serverError(status int, code string) error {
 	return apperr.Newf("pro_offline", "the Pro server answered %d %s", status, code)
 }
 
-// Claim takes the key the purchase started with ref, once; ErrNotYet until paid.
 func (c Client) Claim(ctx context.Context, ref string) (string, error) {
 	var out struct {
 		Key string `json:"key"`
@@ -226,13 +188,11 @@ func (c Client) Claim(ctx context.Context, ref string) (string, error) {
 	return out.Key, nil
 }
 
-// Check asks for the key's state and a newer pack.
 func (c Client) Check(ctx context.Context, a Ask) (Answer, error) {
 	var out Answer
 	if _, err := c.do(ctx, http.MethodPost, "/v1/pack", a, &out); err != nil {
 		return out, err
 	}
-	// A runtime whose signature fails is dropped, as if not offered.
 	ok := out.Runtimes[:0]
 	for _, r := range out.Runtimes {
 		if c.verifyRuntime(r) {
@@ -253,13 +213,11 @@ func (c Client) verifyRuntime(r Runtime) bool {
 		ed25519.Verify(pub, RuntimeMessage(r.Engine, r.Platform, r.Version, r.SHA256), sig)
 }
 
-// RemoveDevice frees this computer's place on the key.
 func (c Client) RemoveDevice(ctx context.Context, key, installID string) error {
 	_, err := c.do(ctx, http.MethodPost, "/v1/device/remove", map[string]string{"key": key, "install_id": installID}, nil)
 	return err
 }
 
-// Portal is the Stripe page where the subscription is managed.
 func (c Client) Portal(ctx context.Context, key string) (string, error) {
 	var out struct {
 		URL string `json:"url"`
@@ -270,8 +228,6 @@ func (c Client) Portal(ctx context.Context, key string) (string, error) {
 	return out.URL, nil
 }
 
-// Download fetches rel into dir and checks its size, checksum and signature.
-// It returns the zip's path; nothing unverified is left behind.
 func (c Client) Download(ctx context.Context, rel Release, dir string) (string, error) {
 	pub := c.Key
 	if pub == nil {

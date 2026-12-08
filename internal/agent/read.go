@@ -18,8 +18,6 @@ const readJS = `function(links) {
   return {text, links: as.map(a => [(a.innerText || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 120), a.href])};
 }`
 
-// ReadPage returns the visible text of the page, or of ref, from offset on and
-// at most MaxText characters; with links, also the links' text and address.
 func (b *Browser) ReadPage(ctx context.Context, id, ref string, offset int, links bool) (string, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -57,7 +55,6 @@ func (b *Browser) ReadPage(ctx context.Context, id, ref string, offset int, link
 	return sb.String(), nil
 }
 
-// callOn runs fn with this set to the element of ref, in the isolated world.
 func (b *Browser) callOn(ctx context.Context, t *tab, ref, fn string, args []any, out any) error {
 	node, f, err := b.resolve(t, ref)
 	if err != nil {
@@ -74,7 +71,7 @@ func (b *Browser) callOn(ctx context.Context, t *tab, ref, fn string, args []any
 		} `json:"object"`
 	}
 	if err := b.call(ctx, session, "DOM.resolveNode", map[string]any{"backendNodeId": node, "executionContextId": world}, &obj); err != nil {
-		if f != nil { // the frame's document changed: a new world next time
+		if f != nil {
 			b.mu.Lock()
 			f.worldID = 0
 			b.mu.Unlock()
@@ -121,8 +118,6 @@ const extractJS = `function(sel, attrs, limit) {
   return {total: els.length, items: out};
 }`
 
-// Extract runs a read-only CSS selector query in the isolated world and
-// returns clean JSON of matched elements' tag, text, and requested attributes.
 func (b *Browser) Extract(ctx context.Context, id, ref, selector string, attrs []string, limit int) (string, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {

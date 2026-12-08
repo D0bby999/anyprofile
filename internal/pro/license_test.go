@@ -56,7 +56,6 @@ func TestVerifyCertificateAndDeviceProof(t *testing.T) {
 		t.Fatalf("expired certificate: %+v %v", expired, err)
 	}
 
-	// The same seed must produce the device signature the Worker verifies.
 	proof, err := DeviceProof(seed, "lic_1", pubB64, 123)
 	if err != nil {
 		t.Fatal(err)

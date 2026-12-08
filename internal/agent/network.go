@@ -15,11 +15,10 @@ import (
 )
 
 const (
-	maxRequests = 500     // kept per tab, newest
-	MaxBody     = 200_000 // bytes of one response body returned
+	maxRequests = 500
+	MaxBody     = 200_000
 )
 
-// Request is one network request of a tab.
 type Request struct {
 	ID     string `json:"id"`
 	Method string `json:"method"`
@@ -32,8 +31,6 @@ type Request struct {
 	Done   bool   `json:"done"`
 }
 
-// netLog keeps the newest requests of a tab in memory only. The browser's
-// lock guards it.
 type netLog struct {
 	max          int
 	order        []string
@@ -126,7 +123,6 @@ func (l *netLog) add(method string, params json.RawMessage) {
 				l.order = l.order[1:]
 			}
 		}
-		// A redirect sends this again under the same id, with the new address.
 		r.URL, r.Method, r.Type = p.Request.URL, p.Request.Method, p.Type
 	case "Network.responseReceived":
 		if r != nil {
@@ -146,8 +142,6 @@ func (l *netLog) add(method string, params json.RawMessage) {
 	}
 }
 
-// list returns copies of the requests whose address contains urlPart and whose
-// type is one of types (any when empty), oldest first, the newest limit.
 func (l *netLog) list(urlPart string, types []string, limit int) []Request {
 	var out []Request
 	for _, id := range l.order {
@@ -175,7 +169,6 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-// Requests lists the tab's requests since the agent first used the tab.
 func (b *Browser) Requests(ctx context.Context, id, urlPart string, types []string, limit int) (string, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -212,8 +205,6 @@ func textual(mime string) bool {
 		strings.Contains(mime, "javascript") || strings.Contains(mime, "x-www-form-urlencoded")
 }
 
-// ResponseBody returns the body of one request of the tab, when it is text,
-// from offset on and at most MaxBody bytes.
 func (b *Browser) ResponseBody(ctx context.Context, id, requestID string, offset int) (string, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -249,7 +240,6 @@ func (b *Browser) ResponseBody(ctx context.Context, id, requestID string, offset
 		offset = len(data)
 	}
 	end := min(len(data), offset+MaxBody)
-	// Cut on character boundaries, so a page of text never splits a letter.
 	for offset < len(data) && !utf8.RuneStart(data[offset]) {
 		offset++
 	}
@@ -263,8 +253,6 @@ func (b *Browser) ResponseBody(ctx context.Context, id, requestID string, offset
 	return out, nil
 }
 
-// ConsoleErrors reports browser log errors/warnings (from Log.entryAdded,
-// without enabling Runtime) and failed or >=400 HTTP requests in this tab.
 func (b *Browser) ConsoleErrors(ctx context.Context, id string, limit int) (string, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {

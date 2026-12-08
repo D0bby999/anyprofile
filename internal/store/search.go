@@ -11,9 +11,6 @@ import (
 	"modernc.org/sqlite"
 )
 
-// foldSearch mirrors frontend/lib/format.fold: NFD, remove combining marks,
-// map Vietnamese đ to d, then lowercase. The deterministic SQL function is
-// registered for every connection, including databases restored from backup.
 func foldSearch(s string) string {
 	return strings.ToLower(strings.Map(func(r rune) rune {
 		if unicode.Is(unicode.M, r) {

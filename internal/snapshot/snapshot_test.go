@@ -116,7 +116,6 @@ func TestRejectsTampering(t *testing.T) {
 		"trailing data":  append(append([]byte(nil), data...), 1, 2, 3),
 	}
 	cases["flipped byte"][len(data)/2] ^= 1
-	// Drop the final chunk entirely: find it by walking the lengths.
 	var offs []int
 	for off := firstChunk; off < len(data); {
 		offs = append(offs, off)
@@ -176,8 +175,6 @@ func TestRejectsEscapes(t *testing.T) {
 	}
 }
 
-// An archive of folders under prefixes and files from memory; kept files
-// come back in memory and are not written.
 func TestArchiveKeeping(t *testing.T) {
 	src, k := makeTree(t), key(t)
 	var buf bytes.Buffer

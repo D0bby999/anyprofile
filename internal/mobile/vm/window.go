@@ -4,8 +4,6 @@
 
 package vm
 
-// windowState is where a device window was last seen, in screen points from
-// the top left, plus its always-on-top and audio mute flags.
 type windowState struct {
 	X         int  `json:"x"`
 	Y         int  `json:"y"`
@@ -22,19 +20,12 @@ const (
 	screenW = 780
 	screenH = 1688
 
-	// windowEdge is the outer margin kept from the visible work-area edges.
-	windowEdge = 16
-	// windowGap is the uniform spacing between phones in rows and grids.
-	windowGap = 10
-	// windowCascade is how far cascaded or wrapped windows step apart.
+	windowEdge    = 16
+	windowGap     = 10
 	windowCascade = 28
-	// windowRailW matches kToolbarWidth (36 pt) in tools/anyprofile-view/main.swift
-	// so tiling and auto-slot math never cover or clip the right control rail.
-	windowRailW = 36
+	windowRailW   = 36
 )
 
-// defaultWindow puts a phone-shaped window in slot n from left to right inside
-// the visible work area (clear of the Dock and menu bar), MuMu Player style.
 func defaultWindow(n, sw, sh int) windowState {
 	a, ok := screenWorkArea()
 	if !ok {
@@ -43,16 +34,12 @@ func defaultWindow(n, sw, sh int) windowState {
 	return defaultWindowIn(a, n, sw, sh)
 }
 
-// defaultWindowIn is defaultWindow against a given work area, without asking
-// the screen, so it can be tested.
 func defaultWindowIn(a windowRect, n, sw, sh int) windowState {
 	if sw <= 0 || sh <= 0 {
 		sw, sh = screenW, screenH
 	}
 	var w, h int
 	if sw > sh {
-		// Landscape game/tablet window: size comfortably (up to 860×520) instead of
-		// clamping to the 420px portrait phone cap, leaving room for the 36pt right rail.
 		maxW := min(max(a.W-2*windowEdge-windowRailW, 360), 860)
 		maxH := min(max(a.H-80, 220), 520)
 		if maxH > a.H-2*windowEdge {
@@ -136,9 +123,6 @@ func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
 	return out
 }
 
-// arrangeLayout computes clean, non-overlapping MuMu-style window positions for
-// count devices in work area a. Supported layouts: "row", "grid2x2", "grid3x2",
-// and "cascade".
 func arrangeLayout(a windowRect, layout string, count, sw, sh int) []windowState {
 	if count <= 0 {
 		return nil
@@ -177,7 +161,7 @@ func arrangeLayout(a windowRect, layout string, count, sw, sh int) []windowState
 			out[i] = windowState{X: x, Y: y, W: base.W, H: base.H}
 		}
 		return out
-	default: // "row": MuMu side-by-side left-to-right, accounting for the 36pt right rail
+	default:
 		base := defaultWindowIn(a, 0, sw, sh)
 		winW := base.W + windowRailW
 		perRow := max((a.W-2*windowEdge+windowGap)/(winW+windowGap), 1)
@@ -188,8 +172,6 @@ func arrangeLayout(a windowRect, layout string, count, sw, sh int) []windowState
 			}
 			return out
 		}
-		// Fit cleanly in 1 row if shrinking slightly still keeps phones readable,
-		// otherwise wrap into 2-3 rows with full rail clearance.
 		if count <= 5 {
 			shrunk := gridSlots(a, count, 1, count, sw, sh)
 			if len(shrunk) == count && shrunk[0].W >= 240 {

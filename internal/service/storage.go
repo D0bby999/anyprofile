@@ -15,17 +15,14 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// Orphan is a profile folder with no profile row: left by a crash or a reset database.
 type Orphan struct {
 	ID    string `json:"id"`
 	Bytes int64  `json:"bytes"`
 }
 
 type StorageInfo struct {
-	ProfilesBytes  int64 `json:"profilesBytes"`
-	SnapshotsBytes int64 `json:"snapshotsBytes"`
-	// MobileBytes is the mobile devices and their backups; LDPlayer keeps its
-	// own devices in its own folder, which is not counted.
+	ProfilesBytes      int64    `json:"profilesBytes"`
+	SnapshotsBytes     int64    `json:"snapshotsBytes"`
 	MobileBytes        int64    `json:"mobileBytes"`
 	MobileRuntimeBytes int64    `json:"mobileRuntimeBytes"`
 	EnginesBytes       int64    `json:"enginesBytes"`
@@ -36,16 +33,12 @@ type StorageInfo struct {
 	Orphans            []Orphan `json:"orphans"`
 }
 
-// cacheDirs are Chromium caches, safe to delete while the browser is closed.
 var cacheDirs = []string{"Default/Cache", "Default/Code Cache", "Default/GPUCache",
 	"GrShaderCache", "ShaderCache", "GraphiteDawnCache", "GPUPersistentCache",
 	"Default/DawnGraphiteCache", "Default/DawnWebGPUCache",
 	"Default/Service Worker/CacheStorage", "Default/Service Worker/ScriptCache",
 	"Default/Shared Dictionary"}
 
-// componentDirs are what Chromium's component updater downloads into every
-// profile (speech, suggestions, certificate and safety lists, Widevine). It
-// fetches each again when missing, through the profile's proxy.
 var componentDirs = []string{"ActorSafetyLists", "AmountExtractionHeuristicRegexes",
 	"CaptchaProviders", "CertificateRevocation", "Crowd Deny", "FileTypePolicies",
 	"FirstPartySetsPreloaded", "MEIPreload", "OnDeviceHeadSuggestModel", "OptimizationHints",
@@ -53,12 +46,8 @@ var componentDirs = []string{"ActorSafetyLists", "AmountExtractionHeuristicRegex
 	"PrivacySandboxAttestationsPreloaded", "SSLErrorAssistant", "Safe Browsing", "SafetyTips",
 	"Subresource Filter", "TrustTokenKeyCommitments", "WasmTtsEngine", "WidevineCdm", "ZxcvbnData"}
 
-// downloadCaches keep a copy of every component and extension download, for
-// updates; the installed copies are elsewhere. ~60 MB a profile.
 var downloadCaches = []string{"component_crx_cache", "extensions_crx_cache"}
 
-// dirSize sums the size of the regular files under path; errors are ignored
-// (a vanished file mid-walk is simply not counted).
 func dirSize(path string) int64 {
 	var total int64
 	filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
@@ -73,7 +62,6 @@ func dirSize(path string) int64 {
 	return total
 }
 
-// knownIDs is every profile row, live and trashed.
 func (s *Service) knownIDs() (map[string]bool, error) {
 	ids := map[string]bool{}
 	for _, f := range []store.ProfileFilter{{}, {Trashed: true}} {
@@ -88,7 +76,6 @@ func (s *Service) knownIDs() (map[string]bool, error) {
 	return ids, nil
 }
 
-// orphanIDs lists the folders in the profiles directory that no profile row owns.
 func (s *Service) orphanIDs() ([]string, error) {
 	known, err := s.knownIDs()
 	if err != nil {
@@ -100,7 +87,6 @@ func (s *Service) orphanIDs() ([]string, error) {
 	}
 	var ids []string
 	for _, e := range entries {
-		// ".restore-x" and ".old-x" are a restore in progress, not orphans.
 		if e.IsDir() && !known[e.Name()] && !strings.HasPrefix(e.Name(), ".") {
 			ids = append(ids, e.Name())
 		}
@@ -116,7 +102,6 @@ func (s *Service) running() map[string]bool {
 	return m
 }
 
-// Storage measures every major data directory and finds orphan profile folders.
 func (s *Service) Storage() (StorageInfo, error) {
 	ids, err := s.orphanIDs()
 	if err != nil {
@@ -142,9 +127,6 @@ func (s *Service) Storage() (StorageInfo, error) {
 	return info, nil
 }
 
-// DeleteOrphans removes the listed folders and their Keychain items. Only ids
-// a fresh scan reports as orphans are touched, so no id can reach the
-// profiles root, a live profile or anything outside it.
 func (s *Service) DeleteOrphans(ids []string) error {
 	scanned, err := s.orphanIDs()
 	if err != nil {
@@ -172,8 +154,6 @@ func (s *Service) DeleteOrphans(ids []string) error {
 		if err := os.RemoveAll(p); err != nil {
 			return err
 		}
-		// The rows are gone, so every platform's key is tried; deleting a
-		// missing item is not an error.
 		s.Secrets.Delete(secrets.ServiceCookieKey, id)
 		s.Secrets.Delete(serviceChromiumSafeStorage, id)
 		s.deleteAccountSecrets(id)
@@ -186,9 +166,6 @@ func (s *Service) DeleteOrphans(ids []string) error {
 	return nil
 }
 
-// ClearCache frees the Chromium caches of every profile that is not running,
-// cached APK installer bundles (keeping icons), orphan snapshot files, and
-// stale trace/cookie-backup logs. Cookies, logins and uploads are kept.
 func (s *Service) ClearCache() (int64, error) {
 	known, err := s.knownIDs()
 	if err != nil {
@@ -217,7 +194,6 @@ func (s *Service) ClearCache() (int64, error) {
 	return total, nil
 }
 
-// ClearUploads deletes every staged file or pack inside the uploads directory.
 func (s *Service) ClearUploads() (int64, error) {
 	root := s.Dirs.Uploads()
 	entries, err := os.ReadDir(root)
@@ -244,9 +220,6 @@ func (s *Service) ClearUploads() (int64, error) {
 	return freed, nil
 }
 
-// PruneUploads deletes staged non-APK files in the uploads directory whose
-// modification time is older than maxAge, then removes empty subfolders left
-// behind. Staged APK installers are kept so cataloged/pending installs survive.
 func (s *Service) PruneUploads(maxAge time.Duration) int64 {
 	root := s.Dirs.Uploads()
 	if _, err := os.Stat(root); err != nil {
@@ -285,7 +258,7 @@ func (s *Service) PruneUploads(maxAge time.Duration) int64 {
 		return nil
 	})
 	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Remove(dirs[i]) // only removes if empty
+		_ = os.Remove(dirs[i])
 	}
 	if freed > 0 {
 		s.Log.Info("stale uploads pruned", "bytes", freed)
@@ -353,14 +326,10 @@ func (s *Service) clearAPKInstallerCache() int64 {
 
 const maxKeptTraces = 100
 
-// PruneLogs removes stale API trace files and unreferenced cookie-jar backups
-// older than maxAge. Active cookie-backup state files and their referenced jars
-// are never deleted.
 func (s *Service) PruneLogs(maxAge time.Duration) int64 {
 	cutoff := time.Now().Add(-maxAge)
 	var freed int64
 
-	// 1. Prune logs/traces by age and total count cap.
 	tracesDir := filepath.Join(s.Dirs.Logs(), "traces")
 	if entries, err := os.ReadDir(tracesDir); err == nil {
 		type traceFile struct {
@@ -395,7 +364,6 @@ func (s *Service) PruneLogs(maxAge time.Duration) int64 {
 		}
 	}
 
-	// 2. Prune stale, unreferenced files in logs/cookie-backups.
 	cbDir := filepath.Join(s.Dirs.Logs(), "cookie-backups")
 	if entries, err := os.ReadDir(cbDir); err == nil {
 		active := map[string]bool{}

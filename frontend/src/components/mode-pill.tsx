@@ -3,8 +3,6 @@ import { useId } from 'react'
 import { t } from '../i18n'
 import { Icon } from './icons'
 
-/** Shows whether an open browser is in Agent mode (locked to AI agents) or Normal mode;
- *  hover or keyboard focus explains the mode and how to switch. */
 export function ModePill({ mode, state }: { mode?: string; state?: string }) {
   const id = useId()
   if (!state || state === 'stopped' || state === 'error') return null

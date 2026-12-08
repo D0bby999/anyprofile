@@ -2,8 +2,6 @@
 
 package apostate
 
-// Official Windows x64 release, verified against the upstream manifest on
-// 2026-10-16 and rechecked on 2026-10-29. No Authenticode signature is present.
 const (
 	hostPlat = "windows-amd64"
 	teamID   = ""

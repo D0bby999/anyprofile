@@ -18,7 +18,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/update"
 )
 
-// diagLogLines is how much of the app log a diagnostics report carries.
 const diagLogLines = 200
 
 var (
@@ -29,15 +28,11 @@ var (
 	reSecret   = regexp.MustCompile(`(?i)(password|passwd|token|secret|authorization|cookie)(["=: ]+)\S+`)
 )
 
-// Redact removes what a log line could hold about a person: e-mail
-// addresses, proxy user names, IP addresses (the proxy's exit, but also the
-// home one in a network error), anything named like a secret, and the home
-// folder's name. Loopback addresses stay: they say which local port failed.
 func Redact(s string) string {
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		s = strings.ReplaceAll(s, home, "~")
 	}
-	s = reProxyUsr.ReplaceAllString(s, "${1}<user>@${2}") // before e-mail: user@host:port looks like one
+	s = reProxyUsr.ReplaceAllString(s, "${1}<user>@${2}")
 	s = reEmail.ReplaceAllString(s, "<email>")
 	s = reSecret.ReplaceAllString(s, "${1}${2}<hidden>")
 	s = reIPv6.ReplaceAllString(s, "<ipv6>")
@@ -49,9 +44,6 @@ func Redact(s string) string {
 	})
 }
 
-// Diagnostics is a plain-text report a user can paste into a bug report:
-// versions, engines, counts, a few settings and the end of the app log, all
-// passed through Redact. It names no profile, proxy or account.
 func (s *Service) Diagnostics(ctx context.Context) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "AnyProfile %s\n", update.Current)
@@ -88,7 +80,6 @@ func (s *Service) Diagnostics(ctx context.Context) string {
 	return Redact(b.String())
 }
 
-// tail returns up to n last lines of path.
 func tail(path string, n int) []string {
 	f, err := os.Open(path)
 	if err != nil {

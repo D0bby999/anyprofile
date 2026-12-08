@@ -3,7 +3,6 @@ import { useCallback, useEffect, useState } from 'react'
 import { Api, onDataChanged } from '../api'
 import type { Site } from '../lib/sites'
 
-/** The platform catalog (built-in + custom), loaded once per mount. */
 export function useSites() {
   const [sites, setSites] = useState<Site[]>([])
   const reload = useCallback(() => {

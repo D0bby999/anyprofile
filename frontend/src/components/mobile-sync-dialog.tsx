@@ -11,7 +11,6 @@ type Props = {
   onChanged: (msg: string) => void
 }
 
-/** MuMu-style Multi-Instance Synchronizer with anti-detect jitter. */
 export function MobileSyncDialog({ running, onClose, onChanged }: Props) {
   const [masterId, setMasterId] = useState(running[0]?.id ?? '')
   const [followers, setFollowers] = useState<Set<string>>(() => new Set(running.slice(1).map((r) => r.id)))

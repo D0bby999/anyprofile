@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// launch-one opens one throwaway profile through AnyProfile's real launcher,
-// with the diagnostics port on, and prints the port. Closing stdin stops it.
-// Developer tool for measuring what users actually get; not part of the app.
-//
-//	go run ./tools/bench/launch-one -app <Fury.app> -persona <id> -seed <hex16> \
-//	   [-tz Asia/Ho_Chi_Minh] [-proxy http://user:pass@host:port]   (or env ANYPROFILE_PROXY)
 package main
 
 import (
@@ -85,8 +79,6 @@ func run(app, persona, seed, tz, proxyURL string) error {
 	if err != nil {
 		return err
 	}
-	// The bench needs a chosen identity, which the app never lets anyone edit:
-	// copy the network fields the service derived into a new row.
 	q := p
 	q.ID, q.PersonaID, q.SeedHex, q.CDPNextLaunch = p.ID+"b", persona, seed, true
 	if proxyID == "" {

@@ -14,31 +14,27 @@ import (
 	"github.com/D0bby999/anyprofile/internal/update"
 )
 
-// UpdateStatus is what Settings and the status bar show about new releases.
 type UpdateStatus struct {
 	Current   string `json:"current"`
-	Latest    string `json:"latest"` // "" until a check found a release
+	Latest    string `json:"latest"`
 	Date      string `json:"date"`
 	Notes     string `json:"notes"`
 	Available bool   `json:"available"`
-	CheckedAt string `json:"checkedAt"` // RFC 3339, "" when never checked
-	Auto      bool   `json:"auto"`      // check once a day on its own
-	Ready     bool   `json:"ready"`     // Latest is downloaded and verified: installing is a restart
+	CheckedAt string `json:"checkedAt"`
+	Auto      bool   `json:"auto"`
+	Ready     bool   `json:"ready"`
 }
 
-// WhatsNew is the release notes of the version just installed, shown once.
 type WhatsNew struct {
 	Version string `json:"version"`
 	Notes   string `json:"notes"`
 }
 
-// readyUpdate is a downloaded, verified update waiting to be installed.
 type readyUpdate struct {
 	Version string `json:"version"`
 	Path    string `json:"path"`
 }
 
-// updateEvery is how often an automatic check runs.
 const updateEvery = 24 * time.Hour
 
 type knownRelease struct {
@@ -47,7 +43,6 @@ type knownRelease struct {
 	Notes   string `json:"notes"`
 }
 
-// storeManaged is update.StoreManaged; tests override it.
 var storeManaged = update.StoreManaged
 
 func (s *Service) UpdateStatus() UpdateStatus {
@@ -79,9 +74,6 @@ func (s *Service) readyUpdate() (readyUpdate, bool) {
 	return r, true
 }
 
-// PrefetchUpdate downloads and verifies a newer release in the background,
-// so that installing it later is only a restart. It does nothing when one
-// is ready already or none is newer.
 func (s *Service) PrefetchUpdate(ctx context.Context) error {
 	if storeManaged() {
 		return nil
@@ -96,8 +88,6 @@ func (s *Service) PrefetchUpdate(ctx context.Context) error {
 	return err
 }
 
-// download fetches latest.json and the newest release's package, verified,
-// and records it as ready. Callers hold updMu.
 func (s *Service) download(ctx context.Context, progress update.Progress) (string, error) {
 	fctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	m, err := update.Fetch(fctx, http.DefaultClient)
@@ -132,9 +122,6 @@ func (s *Service) download(ctx context.Context, progress update.Progress) (strin
 	return pkg, nil
 }
 
-// TakeWhatsNew returns the notes of the version that runs now, the first
-// time it runs after an update; otherwise an empty WhatsNew. A first install
-// shows nothing.
 func (s *Service) TakeWhatsNew() WhatsNew {
 	last, _ := s.Store.GetSetting("last_version")
 	if last == update.Current {
@@ -159,9 +146,6 @@ func (s *Service) SetUpdateAuto(on bool) error {
 	return s.Store.SetSetting("update_auto", v)
 }
 
-// CheckUpdate asks the release server for the newest version. Without force
-// it only does so when automatic checks are on and the last one is a day old,
-// and a failure is logged, not returned: nobody asked.
 func (s *Service) CheckUpdate(ctx context.Context, force bool) (UpdateStatus, error) {
 	st := s.UpdateStatus()
 	if !force {
@@ -191,10 +175,6 @@ func (s *Service) CheckUpdate(ctx context.Context, force bool) (UpdateStatus, er
 	return s.UpdateStatus(), nil
 }
 
-// InstallUpdate downloads and verifies the newest release, and hands it to
-// the installer, which starts the new version once this one has quit. The
-// caller quits the app when it returns nil. Open profiles must be closed
-// first: the installer replaces the app that manages them.
 func (s *Service) InstallUpdate(ctx context.Context, progress update.Progress) error {
 	if storeManaged() {
 		return apperr.Newf("store_managed", "updates are managed by Microsoft Store")
@@ -202,7 +182,7 @@ func (s *Service) InstallUpdate(ctx context.Context, progress update.Progress) e
 	if n := len(s.Launcher.List()); n > 0 {
 		return apperr.Newf("profiles_open", "close the %d open profiles before updating", n)
 	}
-	s.updMu.Lock() // waits for a download in the background, then uses it
+	s.updMu.Lock()
 	defer s.updMu.Unlock()
 	pkg, err := s.download(ctx, progress)
 	if err != nil {
@@ -217,8 +197,6 @@ func (s *Service) InstallUpdate(ctx context.Context, progress update.Progress) e
 
 func (s *Service) updatesDir() string { return filepath.Join(s.Dirs.Root, "updates") }
 
-// CleanUpdates removes downloads and swapped-out copies an earlier update
-// left behind. A downloaded release newer than this one stays, ready.
 func (s *Service) CleanUpdates() {
 	if r, ok := s.readyUpdate(); !ok || !update.Newer(r.Version, update.Current) {
 		os.RemoveAll(s.updatesDir())
@@ -227,15 +205,11 @@ func (s *Service) CleanUpdates() {
 	update.CleanStale()
 }
 
-// engineList is the last verified engine list, kept so it holds offline.
 type engineList struct {
 	Raw json.RawMessage `json:"raw"`
 	Sig string          `json:"sig"`
 }
 
-// takeEngineList verifies the engine list of a fetched manifest and, when it
-// passes, keeps it and adds it to the catalog. A bad list is logged and the
-// one kept before stays.
 func (s *Service) takeEngineList(raw json.RawMessage, sig string) {
 	if s.Catalog == nil || len(raw) == 0 {
 		return
@@ -255,8 +229,6 @@ func (s *Service) takeEngineList(raw json.RawMessage, sig string) {
 	s.notify("engines")
 }
 
-// LoadEngineList adds the kept engine list to the catalog, checking its
-// signature again: the database is not trusted with it.
 func (s *Service) LoadEngineList() {
 	v, _ := s.Store.GetSetting("engine_list")
 	var l engineList

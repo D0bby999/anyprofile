@@ -17,7 +17,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
 )
 
-// The testdata are screens of LineageOS 23.2 dumped on a real VM (2026-10-23).
 func outline(t *testing.T, name string) (string, map[string]Rect) {
 	t.Helper()
 	b, err := os.ReadFile("testdata/" + name + ".xml")
@@ -44,7 +43,6 @@ func TestOutlineLauncher(t *testing.T) {
 	if r.Empty() || r.X2 > 1080 || r.Y2 > 2400 {
 		t.Fatalf("bounds %+v", r)
 	}
-	// Every ref in the text has bounds, and the other way round.
 	if got := len(regexp.MustCompile(`\[ref=m\d+\]`).FindAllString(o, -1)); got != len(refs) {
 		t.Fatalf("%d refs in the outline, %d with bounds", got, len(refs))
 	}
@@ -112,7 +110,6 @@ func code(err error) string {
 	return ""
 }
 
-// Refusals happen before adb runs: the client here has no adb at all.
 func TestRefusals(t *testing.T) {
 	d := &Device{ADB: adb.Client{Bin: "/nonexistent/adb", Port: 1}}
 	ctx := context.Background()
@@ -225,7 +222,6 @@ func TestKeyboardBound(t *testing.T) {
 		{"  mCurId=com.android.adbkeyboard/.AdbIME\n  mBoundToMethod=true\n", true},
 		{"  mCurId=com.android.adbkeyboard/.AdbIME\n  mBoundToMethod=false\n", false},
 		{"  mCurId=com.android.inputmethod.latin/.LatinIME\n  mBoundToMethod=true\n", false},
-		// Android 9 puts them on one line.
 		{"  mCurId=com.android.adbkeyboard/.AdbIME mHaveConnection=true mBoundToMethod=true", true},
 		{"", false},
 	} {
@@ -243,7 +239,6 @@ func TestEnsureAuroraSkipsWhenInstalled(t *testing.T) {
 		bin += ".bat"
 		script = "@echo package:/data/app/com.aurora.store/base.apk\r\n"
 	}
-	// Fake adb that reports Aurora Store is already installed on pm path.
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}

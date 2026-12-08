@@ -31,27 +31,19 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// App owns the services and is the only struct bound to the frontend.
-// Its methods are thin: logic lives in package service.
 type App struct {
-	ctx     context.Context
-	svc     *service.Service
-	engines map[string]engine.Engine
-	// fury stays reachable on its own for LocaleFor and Personas: both use the
-	// bundled fury-config helper and work before any engine is installed.
+	ctx          context.Context
+	svc          *service.Service
+	engines      map[string]engine.Engine
 	fury         *fury.Fury
 	startErr     error
 	api          apiState
 	shutdownOnce sync.Once
-	// agent is what the MCP endpoint knows of each browser; it lives as long
-	// as the app, across restarts of the API server.
-	agent *agent.Hub
-	// backupFile is the backup chosen for a restore; the path stays in Go.
-	backupMu   sync.Mutex
-	backupFile string
-	// proWait stops the wait for a purchase started in Settings → Pro.
-	proMu   sync.Mutex
-	proWait *purchaseWait
+	agent        *agent.Hub
+	backupMu     sync.Mutex
+	backupFile   string
+	proMu        sync.Mutex
+	proWait      *purchaseWait
 }
 
 func NewApp() *App { return &App{} }
@@ -103,8 +95,6 @@ func (a *App) init() error {
 	if err := upstream.CleanStale(); err != nil {
 		log.Warn("clean stale engine files", "engine", "apostate", "err", err)
 	}
-	// One catalog for all engines: compiled-in releases plus the signed list
-	// from latest.json once LoadEngineList or an update check adds it.
 	builtins := append(anybrowser.Builtin(), apostate.Builtin()...)
 	builtins = append(builtins, fury.Builtin()...)
 	cat := engine.NewCatalog(update.Current, append(builtins, mobileBuiltin()...)...)
@@ -115,9 +105,6 @@ func (a *App) init() error {
 	if furyRuns {
 		a.engines["fury"] = a.fury
 	}
-	// One Keychain item for every secret, read now: on macOS a new build
-	// asks once, at launch, instead of per secret when a profile closes.
-	// Secrets kept as their own items before move in now too.
 	sec := secrets.NewVault(dirs.Vault(), secrets.Keychain{})
 	go func() {
 		if err := sec.Unlock(); err != nil {
@@ -230,11 +217,6 @@ func (a *App) init() error {
 		}()
 	}
 	go func() {
-		// Looked at every few hours, so an app left open for days still
-		// learns of a release; CheckUpdate asks the server once a day at
-		// most, and only when automatic checks are on. A release found is
-		// downloaded and verified, so updating is only a restart. The Pro
-		// pack is checked the same way, and only when a key is entered.
 		tick := time.NewTicker(6 * time.Hour)
 		defer tick.Stop()
 		for {
@@ -261,7 +243,6 @@ func (a *App) init() error {
 	return nil
 }
 
-// engineList returns the engines sorted by ID.
 func engineList(m map[string]engine.Engine) []engine.Engine {
 	ids := make([]string, 0, len(m))
 	for id := range m {
@@ -275,24 +256,20 @@ func engineList(m map[string]engine.Engine) []engine.Engine {
 	return out
 }
 
-// quitText is the native quit dialog; the web UI has its own catalogs.
 var quitText = map[string]struct{ Title, Message, Confirm, Cancel string }{
 	"en": {"Quit AnyProfile?", "%d browsers or mobile devices are open. Quitting closes all of them.", "Close all and quit", "Cancel"},
 	"vi": {"Thoát AnyProfile?", "Đang có %d trình duyệt hoặc máy mobile mở. Thoát app sẽ đóng tất cả.", "Đóng tất cả và thoát", "Huỷ"},
 }
 
-// beforeClose closes every browser before quitting: proxy relays live in this
-// process, so a browser left running would lose its network (it fails closed).
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	defer func() {
 		if !prevent {
-			launcher.PassFocus() // stay on this desktop as the app quits
+			launcher.PassFocus()
 			if goruntime.GOOS == "darwin" {
 				stopTray()
 				if a.ctx != nil {
 					runtime.Hide(a.ctx)
 				}
-				// Wake Cocoa runloop in case Quit came from the menu bar while hidden.
 				time.AfterFunc(25*time.Millisecond, wakeTrayRunLoop)
 			}
 		}
@@ -429,8 +406,6 @@ func (a *App) requestQuit() {
 	runtime.Quit(a.ctx)
 }
 
-// furyConfigPath finds the helper by absolute path inside the app bundle
-// (Contents/Resources); dev builds also look in the repo. Never via PATH.
 func furyConfigPath() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -446,8 +421,6 @@ func furyConfigPath() (string, error) {
 	return "", errors.New("fury-config helper is missing from the app bundle; rebuild with make build")
 }
 
-// openLog writes to logs/anyprofile.log, keeping one previous file past 5 MB.
-// Nothing secret is ever logged; proxies appear as user@host:port.
 func openLog(dirs paths.Dirs) *slog.Logger {
 	path := filepath.Join(dirs.Logs(), "anyprofile.log")
 	if fi, err := os.Stat(path); err == nil && fi.Size() > 5<<20 {
@@ -460,7 +433,6 @@ func openLog(dirs paths.Dirs) *slog.Logger {
 	return slog.New(slog.NewTextHandler(w, nil))
 }
 
-// StartupError is shown instead of the app when initialization failed.
 func (a *App) StartupError() string {
 	if a.startErr == nil {
 		return ""

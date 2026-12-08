@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// Folder groups profiles by channel, client or purpose. A profile is in
-// at most one folder; FolderID "" on a profile means unfiled.
 type Folder struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -18,11 +16,8 @@ type Folder struct {
 	CreatedAt string `json:"createdAt"`
 }
 
-// ErrFolderNameTaken reports a create or rename that collides with an
-// existing folder name (compared trimmed and case-insensitively).
 var ErrFolderNameTaken = errors.New("folder name already exists")
 
-// ListFolders returns every folder in display order.
 func (s *Store) ListFolders() ([]Folder, error) {
 	rows, err := s.db.Query(`SELECT id, name, color, sort_order, created_at FROM folders ORDER BY sort_order, created_at, id`)
 	if err != nil {
@@ -40,7 +35,6 @@ func (s *Store) ListFolders() ([]Folder, error) {
 	return out, rows.Err()
 }
 
-// GetFolder returns one folder, or ErrNotFound.
 func (s *Store) GetFolder(id string) (Folder, error) {
 	var f Folder
 	err := s.db.QueryRow(`SELECT id, name, color, sort_order, created_at FROM folders WHERE id = ?`, id).
@@ -51,10 +45,6 @@ func (s *Store) GetFolder(id string) (Folder, error) {
 	return f, err
 }
 
-// folderNameTaken reports whether another folder already uses the name,
-// compared trimmed and case-insensitively in Go: SQLite's lower() folds
-// ASCII only, so "Khách A" and "KHÁCH A" would slip past a SQL check.
-// Folders are few, so reading their names is cheap.
 func folderNameTaken(tx *sql.Tx, name, exceptID string) (bool, error) {
 	rows, err := tx.Query(`SELECT id, name FROM folders`)
 	if err != nil {
@@ -73,7 +63,6 @@ func folderNameTaken(tx *sql.Tx, name, exceptID string) (bool, error) {
 	return false, rows.Err()
 }
 
-// CreateFolder inserts a folder; the name must be non-empty and unique.
 func (s *Store) CreateFolder(f *Folder) error {
 	f.Name = strings.TrimSpace(f.Name)
 	if f.ID == "" || f.Name == "" {
@@ -98,7 +87,6 @@ func (s *Store) CreateFolder(f *Folder) error {
 	return tx.Commit()
 }
 
-// RenameFolder changes a folder's name, keeping the uniqueness rule.
 func (s *Store) RenameFolder(id, name string) error {
 	name = strings.TrimSpace(name)
 	if name == "" {
@@ -121,14 +109,11 @@ func (s *Store) RenameFolder(id, name string) error {
 	return tx.Commit()
 }
 
-// SetFolderColor changes a folder's color ("" for none).
 func (s *Store) SetFolderColor(id, color string) error {
 	res, err := s.db.Exec(`UPDATE folders SET color = ? WHERE id = ?`, color, id)
 	return affected(res, err)
 }
 
-// ReorderFolders sets sort_order from the given id order; ids not in the
-// list keep their place after the listed ones.
 func (s *Store) ReorderFolders(ids []string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -176,10 +161,6 @@ func (s *Store) ReorderFolders(ids []string) error {
 	return tx.Commit()
 }
 
-// DeleteFolder removes a folder after moving its profiles to moveTo
-// ("" unfiles them), in one transaction: a folder delete can never lose
-// or orphan a profile. Trashed profiles move too, so a restore lands in
-// the target folder.
 func (s *Store) DeleteFolder(id, moveTo string) error {
 	if moveTo == id {
 		return errors.New("cannot move profiles into the folder being deleted")
@@ -211,15 +192,12 @@ func (s *Store) DeleteFolder(id, moveTo string) error {
 	return tx.Commit()
 }
 
-// SetProfileFolder files a profile, or unfiles it when folderID is "".
 func (s *Store) SetProfileFolder(profileID, folderID string) error {
 	res, err := s.db.Exec(`UPDATE profiles SET folder_id = ?, updated_at = ? WHERE id = ?`,
 		nullStr(folderID), now(), profileID)
 	return affected(res, err)
 }
 
-// SetProfilesFolder moves a deduplicated batch atomically. A missing profile or
-// destination rolls back every change; callers never see a half-finished move.
 func (s *Store) SetProfilesFolder(ids []string, folderID string) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -252,8 +230,6 @@ func (s *Store) SetProfilesFolder(ids []string, folderID string) (int, error) {
 	return len(seen), nil
 }
 
-// FolderCounts counts live profiles per folder id, plus the unfiled
-// count under the "" key.
 func (s *Store) FolderCounts() (map[string]int, error) {
 	rows, err := s.db.Query(`SELECT COALESCE(folder_id, ''), COUNT(*) FROM profiles WHERE deleted_at IS NULL GROUP BY folder_id`)
 	if err != nil {

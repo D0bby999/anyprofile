@@ -12,13 +12,11 @@ const engineName = (id: string) => t.engines.names[id] ?? id
 
 type Props = {
   engines: main.EngineInfo[]
-  /** Number of profiles per engine id. */
   counts: Record<string, number>
   defaults: service.Defaults
   onChanged: () => void
 }
 
-/** One block per engine: status, install or reinstall, and the new-profile default. */
 export function EngineSettings({ engines, counts, defaults, onChanged }: Props) {
   const toast = useToast()
   const [progress, setProgress] = useState<EngineProgress | null>(null)
@@ -36,7 +34,6 @@ export function EngineSettings({ engines, counts, defaults, onChanged }: Props) 
   useEffect(() => onDataChanged(['engines', 'profiles'], loadReleases), [loadReleases])
   const changed = () => { loadReleases(); onChanged() }
 
-  /** Installs a version, or the engine's newest without one. */
   const install = async (id: string, version?: string) => {
     setErrors((e) => ({ ...e, [id]: '' }))
     setProgress({ engine: id, version, done: 0, total: -1 })
@@ -54,8 +51,6 @@ export function EngineSettings({ engines, counts, defaults, onChanged }: Props) 
     setErrors((e) => ({ ...e, [id]: '' }))
     try {
       await Api.SetDefaults(service.Defaults.createFrom({ ...defaults, engine: id }))
-      // New profiles only: say which existing ones this does not move, so the
-      // next Open is not a surprise.
       const keep = engines
         .filter((x) => x.engine !== id && (counts[x.engine] ?? 0) > 0)
         .map((x) => `${t.engines.names[x.engine] ?? x.engine} (${counts[x.engine]})`)
@@ -71,9 +66,7 @@ export function EngineSettings({ engines, counts, defaults, onChanged }: Props) 
     <div className="engines">
       <p className="hint">{t.engines.defaultHint}</p>
       {engines.map((e) => {
-        // A version's own download shows in its row; the engine's newest shows here.
         const busy = progress?.engine === e.engine && !progress.version
-        // Keep the optional Apostate choice visible; unused older engines stay folded away.
         const older = e.engine !== 'apostate' && !e.default && !e.installed && !(counts[e.engine] ?? 0) && !busy
         const block = (
           <div key={e.engine} className="engine" aria-busy={busy}>

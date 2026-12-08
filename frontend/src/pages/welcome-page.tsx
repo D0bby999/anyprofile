@@ -16,7 +16,6 @@ type Props = {
   fileVaultOn: boolean
   lang: Language
   onLanguage: (l: Language) => void
-  /** Setup is over; created is the new profile's id, or null when skipped. */
   onDone: (created: string | null) => void
 }
 
@@ -35,13 +34,11 @@ function Step({ n, title, state, summary, children }: { n: number; title: string
   )
 }
 
-/** First run: install the engine, add a proxy, create a profile. Resumes from the real state. */
 export function WelcomePage({ sites, fileVaultOn, lang, onLanguage, onDone }: Props) {
   const toast = useToast()
   const [engine, setEngine] = useState<main.EngineInfo | null>(null)
   const [proxies, setProxies] = useState<service.ProxyRow[] | null>(null)
   const [noProxy, setNoProxy] = useState(false)
-  // Proxies that existed before this visit count at once; new ones wait for Continue.
   const [proxyConfirmed, setProxyConfirmed] = useState(false)
   const [askNoProxy, setAskNoProxy] = useState(false)
   const [progress, setProgress] = useState<EngineProgress | null>(null)
@@ -91,7 +88,7 @@ export function WelcomePage({ sites, fileVaultOn, lang, onLanguage, onDone }: Pr
         ...(res.failed ?? []).map(proxyLineError),
         ...(res.unreachable ?? []).map((label) => `${label}: ${t.errors.proxy_unreachable}`),
       ])
-      setText('') // pasted passwords should not linger on screen
+      setText('')
       const list = (await Api.ListProxies()) ?? []
       setProxies(list)
     } catch (e) {
@@ -119,7 +116,7 @@ export function WelcomePage({ sites, fileVaultOn, lang, onLanguage, onDone }: Pr
   }
 
   const skip = async () => {
-    try { await Api.FinishOnboarding() } catch { /* the setting is retried next launch */ }
+    try { await Api.FinishOnboarding() } catch {   }
     onDone(null)
   }
 

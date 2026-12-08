@@ -12,8 +12,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/secrets"
 )
 
-// exitNetwork is what a proxy's exit implies for whatever goes through it:
-// the timezone, position and languages a person there would have.
 type exitNetwork struct {
 	Timezone  string
 	Country   string
@@ -22,9 +20,6 @@ type exitNetwork struct {
 	Languages []string
 }
 
-// proxyNetwork measures proxyID's exit when it never was, and refuses a
-// rotating proxy or one without a known timezone. Without a proxy it is this
-// computer's own zone. Profiles and mobile devices share it.
 func (s *Service) proxyNetwork(ctx context.Context, proxyID string) (exitNetwork, error) {
 	var n exitNetwork
 	if proxyID == "" {
@@ -55,7 +50,6 @@ func (s *Service) proxyNetwork(ctx context.Context, proxyID string) (exitNetwork
 	return n, nil
 }
 
-// proxyUpstream is the proxy with its password, for this process only.
 func (s *Service) proxyUpstream(proxyID string) (netproxy.Upstream, error) {
 	px, err := s.Store.GetProxy(proxyID)
 	if err != nil {

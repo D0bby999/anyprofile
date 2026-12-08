@@ -72,8 +72,6 @@ func TestStorage(t *testing.T) {
 	}
 }
 
-// DeleteOrphans must only ever remove a folder the scan would list: never the
-// profiles root itself, whatever id the caller sends.
 func TestDeleteOrphansRefusesRoot(t *testing.T) {
 	s, _ := newService(t)
 	p, err := s.CreateProfile(context.Background(), NewProfile{Name: "Kept"})
@@ -126,7 +124,6 @@ func TestStorageBreakdownAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stage APK installer cache + icon (icon must survive ClearCache).
 	apkDir := s.apkCacheDir()
 	iconsDir := filepath.Join(apkDir, "icons")
 	if err := os.MkdirAll(iconsDir, 0o700); err != nil {
@@ -140,7 +137,6 @@ func TestStorageBreakdownAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stage upload pack (must survive ClearCache, deleted by ClearUploads).
 	upFile := filepath.Join(s.Dirs.Uploads(), "pack-1", "clip.mp4")
 	if err := os.MkdirAll(filepath.Dir(upFile), 0o700); err != nil {
 		t.Fatal(err)
@@ -149,7 +145,6 @@ func TestStorageBreakdownAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Stage old trace + old unreferenced cookie backup + active cookie backup.
 	tracesDir := filepath.Join(s.Dirs.Logs(), "traces")
 	cbDir := filepath.Join(s.Dirs.Logs(), "cookie-backups")
 	if err := os.MkdirAll(tracesDir, 0o700); err != nil {
@@ -284,7 +279,6 @@ func TestPickMobileIdentityDistinct(t *testing.T) {
 	writeProfile("nothing-phone-2a", "Nothing", "A142")
 	writeProfile("avo-virtual-device", "generic", "AVO")
 
-	// Existing device using legacy alias s23ultra maps to samsung-galaxy-s24-ultra.
 	existing := store.MobileDevice{
 		ID:           "existing-1",
 		Name:         "Phone 1",

@@ -20,33 +20,26 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// ProfileRow is a profile plus what the table shows beside it.
 type ProfileRow struct {
 	store.Profile
-	State        launcher.State `json:"state"`
-	Mode         launcher.Mode  `json:"mode"`
-	StateError   string         `json:"stateError"`
-	CDPPort      int            `json:"cdpPort"`
-	ProxyLabel   string         `json:"proxyLabel"`
-	ProxyCountry string         `json:"proxyCountry"`
-	ProxyExitIP  string         `json:"proxyExitIp"`
-	ProxyExpiry  string         `json:"proxyExpiry"` // "", "soon" or "expired"
-	LastExit     *ExitSummary   `json:"lastExit"`    // nil until a launch measured one
-	Flags        []Flag         `json:"flags"`
-	// Checks are the consistency checks of the newest measured launch.
-	Checks []fingerprint.Check `json:"checks"`
-	// Position is the row's place in the order the user dragged the list
-	// into, from 1; 0 for a profile not placed yet (after the placed ones).
-	Position int `json:"position"`
+	State        launcher.State      `json:"state"`
+	Mode         launcher.Mode       `json:"mode"`
+	StateError   string              `json:"stateError"`
+	CDPPort      int                 `json:"cdpPort"`
+	ProxyLabel   string              `json:"proxyLabel"`
+	ProxyCountry string              `json:"proxyCountry"`
+	ProxyExitIP  string              `json:"proxyExitIp"`
+	ProxyExpiry  string              `json:"proxyExpiry"`
+	LastExit     *ExitSummary        `json:"lastExit"`
+	Flags        []Flag              `json:"flags"`
+	Checks       []fingerprint.Check `json:"checks"`
+	Position     int                 `json:"position"`
 }
 
-// AutoProxy as NewProfile.ProxyID picks the next free sticky proxy (none if
-// every proxy is taken).
 const AutoProxy = "auto"
 
-// NewProfile is what the create form sends. Identity is never chosen by hand.
 type NewProfile struct {
-	Engine   string   `json:"engine"` // "" means the default engine
+	Engine   string   `json:"engine"`
 	Name     string   `json:"name"`
 	ProxyID  string   `json:"proxyId"`
 	Sites    []string `json:"sites"`
@@ -112,11 +105,8 @@ func (s *Service) ListProfiles(f store.ProfileFilter) ([]ProfileRow, error) {
 	return out, nil
 }
 
-// maxOrder bounds the stored order; far more profiles than anyone keeps.
 const maxOrder = 100000
 
-// profileOrder is the order the user dragged the profiles into; empty when
-// never dragged, or unreadable.
 func (s *Service) profileOrder() []string {
 	v, _ := s.Store.GetSetting(store.SettingProfileOrder)
 	var ids []string
@@ -126,8 +116,6 @@ func (s *Service) profileOrder() []string {
 	return ids
 }
 
-// SetProfileOrder keeps the order the user dragged the profiles into. IDs
-// of profiles gone since are dropped; a repeated ID keeps its first place.
 func (s *Service) SetProfileOrder(ids []string) error {
 	if len(ids) > maxOrder {
 		return apperr.New("order_too_long", "too many profiles in the order")
@@ -158,12 +146,10 @@ func (s *Service) SetProfileOrder(ids []string) error {
 	return nil
 }
 
-// QuickCreate makes a profile from a name alone, on the next free proxy.
 func (s *Service) QuickCreate(ctx context.Context, name string) (store.Profile, error) {
 	return s.CreateProfile(ctx, NewProfile{Name: name, ProxyID: AutoProxy})
 }
 
-// normalizeStartURLs checks each line is an http(s) URL; at most 10.
 func normalizeStartURLs(s string) (string, error) {
 	var keep []string
 	for _, l := range (store.Profile{StartURL: s}).StartURLs() {
@@ -179,9 +165,6 @@ func normalizeStartURLs(s string) (string, error) {
 	return strings.Join(keep, "\n"), nil
 }
 
-// composeIdentity lets an engine that can only serve some seeds draw its own,
-// checked against the release the new profile will launch. Engines without that
-// capability keep drawing their identity from the host as before.
 func composeIdentity(ctx context.Context, eng engine.Engine, version string) (engine.Identity, error) {
 	if c, ok := eng.(engine.SeedComposer); ok {
 		return c.ComposeIdentity(ctx, version, randomU64())
@@ -193,7 +176,6 @@ func (s *Service) CreateProfile(ctx context.Context, in NewProfile) (store.Profi
 	return s.createProfile(ctx, in, nil)
 }
 
-// configure applies template defaults before the only insert/notification.
 func (s *Service) createProfile(ctx context.Context, in NewProfile, configure func(*store.Profile) error) (store.Profile, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
@@ -247,8 +229,6 @@ func (s *Service) createProfile(ctx context.Context, in NewProfile, configure fu
 	return p, nil
 }
 
-// UpdateProfile saves editable fields; a new proxy re-derives timezone,
-// position and languages so the profile keeps matching its exit.
 func (s *Service) UpdateProfile(ctx context.Context, p store.Profile) error {
 	if err := s.checkSites(p.Sites); err != nil {
 		return err
@@ -261,7 +241,7 @@ func (s *Service) UpdateProfile(ctx context.Context, p store.Profile) error {
 		if err := s.applyNetwork(ctx, &p); err != nil {
 			return err
 		}
-		s.regionStartURLs(&p) // a new country brings its own seller center
+		s.regionStartURLs(&p)
 	}
 	startURL, err := normalizeStartURLs(p.StartURL)
 	if err != nil {
@@ -275,8 +255,6 @@ func (s *Service) UpdateProfile(ctx context.Context, p store.Profile) error {
 	return nil
 }
 
-// ProfilePatch is what an agent may change about a profile: every nil field
-// stays as it is. Identity, engine and the saved accounts are not patchable.
 type ProfilePatch struct {
 	Name     *string   `json:"name,omitempty"`
 	Sites    *[]string `json:"sites,omitempty"`
@@ -287,9 +265,6 @@ type ProfilePatch struct {
 	ProxyID  *string   `json:"proxyId,omitempty"`
 }
 
-// PatchProfile saves only the fields p sets. A new proxy is refused while the
-// profile is open: the browser in it keeps the network it started with, so its
-// timezone and exit would stop matching what the row now says.
 func (s *Service) PatchProfile(ctx context.Context, id string, p ProfilePatch) (store.Profile, error) {
 	cur, err := s.Store.GetProfile(id)
 	if err != nil {
@@ -331,17 +306,13 @@ func (s *Service) PatchProfile(ctx context.Context, id string, p ProfilePatch) (
 	if err := s.UpdateProfile(ctx, cur); err != nil {
 		return store.Profile{}, err
 	}
-	// UpdateProfile works on a copy, so read the row again for the derived
-	// fields it wrote (timezone, languages, start URL).
 	return s.Store.GetProfile(id)
 }
 
-// AssignProxy moves a profile onto another proxy, or off proxies with "".
 func (s *Service) AssignProxy(ctx context.Context, profileID, proxyID string) (store.Profile, error) {
 	return s.PatchProfile(ctx, profileID, ProfilePatch{ProxyID: &proxyID})
 }
 
-// profileRunning reports whether id has a browser open or starting.
 func (s *Service) profileRunning(id string) bool {
 	if s.Running != nil {
 		return s.Running(id)
@@ -349,7 +320,6 @@ func (s *Service) profileRunning(id string) bool {
 	return s.running()[id]
 }
 
-// cleanTags trims, drops empty tags and keeps the first of a repeat.
 func cleanTags(tags []string) []string {
 	out := make([]string, 0, len(tags))
 	seen := map[string]bool{}
@@ -364,7 +334,6 @@ func cleanTags(tags []string) []string {
 	return out
 }
 
-// proxyCountry is the country the proxy exits in, "" without one.
 func (s *Service) proxyCountry(proxyID string) string {
 	if proxyID == "" {
 		return ""
@@ -376,14 +345,12 @@ func (s *Service) proxyCountry(proxyID string) string {
 	return px.Country
 }
 
-// regionStartURLs points p's platform start pages at its proxy's country.
 func (s *Service) regionStartURLs(p *store.Profile) {
 	if all, err := s.Sites(); err == nil {
 		p.StartURL = regionStartURLs(p.StartURL, p.Sites, all, s.proxyCountry(p.ProxyID))
 	}
 }
 
-// applyNetwork fills timezone, position and languages from the profile's proxy exit.
 func (s *Service) applyNetwork(ctx context.Context, p *store.Profile) error {
 	n, err := s.proxyNetwork(ctx, p.ProxyID)
 	if err != nil {
@@ -413,8 +380,6 @@ func (s *Service) Restore(id string) error {
 	return nil
 }
 
-// Purge deletes a trashed profile for good: its folder, cookie key, account
-// secrets and row.
 func (s *Service) Purge(id string) error {
 	p, err := s.Store.GetProfile(id)
 	if err != nil {
@@ -456,9 +421,6 @@ func (s *Service) Purge(id string) error {
 	return nil
 }
 
-// ArrangeWindows puts the open profiles' windows side by side in the order
-// of the list: pinned first, then as dragged, then by serial. With raise,
-// they come to the front.
 func (s *Service) ArrangeWindows(ctx context.Context, raise bool) (int, error) {
 	order, err := s.listOrder()
 	if err != nil {
@@ -467,7 +429,6 @@ func (s *Service) ArrangeWindows(ctx context.Context, raise bool) (int, error) {
 	return s.Launcher.Arrange(ctx, order, raise)
 }
 
-// listOrder is the profile IDs in the list's own order (sorted by #).
 func (s *Service) listOrder() ([]string, error) {
 	ps, err := s.Store.ListProfiles(store.ProfileFilter{})
 	if err != nil {
@@ -496,14 +457,6 @@ func (s *Service) listOrder() ([]string, error) {
 	return ids, nil
 }
 
-// RefreshLaunchIdentity re-reads the proxy exit before a launch. A gateway that
-// changes its exit between connections leaves every stored coordinate behind,
-// and a profile claiming Kentucky while its IP is in South Carolina tells a
-// detector two stories: Fingerprint.com called exactly that an anti-detect
-// browser (tampering true) until the stale position was dropped. When the exit
-// cannot be measured, or it rotates, the position is dropped and the profile
-// denies geolocation instead of serving a position that is already wrong. A
-// sticky proxy refreshes the position to the exit this launch will use.
 func (s *Service) RefreshLaunchIdentity(ctx context.Context, id string) {
 	if s.Launcher != nil {
 		if in, ok := s.Launcher.Info(id); ok && in.State == launcher.Running {
@@ -528,10 +481,6 @@ func (s *Service) RefreshLaunchIdentity(ctx context.Context, id string) {
 	_ = s.Store.UpdateProfile(p)
 }
 
-// StartMany and StopMany run in parallel and report per-profile errors.
-// One profile opens like a single Open, in front. Several open behind the app
-// and are then tiled, so they neither land all on the same spot nor take the
-// focus from each other; the first one keeps the focus.
 func (s *Service) StartMany(ctx context.Context, ids []string) map[string]string {
 	refresh := func(id string) {
 		if s.Launcher.BeforeStart == nil {
@@ -591,8 +540,6 @@ func parallel(ids []string, fn func(string) error) map[string]string {
 	return errs
 }
 
-// ResetFingerprint clears the saved baseline and verdict; the next launch
-// becomes the new reference.
 func (s *Service) ResetFingerprint(id string) error {
 	if err := s.Store.ResetFingerprint(id); err != nil {
 		return err

@@ -19,7 +19,6 @@ const base = () => ({
 
 const run = (contexts) => ({ at: '2026-11-02T00:00:00Z', contexts });
 
-// A Window answers the window-only fields; a Worker reports them as absences.
 const windowCtx = () => ({ ...base(), screen: { w: 1512, h: 982, aw: 1512, ah: 926 }, dpr: 2, voices: 199, audio: 124.04, permissions: 'denied', notification: 'denied' });
 const workerCtx = () => { const c = { ...base() }; for (const k of ['screen', 'dpr', 'voices', 'audio', 'permissions', 'notification']) delete c[k]; return c; };
 

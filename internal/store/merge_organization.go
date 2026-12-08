@@ -8,9 +8,6 @@ import (
 	"strings"
 )
 
-// Merge folders before their referring profiles/templates. Existing IDs win,
-// and a same-name folder on the destination is reused rather than duplicated.
-// The returned map translates source folder IDs to destination IDs.
 func mergeOrganization(ctx context.Context, tx *sql.Tx) (map[string]string, []string, []string, error) {
 	readFolders := func(schema string) ([]Folder, error) {
 		rows, err := tx.QueryContext(ctx, `SELECT id, name, color, sort_order, created_at FROM `+schema+`.folders ORDER BY sort_order, created_at, id`)

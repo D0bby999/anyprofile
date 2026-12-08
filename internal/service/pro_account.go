@@ -27,7 +27,6 @@ const (
 	accountEmail   = "account-email"
 )
 
-// ProAccountStatus is what Settings → Pro shows after a sign-in.
 type ProAccountStatus struct {
 	SignedIn bool                `json:"signedIn"`
 	Email    string              `json:"email"`
@@ -109,8 +108,6 @@ func (s *Service) proAccountPortal(ctx context.Context) (string, error) {
 	return s.proClient().AccountPortal(ctx, t2.AccessToken)
 }
 
-// ProAccountStatus reads the account, refreshing once when the access token
-// has expired. Offline or signed-out returns SignedIn=false, not an error.
 func (s *Service) ProAccountStatus(ctx context.Context) (ProAccountStatus, error) {
 	t, ok := s.accountTokens()
 	if !ok {
@@ -143,8 +140,6 @@ func (s *Service) mustInstallID() string {
 	return id
 }
 
-// ProAccountLoginStart opens a loopback listener and returns the browser URL.
-// The caller opens it, then calls ProAccountLoginWait.
 func (s *Service) ProAccountLoginStart() (string, error) {
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
@@ -210,8 +205,6 @@ func (s *Service) closeAccountLoginLocked() {
 	s.accountLogin = nil
 }
 
-// ProAccountLoginWait waits for the browser callback, exchanges the ticket,
-// stores the session in the vault, and activates this device.
 func (s *Service) ProAccountLoginWait(ctx context.Context) (ProAccountStatus, error) {
 	s.accountMu.Lock()
 	l := s.accountLogin
@@ -332,9 +325,6 @@ func (s *Service) ProAccountRemoveDevice(ctx context.Context, installID string) 
 	return s.proClient().AccountRemoveDevice(ctx, t.AccessToken, installID)
 }
 
-// ProAccountActivate binds this computer to the signed-in account's active
-// licence. Useful after a licence was linked to the account from another
-// machine or by support.
 func (s *Service) ProAccountActivate(ctx context.Context) (ProStatus, error) {
 	t, ok := s.accountTokens()
 	if !ok {

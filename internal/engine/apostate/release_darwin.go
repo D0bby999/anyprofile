@@ -2,8 +2,6 @@
 
 package apostate
 
-// Official macOS arm64 release, verified against the upstream manifest on
-// 2026-10-14. Preserve both the executable hashes and Developer ID team.
 const (
 	hostPlat = "darwin-arm64"
 	teamID   = "PX3P7V373K"

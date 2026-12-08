@@ -9,7 +9,6 @@ import (
 	"testing"
 )
 
-// Accounts lists by name, which Vault.MoveIn relies on to find legacy items.
 func TestKeychainAccounts(t *testing.T) {
 	const svc = "dev.anyprofile.test-accounts"
 	k := Keychain{}

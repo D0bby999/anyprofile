@@ -12,7 +12,6 @@ import (
 	"testing"
 )
 
-// buildTestAXML constructs a minimal valid Android binary XML document for unit tests.
 func buildTestAXML(pkg, label, activity string, orientation int32) []byte {
 	pool := []string{
 		androidNS,
@@ -55,24 +54,24 @@ func buildTestAXML(pkg, label, activity string, orientation int32) []byte {
 		writeU16(&body, resXMLStartElement)
 		writeU16(&body, 16)
 		writeU32(&body, chunkSize)
-		writeU32(&body, 1) // line
+		writeU32(&body, 1)
 		writeU32(&body, 0xffffffff)
-		writeU32(&body, 0xffffffff) // ns
+		writeU32(&body, 0xffffffff)
 		writeU32(&body, idx(name))
-		writeU16(&body, 20) // attrStart
-		writeU16(&body, 20) // attrSize
+		writeU16(&body, 20)
+		writeU16(&body, 20)
 		writeU16(&body, uint16(len(attrs)))
 		writeU16(&body, 0)
 		writeU16(&body, 0)
 		writeU16(&body, 0)
 		for _, a := range attrs {
-			writeU32(&body, a[0]) // ns
-			writeU32(&body, a[1]) // name
-			writeU32(&body, a[2]) // raw
-			writeU16(&body, 8)    // typed size
+			writeU32(&body, a[0])
+			writeU32(&body, a[1])
+			writeU32(&body, a[2])
+			writeU16(&body, 8)
 			body.WriteByte(0)
-			body.WriteByte(byte(a[3])) // dataType
-			writeU32(&body, a[4])      // data
+			body.WriteByte(byte(a[3]))
+			writeU32(&body, a[4])
 		}
 	}
 	writeEndElem := func(name string) {
@@ -147,8 +146,8 @@ func buildUTF8StringPool(strs []string) []byte {
 	writeU16(&out, 28)
 	writeU32(&out, chunkSize)
 	writeU32(&out, uint32(len(strs)))
-	writeU32(&out, 0)     // styleCount
-	writeU32(&out, 0x100) // UTF-8 flag
+	writeU32(&out, 0)
+	writeU32(&out, 0x100)
 	writeU32(&out, stringsStart)
 	writeU32(&out, 0)
 	for _, off := range offsets {
@@ -228,7 +227,6 @@ func TestParseSingleAPKAndSplitBundle(t *testing.T) {
 		t.Fatalf("icon len=%d ext=%q", len(meta.IconBytes), meta.IconExt)
 	}
 
-	// Split bundle (.xapk) where base has manifest and split has arm64 lib.
 	baseBytes, _ := os.ReadFile(apkPath)
 	splitLib := filepath.Join(dir, "config.x86_64.apk")
 	writeZipFile(t, splitLib, map[string][]byte{

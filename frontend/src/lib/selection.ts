@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/** Returns current plus every id between from and to (inclusive) in visibleIds. */
 export function rangeSelect(visibleIds: string[], from: string, to: string, current: Set<string>): Set<string> {
   const a = visibleIds.indexOf(from)
   const b = visibleIds.indexOf(to)

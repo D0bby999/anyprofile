@@ -16,8 +16,6 @@ import (
 	"github.com/coder/websocket"
 )
 
-// cdp is a minimal DevTools client for tests. It sends no Origin header,
-// which is what lets it connect without --remote-allow-origins.
 type cdp struct {
 	c  *websocket.Conn
 	id atomic.Int64
@@ -79,7 +77,6 @@ func (d *cdp) call(t *testing.T, method string, params any) json.RawMessage {
 	}
 }
 
-// eval runs an expression (awaiting promises) and returns its string value.
 func (d *cdp) eval(t *testing.T, expr string) string {
 	res := d.call(t, "Runtime.evaluate", map[string]any{"expression": expr, "awaitPromise": true, "returnByValue": true})
 	var v struct {

@@ -36,8 +36,6 @@ func TestLegacyDefaultEngineMigrates(t *testing.T) {
 	}
 }
 
-// At schema 21 the rename already ran, so an apostate default is post-option
-// data; it must fail closed rather than be relabeled.
 func TestPostOptionDefaultEngineBlocksMigration(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "profiles.db")

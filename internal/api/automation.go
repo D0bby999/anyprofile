@@ -19,8 +19,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/automation"
 )
 
-// actRequest is one automation step over HTTP. Profile and Device are mutually
-// exclusive; a step in /v1/run may inherit them from the run.
 type actRequest struct {
 	Profile string             `json:"profile,omitempty"`
 	Device  string             `json:"device,omitempty"`
@@ -152,7 +150,6 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "steps": out})
 }
 
-// findAct is GET /v1/find?profile=…&text=…&role=…&name=…&limit=10.
 func (s *Server) findAct(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	ref := q.Get("profile")
@@ -184,7 +181,6 @@ func (s *Server) findAct(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"matches": res})
 }
 
-// traceTail is GET /v1/trace?lines=50: the newest MCP tool trace lines.
 func (s *Server) traceTail(w http.ResponseWriter, r *http.Request) {
 	if s.Traces == "" {
 		writeErr(w, http.StatusNotFound, apperr.New("api_trace", "tracing is not configured"))
@@ -255,9 +251,6 @@ func (s *Server) browserAct(ctx context.Context, in actRequest) (any, error) {
 		}
 		return b.Click(ctx, in.Tab, m.Ref)
 	case "click_first":
-		// A page can list several controls whose names contain the wanted text
-		// ("Post", "Post audience", "Boost post"); pick the one whose whole
-		// name equals it, else the first match.
 		if in.Target == nil {
 			return nil, apperr.New("api_target", "click_first needs a target")
 		}

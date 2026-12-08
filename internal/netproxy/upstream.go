@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package netproxy runs the per-profile loopback relay and inspects upstream proxies.
 package netproxy
 
 import (
@@ -22,22 +21,18 @@ import (
 
 const dialTimeout = 20 * time.Second
 
-// tlsConfigFor builds the TLS config when dialing an https upstream proxy. Overridable in tests.
 var tlsConfigFor = func(host string) *tls.Config {
 	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 }
 
-// Upstream is a proxy the relay forwards to. Password is filled from the
-// Keychain just before use and must never be logged; use Redacted.
 type Upstream struct {
-	Scheme   string // "http" | "https" | "socks5"
+	Scheme   string
 	Host     string
 	Port     int
 	Username string
 	Password string
 }
 
-// IsHTTPFamily reports whether the upstream speaks HTTP proxy semantics (plain HTTP or HTTPS over TLS).
 func (u Upstream) IsHTTPFamily() bool { return u.Scheme == "http" || u.Scheme == "https" }
 
 func (u Upstream) dialHTTPConn(ctx context.Context) (net.Conn, error) {
@@ -51,7 +46,6 @@ func (u Upstream) dialHTTPConn(ctx context.Context) (net.Conn, error) {
 
 func (u Upstream) Addr() string { return net.JoinHostPort(u.Host, strconv.Itoa(u.Port)) }
 
-// Redacted is the loggable form: scheme://user@host:port.
 func (u Upstream) Redacted() string {
 	user := ""
 	if u.Username != "" {
@@ -60,7 +54,6 @@ func (u Upstream) Redacted() string {
 	return u.Scheme + "://" + user + u.Addr()
 }
 
-// URL carries the credential; only hand it to an in-process http.Transport.
 func (u Upstream) URL() *url.URL {
 	v := &url.URL{Scheme: u.Scheme, Host: u.Addr()}
 	if u.Username != "" || u.Password != "" {
@@ -76,7 +69,6 @@ func (u Upstream) basicAuth() string {
 	return "Basic " + base64.StdEncoding.EncodeToString([]byte(u.Username+":"+u.Password))
 }
 
-// bufConn keeps bytes the upstream sent after its CONNECT reply.
 type bufConn struct {
 	net.Conn
 	r *bufio.Reader
@@ -86,7 +78,6 @@ func (c *bufConn) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 var ErrUpstreamAuth = errors.New("upstream proxy rejected the credentials (407)")
 
-// IsAuthError reports whether err is a proxy authentication rejection (407, 401 or SOCKS5 auth).
 func IsAuthError(err error) bool {
 	if err == nil {
 		return false
@@ -101,7 +92,6 @@ func IsAuthError(err error) bool {
 		strings.Contains(s, "username/password authentication failed")
 }
 
-// DialTunnel opens a TCP stream to target ("host:port") through the upstream.
 func (u Upstream) DialTunnel(ctx context.Context, target string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()

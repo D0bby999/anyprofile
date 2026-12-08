@@ -11,8 +11,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile"
 )
 
-// AutoUpdateAnyBrowser stages newer builds next to old ones. The launcher
-// switches compatible profiles on their next open, not while they are running.
 func (s *Service) AutoUpdateAnyBrowser(ctx context.Context) error {
 	eng, ok := s.Engines["anybrowser"].(interface {
 		engine.Engine
@@ -48,8 +46,6 @@ func (s *Service) AutoUpdateAnyBrowser(ctx context.Context) error {
 	return nil
 }
 
-// AutoUpdateMobile updates existing Mobile installs when no device needs the
-// shared files. First-time Mobile installs still ask before downloading Android.
 func (s *Service) AutoUpdateMobile(ctx context.Context) error {
 	if s.Mobile == nil || !s.UpdateStatus().Auto || s.mobileAllowed() != nil || s.Mobile.Running() != 0 {
 		return nil
@@ -58,7 +54,6 @@ func (s *Service) AutoUpdateMobile(ctx context.Context) error {
 		if !in.InstallStatus().CanUpdate {
 			continue
 		}
-		// Pro download links are short-lived. Refresh only when there's work.
 		if _, err := s.ProCheck(ctx, true); err != nil {
 			return err
 		}

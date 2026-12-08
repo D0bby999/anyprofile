@@ -4,14 +4,8 @@ package store
 
 import "strings"
 
-// The list used to load every account and extension in the database and
-// join them in memory, so listing ten profiles cost as much as listing
-// ten thousand. These loaders fetch only the rows of the profiles being
-// listed. IDs are chunked to stay well under SQLite's variable limit.
-
 const idChunk = 400
 
-// inClause builds "col IN (?,?,…)" for one chunk and its args.
 func inClause(col string, ids []string) (string, []any) {
 	args := make([]any, len(ids))
 	marks := make([]string, len(ids))
@@ -21,7 +15,6 @@ func inClause(col string, ids []string) (string, []any) {
 	return col + " IN (" + strings.Join(marks, ",") + ")", args
 }
 
-// accountsByIDs loads the accounts of exactly the given profiles.
 func (s *Store) accountsByIDs(ids []string) (map[string][]Account, error) {
 	out := map[string][]Account{}
 	for start := 0; start < len(ids); start += idChunk {
@@ -48,7 +41,6 @@ func (s *Store) accountsByIDs(ids []string) (map[string][]Account, error) {
 	return out, nil
 }
 
-// extensionsByIDs loads the extension ids of exactly the given profiles.
 func (s *Store) extensionsByIDs(ids []string) (map[string][]string, error) {
 	out := map[string][]string{}
 	for start := 0; start < len(ids); start += idChunk {

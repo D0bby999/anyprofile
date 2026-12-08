@@ -27,7 +27,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// APKStoreApp is a search result row shown in the New APK search dropdown.
 type APKStoreApp struct {
 	Package   string `json:"package"`
 	Title     string `json:"title"`
@@ -89,7 +88,6 @@ func (s *Service) popularAppsForRegion(region string) []APKStoreApp {
 	}
 	order := regionalPopularOrder[cc]
 	if len(order) == 0 {
-		// Global / US / EU order: social, messaging, creator & shopping leaders.
 		order = []string{
 			"com.zhiliaoapp.musically", "com.instagram.android", "com.facebook.katana", "com.twitter.android",
 			"com.whatsapp", "org.telegram.messenger", "com.lemon.lvoverseas", "com.instagram.barcelona",
@@ -113,8 +111,6 @@ var (
 	directOfficialAPKURLs = map[string]string{
 		"org.telegram.messenger": "https://telegram.org/dl/android/apk",
 	}
-	// Packages whose Aptoide aab=1 response omits required dynamic-feature DEX splits
-	// (causing immediate ClassNotFoundException on startup); route these to Aurora Store.
 	aptoideIncompleteSplitPkgs = map[string]bool{
 		"com.zhiliaoapp.musically": true,
 	}
@@ -131,21 +127,16 @@ type apkSearchCacheEntry struct {
 
 const (
 	auroraStorePkg   = "com.aurora.store"
-	maxAPKURLBytes   = 6 << 30 // 6 GiB safety cap for direct URL/split downloads (modern AAA games)
+	maxAPKURLBytes   = 6 << 30
 	apkDownloadsSubd = ".downloads"
 )
 
-// APKStoreRequest opens Aurora Store inside the APK host (or a selected Mobile
-// device), deep-linking straight to an app page or search query when provided.
 type APKStoreRequest struct {
 	Query    string `json:"query"`
 	ProxyID  string `json:"proxyId"`
 	DeviceID string `json:"deviceId"`
 }
 
-// APKStoreInstallInput downloads a store package directly through the optional
-// proxy (single APK or split APKs), installs it onto the APK host, catalogs it,
-// and optionally launches it immediately without requiring Aurora Store UI.
 type APKStoreInstallInput struct {
 	Package          string `json:"package"`
 	Label            string `json:"label"`
@@ -157,15 +148,11 @@ type APKStoreInstallInput struct {
 	LaunchAfter      bool   `json:"launchAfter"`
 }
 
-// UncatalogedAPK represents a 3rd-party app installed on an Android device
-// that is not yet saved in AnyProfile's standalone APK list.
 type UncatalogedAPK struct {
 	Package  string `json:"package"`
 	DeviceID string `json:"deviceId"`
 }
 
-// APKImportInput imports an already-installed Android app from the APK Runner
-// (or a running Mobile device) into AnyProfile's APK catalog and local cache.
 type APKImportInput struct {
 	Package          string `json:"package"`
 	DeviceID         string `json:"deviceId"`
@@ -185,8 +172,6 @@ var ignoredStorePackages = map[string]bool{
 	"com.google.android.partnersetup": true,
 }
 
-// OpenAPKStore boots or wakes the APK host, applies the optional proxy, ensures
-// Aurora Store is installed, and opens Aurora directly to req.Query (Pro-gated).
 func (s *Service) OpenAPKStore(ctx context.Context, req APKStoreRequest) error {
 	if err := s.mobileAllowed(); err != nil {
 		return err
@@ -223,9 +208,6 @@ func (s *Service) OpenAPKStore(ctx context.Context, req APKStoreRequest) error {
 	if err := c.EnsureAurora(ctx); err != nil {
 		return apperr.New("mobile_store", fmt.Sprintf("could not prepare Aurora Store: %v", err))
 	}
-	// Only deep-link straight to an app page if Aurora Store has already finished
-	// first-time onboarding / anonymous sign-in; deep-linking with null authData
-	// causes Aurora's AppDetailsHelper to throw NullPointerException.
 	auroraReady := false
 	if out, err := c.ADB.Shell(ctx, "su 0 grep -q PREFERENCE_AUTH_DATA /data/data/com.aurora.store/shared_prefs/*.xml 2>/dev/null && echo OK"); err == nil && strings.Contains(out, "OK") {
 		auroraReady = true
@@ -257,9 +239,6 @@ func storeDeepLinkCmd(query string) string {
 	return fmt.Sprintf("am start -a android.intent.action.VIEW -d 'market://search?q=%s' -p %s", url.QueryEscape(q), auroraStorePkg)
 }
 
-// ListUncatalogedAPKs returns 3rd-party packages installed on the running APK
-// host (or specified running Mobile device) that are not yet in the APK catalog.
-// Never boots or wakes a stopped/paused VM so background polling costs ~0 CPU.
 func (s *Service) ListUncatalogedAPKs(ctx context.Context, deviceID string) ([]UncatalogedAPK, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return nil, err
@@ -277,8 +256,6 @@ func (s *Service) ListUncatalogedAPKs(ctx context.Context, deviceID string) ([]U
 	if err != nil {
 		return []UncatalogedAPK{}, nil
 	}
-	// If this is the dedicated APK host, clear any pending deletions before listing
-	// so previously deleted apps can never reappear in the catalog.
 	if apkHost, ok := s.apkHostID(""); ok && apkHost == hostID {
 		s.flushPendingAPKUninstalls(ctx, c)
 	}
@@ -331,9 +308,6 @@ func parseThirdPartyPackages(out string, known map[string]bool) []string {
 	return pkgs
 }
 
-// ImportInstalledAPK pulls an app (including split APKs) already installed on
-// the APK Runner or a running Mobile device, caches it locally, inspects its
-// metadata/icon, and saves it into AnyProfile's APK list (Pro-gated).
 func (s *Service) ImportInstalledAPK(ctx context.Context, in APKImportInput) (store.MobileAPK, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return store.MobileAPK{}, err
@@ -416,8 +390,6 @@ func (s *Service) ImportInstalledAPK(ctx context.Context, in APKImportInput) (st
 	if err != nil {
 		return store.MobileAPK{}, err
 	}
-	// If imported from a user's Mobile device instead of APK Runner, also install
-	// onto APK Runner so standalone launches work immediately.
 	if srcID != devID {
 		if !s.mobileRunning(devID) {
 			if _, err := s.StartMobileDeviceHeadless(ctx, devID); err != nil {
@@ -482,8 +454,6 @@ func parsePMPaths(out string) []string {
 	return paths
 }
 
-// packSplitAPKs bundles split APK files into an uncompressed .apks ZIP archive
-// atomically via a temporary file so apk.Parse and install-multiple read it cleanly.
 func packSplitAPKs(srcPaths []string, dstPath string) error {
 	tmp := dstPath + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -537,9 +507,6 @@ var apkHTTPTransport = func() *http.Transport {
 	return http.DefaultTransport.(*http.Transport).Clone()
 }
 
-// DownloadAPKFromURL downloads an .apk/.apks/.xapk/.apkm file from an HTTPS URL
-// (routed strictly through proxyID when set), validates its ZIP/APK header, and
-// returns APKInspect for the existing confirmation dialog (Pro-gated).
 func (s *Service) DownloadAPKFromURL(ctx context.Context, rawURL, proxyID string) (APKInspect, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return APKInspect{}, err
@@ -690,9 +657,6 @@ func (s *Service) apkHTTPClient(proxyID string, timeout time.Duration) (*http.Cl
 	}, nil
 }
 
-// InstallStoreAPK downloads a package (single APK or split APK bundle) directly
-// through req.ProxyID, installs and catalogs it on the APK host, and launches
-// it directly when req.LaunchAfter is true (Pro-gated).
 func (s *Service) InstallStoreAPK(ctx context.Context, req APKStoreInstallInput) (store.MobileAPK, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return store.MobileAPK{}, err
@@ -1034,10 +998,6 @@ func sanitizeAPKPartName(name string) string {
 	return strings.Trim(b.String(), ".")
 }
 
-// SearchAPKStore searches public Google Play for Android apps matching query,
-// returning icons, titles, developers and package IDs for the New APK dropdown.
-// Empty queries return the curated popular list with zero network traffic;
-// network or parse failures fall back to filtering the curated list.
 func (s *Service) SearchAPKStore(ctx context.Context, query, proxyID string) ([]APKStoreApp, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return nil, err
@@ -1201,7 +1161,6 @@ func parsePlaySearchHTML(html string) []APKStoreApp {
 	}
 
 	for _, sec := range sections {
-		// Hero top-match card (section[23][16][2]).
 		if hero := jsonAt(sec, 23, 16, 2); hero != nil {
 			title := jsonStr(jsonAt(hero, 0, 0))
 			dev := jsonStr(jsonAt(hero, 68, 0))
@@ -1212,7 +1171,6 @@ func parsePlaySearchHTML(html string) []APKStoreApp {
 				add(APKStoreApp{Package: pkg, Title: title, Developer: dev, IconURL: icon, Rating: rating})
 			}
 		}
-		// Standard search result list (section[22][0]).
 		for _, entry := range jsonSlice(jsonAt(sec, 22, 0)) {
 			it := jsonAt(entry, 0)
 			if it == nil {

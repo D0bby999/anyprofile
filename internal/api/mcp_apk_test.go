@@ -160,11 +160,9 @@ func TestMCPAPKDrivingTools(t *testing.T) {
 	if isErr || !strings.Contains(out, `org.schabi.newpipe "NewPipe" stopped proxy=px1(US)`) || strings.Contains(out, "F-Droid") {
 		t.Fatalf("list_apks = %q (err=%v)", out, isErr)
 	}
-	// Driving before open fails cleanly.
 	if out, isErr = call(t, cs, "apk_snapshot", map[string]any{"apk": "NewPipe"}); !isErr || !strings.Contains(out, "apk_not_running") {
 		t.Fatalf("apk_snapshot while stopped = %q (err=%v)", out, isErr)
 	}
-	// Open by label works and acquires the shared APK runner lease.
 	if out, isErr = call(t, cs, "open_apk", map[string]any{"apk": "NewPipe"}); isErr || !slices.Equal(fa.opened, []string{"org.schabi.newpipe"}) {
 		t.Fatalf("open_apk = %q (err=%v), opened=%v", out, isErr, fa.opened)
 	}
@@ -232,7 +230,6 @@ func TestMCPAPKDrivingTools(t *testing.T) {
 		t.Fatalf("apk_revoke_permission = %q (err=%v)", out, isErr)
 	}
 
-	// Second MCP session cannot hijack the shared APK runner while held.
 	two, err := connect(t, srv, rewrite{token: token})
 	if err != nil {
 		t.Fatal(err)
@@ -242,7 +239,6 @@ func TestMCPAPKDrivingTools(t *testing.T) {
 		t.Fatalf("foreign session apk_tap = %q (err=%v), want apk_busy", out, isErr)
 	}
 
-	// Close releases lease and stops the app.
 	if out, isErr = call(t, cs, "close_apk", map[string]any{"apk": "NewPipe"}); isErr || !slices.Equal(fa.closed, []string{"org.schabi.newpipe"}) {
 		t.Fatalf("close_apk = %q (err=%v)", out, isErr)
 	}
@@ -288,7 +284,6 @@ func TestMCPAPKManageTools(t *testing.T) {
 		t.Fatalf("apk_delete must be marked destructive: %+v", a)
 	}
 
-	// Rejects non-APK extension and path traversal.
 	if out, isErr := call(t, cs, "apk_add", map[string]any{"file": "notes.txt"}); !isErr || !strings.Contains(out, "mobile_apk") {
 		t.Fatalf("apk_add non-apk = %q (err=%v)", out, isErr)
 	}
@@ -301,7 +296,6 @@ func TestMCPAPKManageTools(t *testing.T) {
 	if out, isErr := call(t, cs, "apk_update", map[string]any{"apk": "NewPipe", "label": "MyTube", "proxyId": "px2", "identityTemplate": "regen"}); isErr || !strings.Contains(out, `MyTube`) || !strings.Contains(out, "fedcba9876543210") {
 		t.Fatalf("apk_update = %q (err=%v)", out, isErr)
 	}
-	// Delete requires confirm: true.
 	if out, isErr := call(t, cs, "apk_delete", map[string]any{"apk": "MyTube", "confirm": false}); !isErr || !strings.Contains(out, "confirm_required") {
 		t.Fatalf("apk_delete confirm=false = %q (err=%v)", out, isErr)
 	}

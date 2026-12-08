@@ -33,7 +33,6 @@ function SnapshotMenu({ snap, disabled, onRestore, onDelete }: { snap: store.Sna
   )
 }
 
-/** Encrypted copies of the profile; restore one, with undo. */
 export function SnapshotsTab({ profileId, running }: { profileId: string; running: boolean }) {
   const [list, setList] = useState<store.Snapshot[] | null>(null)
   const [busy, setBusy] = useState(false)
@@ -61,7 +60,6 @@ export function SnapshotsTab({ profileId, running }: { profileId: string; runnin
     if (!(await confirm(t.confirm.restore(when(snap.createdAt))))) return
     try {
       const before = await Api.RestoreSnapshot(snap.id)
-      // Undo restores the copy of the current session saved just before.
       const undo = before ? { label: t.snapshots.undo, run: () => { Api.RestoreSnapshot(before).catch((e) => toast.error(errorText(e))) } } : undefined
       toast.success(t.snapshots.restored, undo)
     } catch (e) {

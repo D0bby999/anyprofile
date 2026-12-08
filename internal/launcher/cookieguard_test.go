@@ -16,8 +16,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// cookieJar writes a Cookies database holding rows cookies, as the browser
-// leaves one behind.
 func cookieJar(t *testing.T, path string, rows int) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -88,9 +86,9 @@ func TestCookieGuardReplacesAnEmptiedJar(t *testing.T) {
 	udd := dirs.Profile(prof.ID)
 	db := filepath.Join(udd, "Default", "Cookies")
 	cookieJar(t, db, 5)
-	l.cookieGuard(prof, udd) // the good jar is copied aside
+	l.cookieGuard(prof, udd)
 
-	cookieJar(t, db, 0) // something opened the folder with another key and the browser dropped the lot
+	cookieJar(t, db, 0)
 	l.cookieGuard(prof, udd)
 
 	if got := jarRows(t, db); got != 5 {
@@ -110,7 +108,7 @@ func TestCookieGuardLeavesASmallerJarAlone(t *testing.T) {
 	cookieJar(t, db, 8)
 	l.cookieGuard(prof, udd)
 
-	cookieJar(t, db, 4) // the sites signed themselves out: two thirds are left
+	cookieJar(t, db, 4)
 	l.cookieGuard(prof, udd)
 
 	if got := jarRows(t, db); got != 4 {

@@ -18,9 +18,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// serviceChromiumSafeStorage holds a backup's macOS "Chromium Safe Storage"
-// Keychain password until an imported AnyBrowser profile's cookie jar has been
-// re-encrypted to this computer's key.
 const serviceChromiumSafeStorage = "dev.anyprofile.chromium-safe-storage"
 
 var (
@@ -29,8 +26,6 @@ var (
 	chromiumSpaceIV   = bytes.Repeat([]byte{' '}, aes.BlockSize)
 )
 
-// hasBrowserCookies reports whether any profile that manages its own cookie
-// key (AnyBrowser) has a cookie jar on disk.
 func (s *Service) hasBrowserCookies(profiles []store.Profile) bool {
 	for _, p := range profiles {
 		if eng := s.Engines[p.Engine]; eng != nil && eng.UsesCookieKey() {
@@ -43,9 +38,6 @@ func (s *Service) hasBrowserCookies(profiles []store.Profile) bool {
 	return false
 }
 
-// reencryptProfileCookies re-encrypts an imported profile's Chromium cookie jar
-// from the source Mac's "Chromium Safe Storage" password to this Mac's
-// password, then forgets the source password.
 func (s *Service) reencryptProfileCookies(profileID string) {
 	if s.BrowserCookieKey == nil || s.Secrets == nil {
 		return
@@ -111,8 +103,6 @@ func encryptChromiumV10(block cipher.Block, plain []byte) []byte {
 	return buf
 }
 
-// reencryptChromiumCookies rewrites v10-encrypted cookie rows in a Chromium
-// Cookies SQLite database from srcPass to dstPass.
 func reencryptChromiumCookies(dbPath string, srcPass, dstPass []byte) error {
 	if _, err := os.Stat(dbPath); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

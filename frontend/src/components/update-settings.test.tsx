@@ -33,7 +33,7 @@ describe('UpdateSettings', () => {
     fireEvent.click(screen.getByRole('button', { name: t.update.install }))
     await screen.findByRole('dialog')
     const buttons = screen.getAllByRole('button', { name: t.update.confirm('0.2.0').confirm })
-    fireEvent.click(buttons[buttons.length - 1]) // the dialog's, on top
+    fireEvent.click(buttons[buttons.length - 1])
     await waitFor(() => expect(api.InstallUpdate).toHaveBeenCalledOnce())
   })
 

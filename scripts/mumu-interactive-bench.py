@@ -73,7 +73,6 @@ def measure(depth, count):
                 time.sleep(.25)
             print(f'cycle={cycle} interactive_ms={round((time.monotonic()-start)*1000)}', flush=True)
             if count:
-                # Match AnyMobile's default logical layout for the scrolling workload.
                 shell('wm density 320')
                 print(shell('wm size; wm density; getconf _NPROCESSORS_ONLN; grep MemTotal /proc/meminfo'), flush=True)
                 frames = shell(SCROLL)

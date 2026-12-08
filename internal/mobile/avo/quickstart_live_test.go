@@ -20,7 +20,6 @@ import (
 //go:embed testdata/settings-scroll.sh
 var settingsScroll string
 
-// Write only disposable device disks; cold preparation runs against a cloned installation.
 func TestQuickstartInteractive(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -32,7 +31,6 @@ func TestQuickstartInteractive(t *testing.T) {
 		t.Skip(err)
 	}
 	if os.Getenv("AVO_BENCH_COLD") == "1" {
-		// Clone the installation before removing the disposable copy's prepared base.
 		isolated := filepath.Join(t.TempDir(), "avo")
 		if out, err := exec.Command("cp", "-cR", d.avoRoot, isolated).CombinedOutput(); err != nil {
 			t.Fatalf("clone runtime: %s %v", out, err)

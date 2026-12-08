@@ -16,8 +16,6 @@ import (
 	"time"
 )
 
-// adbBridge listens on an ephemeral 127.0.0.1 TCP port and tunnels each ADB
-// connection over anyprofile-vmm's virtio-vsock Unix socket (CONNECT 5555\n).
 type adbBridge struct {
 	Port      int
 	ln        net.Listener
@@ -128,8 +126,6 @@ func (b *adbBridge) handle(client net.Conn) {
 	wg.Wait()
 }
 
-// sendControl sends a single command line over avo-vmm's control.sock and
-// checks for an "ok" reply.
 func sendControl(ctx context.Context, sockPath, cmd string) (string, error) {
 	d := net.Dialer{Timeout: 4 * time.Second}
 	c, err := d.DialContext(ctx, "unix", sockPath)

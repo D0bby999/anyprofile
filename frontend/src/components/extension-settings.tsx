@@ -8,7 +8,6 @@ import { useConfirm } from './confirm'
 import { Icon } from './icons'
 import { useToast } from './toast'
 
-/** The extension library: add from a .zip/.crx or a folder, delete. */
 export function ExtensionSettings() {
   const { exts } = useExtensions()
   const [error, setError] = useState('')
@@ -63,7 +62,6 @@ export function ExtensionSettings() {
   )
 }
 
-/** An empty extension library, with the way to the settings that fill it. */
 export function NoExtensions({ onOpenSettings }: { onOpenSettings?: () => void }) {
   return (
     <span className="hint muted">
@@ -73,7 +71,6 @@ export function NoExtensions({ onOpenSettings }: { onOpenSettings?: () => void }
   )
 }
 
-/** One profile's extensions, switched on and off from the drawer. */
 export function ProfileExtensions({ profileId, on, running, onError, onOpenSettings }: { profileId: string; on: string[]; running: boolean; onError: (msg: string) => void; onOpenSettings?: () => void }) {
   const { exts } = useExtensions()
   const toggle = async (id: string, value: boolean) => {

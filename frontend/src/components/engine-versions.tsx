@@ -9,16 +9,13 @@ import { InstallProgress } from './install-progress'
 type Props = {
   engine: string
   releases: service.EngineRelease[]
-  /** This engine's download, if one runs. */
   progress: EngineProgress | null
-  /** Some download runs, of any engine: one at a time. */
   locked: boolean
   onInstall: (version: string) => void
   onChanged: () => void
   onError: (msg: string) => void
 }
 
-/** An engine's versions: a newer one to download, and every version with Download or Remove. */
 export function EngineVersions({ engine, releases, progress, locked, onInstall, onChanged, onError }: Props) {
   const confirm = useConfirm()
   const name = t.engines.names[engine] ?? engine

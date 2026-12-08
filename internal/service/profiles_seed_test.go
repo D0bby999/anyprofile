@@ -10,8 +10,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// seedEngine is fakeEngine plus the optional composer, so the wiring that lets
-// an engine draw its own seed is exercised without a browser.
 type seedEngine struct{ engine.Engine }
 
 func (seedEngine) ID() string { return "fury" }
@@ -56,8 +54,6 @@ func TestCreateProfileDrawsASeedWithoutAComposer(t *testing.T) {
 	}
 }
 
-// noSeedEngine composes an identity but leaves the seed to the caller, which is
-// what AnyBrowser does when it cannot run the engine's explain mode.
 type noSeedEngine struct{ seedEngine }
 
 func (noSeedEngine) ComposeIdentity(context.Context, string, uint64) (engine.Identity, error) {

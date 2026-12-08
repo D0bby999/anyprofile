@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// builtin-release emits a published platform pin for integration-test fixtures.
-// It does not sign metadata, publish, install, or admit an unpublished candidate.
 package main
 
 import (

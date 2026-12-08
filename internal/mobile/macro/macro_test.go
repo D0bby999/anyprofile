@@ -12,8 +12,8 @@ type fakePlayer struct {
 	count int
 }
 
-func (f *fakePlayer) ScreenSize() (int, int)                 { return f.w, f.h }
-func (f *fakePlayer) Tap(_ context.Context, _, _ int) error  { f.count++; return nil }
+func (f *fakePlayer) ScreenSize() (int, int)                { return f.w, f.h }
+func (f *fakePlayer) Tap(_ context.Context, _, _ int) error { f.count++; return nil }
 func (f *fakePlayer) Swipe(_ context.Context, _, _, _, _, _ int) error {
 	f.count++
 	return nil
@@ -26,7 +26,7 @@ func TestMacroRecordSaveAndReplay(t *testing.T) {
 	rec.Start("dev1", "Scroll TikTok")
 	rec.Record("dev1", Step{Kind: "tap", RX: 0.5, RY: 0.5})
 	rec.Record("dev1", Step{Kind: "swipe", RX: 0.5, RY: 0.8, RX2: 0.5, RY2: 0.2, DurationMS: 200})
-	rec.Record("other", Step{Kind: "key", Key: "back"}) // ignored: wrong device
+	rec.Record("other", Step{Kind: "key", Key: "back"})
 	rec.Record("dev1", Step{Kind: "key", Key: "home"})
 
 	sc, ok := rec.Stop("m1")

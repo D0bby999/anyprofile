@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package bookmarks reads the bookmark HTML file every browser exports and
-// adds it to a Chromium profile's Bookmarks file.
 package bookmarks
 
 import (
@@ -24,7 +22,6 @@ const (
 	maxItems     = 10000
 )
 
-// Node is a folder (Children set) or a link (URL set).
 type Node struct {
 	Name     string
 	URL      string
@@ -33,13 +30,10 @@ type Node struct {
 
 var tokenRe = regexp.MustCompile(`(?is)<h3[^>]*>(.*?)</h3>|<a\s[^>]*?href\s*=\s*"([^"]*)"[^>]*>(.*?)</a>|<dl[^>]*>|</dl>`)
 
-// Parse reads the Netscape bookmark format. Only http and https links are
-// kept; javascript: and file: links are dropped. It returns the root folder
-// and the number of links.
 func Parse(b []byte) (*Node, int, error) {
 	root := &Node{}
 	stack := []*Node{root}
-	var pending *Node // a folder named by <H3>, opened by the next <DL>
+	var pending *Node
 	n := 0
 	for _, m := range tokenRe.FindAllSubmatch(b, -1) {
 		tok := strings.ToLower(string(m[0][:min(4, len(m[0]))]))
@@ -65,12 +59,12 @@ func Parse(b []byte) (*Node, int, error) {
 			if len(stack) > 1 {
 				stack = stack[:len(stack)-1]
 			}
-		default: // <dl
+		default:
 			if pending != nil {
 				stack = append(stack, pending)
 				pending = nil
 			} else if len(stack) > 1 || len(root.Children) > 0 {
-				stack = append(stack, cur) // a bare <DL> keeps the level balanced
+				stack = append(stack, cur)
 			}
 		}
 	}
@@ -90,9 +84,6 @@ func clean(b []byte) string {
 	return s
 }
 
-// AddToProfile puts the bookmarks in a folder named folder on the bookmarks
-// bar of <udd>/Default/Bookmarks, keeping what is there. The profile must be
-// closed: Chromium rewrites the file on exit.
 func AddToProfile(udd, folder string, root *Node) error {
 	path := filepath.Join(udd, "Default", "Bookmarks")
 	doc := map[string]any{}
@@ -115,7 +106,6 @@ func AddToProfile(udd, folder string, root *Node) error {
 	now := strconv.FormatInt(webkitNow(), 10)
 	kids, _ := bar["children"].([]any)
 	bar["children"] = append(kids, toJSON(&Node{Name: folder, Children: root.Children}, &next, now))
-	// The checksum no longer matches; Chromium accepts a file without one.
 	delete(doc, "checksum")
 	out, err := json.MarshalIndent(doc, "", "   ")
 	if err != nil {
@@ -179,7 +169,6 @@ func maxID(v any) int {
 	return best
 }
 
-// webkitNow is microseconds since 1601-01-01, Chromium's time base.
 func webkitNow() int64 {
 	return time.Now().UnixMicro() + 11644473600*1_000_000
 }

@@ -41,7 +41,6 @@ type SelectedTarget =
   | { kind: 'import'; item: service.UncatalogedAPK; label: string }
 
 const PKG_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/
-// Packages whose Aptoide aab=1 feed omits dynamic DEX splits; open straight in Aurora Store.
 const STORE_ONLY_PACKAGES = new Set(['com.zhiliaoapp.musically'])
 
 function formatBytes(n: number): string {
@@ -73,8 +72,6 @@ function StoreAppIcon({ title, iconUrl, size = 'md' }: { title: string; iconUrl?
   )
 }
 
-/** Unified 2-step New APK modal: pick from live store search, local file, URL or Mobile,
- *  then confirm proxy and optional advanced settings in one consistent screen. */
 export function NewApkDialog({
   proxies,
   existingPackages,
@@ -86,7 +83,6 @@ export function NewApkDialog({
 }: Props) {
   const toast = useToast()
 
-  // Step 1: source selection
   const [mode, setMode] = useState<SourceMode>('search')
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<service.APKStoreApp[]>([])
@@ -101,7 +97,6 @@ export function NewApkDialog({
   const [mobileScanned, setMobileScanned] = useState(false)
   const [scanningMobile, setScanningMobile] = useState(false)
 
-  // Step 2: unified confirmation & configuration
   const [target, setTarget] = useState<SelectedTarget | null>(null)
   const [label, setLabel] = useState('')
   const [proxyId, setProxyId] = useState(() => defaultProxyId(proxies))
@@ -131,7 +126,6 @@ export function NewApkDialog({
   const isHttpsUrl = /^https:\/\/\S+/i.test(trimmedQuery)
   const busy = submitting || downloadingUrl || pickingFile
 
-  // Live debounced search via Go backend (empty query returns popular apps instantly).
   useEffect(() => {
     if (mode !== 'search' || target !== null) return
     if (isHttpsUrl) {

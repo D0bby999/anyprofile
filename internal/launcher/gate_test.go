@@ -68,7 +68,6 @@ func TestGateAcquireHonoursContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- g.Acquire(ctx) }()
-	// Let the waiter register before cancelling.
 	deadline := time.Now().Add(2 * time.Second)
 	for g.Waiting() != 1 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)

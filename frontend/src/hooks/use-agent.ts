@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Api, onDataChanged } from '../api'
 
-/** Ids of the profiles an AI agent is driving now, over the MCP endpoint. */
 export function useAgentProfiles(): Set<string> {
   const [ids, setIds] = useState<Set<string>>(new Set())
   const reload = useCallback(() => {

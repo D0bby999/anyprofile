@@ -35,23 +35,17 @@ type Props = {
   onTrash: (row: service.ProfileRow) => void
   onMessage: (msg: string) => void
   onError: (msg: string) => void
-  /** The profile whose details are open, and a click on a row (not on its controls). */
   activeId?: string | null
-  /** The row the arrow keys point at. */
   cursorId?: string | null
   onSelectRow?: (id: string) => void
-  /** Profiles an AI agent is driving now. */
   agents?: Set<string>
   prefs?: TablePrefs
-  /** Set when rows can be dragged into a new order: gets the shown rows' IDs in that order. */
   onReorder?: (ids: string[]) => void
-  /** A row was dragged while the rows cannot be. */
   onDragBlocked?: () => void
 }
 
 const CONTROLS = 'input, button, a, select, textarea, label, [role="menu"]'
 
-/** Last opened, or how long the browser has been running. */
 function LastOpened({ row, now }: { row: service.ProfileRow; now: Date }) {
   if (row.state === 'running') {
     return <span className="lastopen running"><span className="live on" />{t.profiles.runningFor(sinceSpan(row.lastOpenAt, now))}</span>
@@ -64,7 +58,6 @@ function LastOpened({ row, now }: { row: service.ProfileRow; now: Date }) {
 
 function ProxyCell({ row }: { row: service.ProfileRow }) {
   if (!row.proxyId) return <span className="cellproxy muted"><Icon name="direct" className="icon sm" />{t.common.direct}</span>
-  // The exit measured at the last launch wins over the proxy's last check.
   const ip = row.lastExit?.ip || row.proxyExitIp
   const cc = row.lastExit?.country || row.proxyCountry
   const flag = countryFlag(cc)
@@ -84,7 +77,6 @@ function ProxyCell({ row }: { row: service.ProfileRow }) {
 }
 
 export function ProfileTable(p: Props) {
-  // One clock for the whole table, so running times tick without a timer per row.
   const [now, setNow] = useState(() => new Date())
   useEffect(() => {
     const id = setInterval(() => setNow(new Date()), 60000)
@@ -92,7 +84,6 @@ export function ProfileTable(p: Props) {
   }, [])
   const allSelected = p.rows.length > 0 && p.rows.every((r) => p.selected.has(r.id))
 
-  // Rows are dragged by the grip or anywhere on the row (see useRowDrag).
   const body = useRef<HTMLTableSectionElement>(null)
   const { dragging, press } = useRowDrag(body, p.rows, p.onReorder, p.onDragBlocked)
   const regrip = useRef<string | null>(null)
@@ -101,7 +92,6 @@ export function ProfileTable(p: Props) {
     body.current?.querySelector<HTMLElement>(`[data-grip="${regrip.current}"]`)?.focus()
     regrip.current = null
   })
-  // With the grip focused, the arrow keys move the row one place.
   const keyMove = (e: KeyboardEvent, id: string) => {
     const step = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
     if (!step || !p.onReorder) return
@@ -150,7 +140,7 @@ export function ProfileTable(p: Props) {
               <td className="col-check"><input type="checkbox" checked={p.selected.has(r.id)}
                 onClick={(e) => p.onToggle(r.id, e.shiftKey)} onChange={() => {}} aria-label={r.name} /></td>
               <td className="col-no">
-                {/* The row's place in the list; the fixed #serial is in the drawer and the window title. */}
+                { }
                 <span className="serialcell">
                   {p.onReorder && (
                     <button className="grip" data-grip={r.id} aria-label={t.profiles.dragRow(r.name)} title={t.profiles.dragHint}
@@ -163,9 +153,8 @@ export function ProfileTable(p: Props) {
               <td className="cellname">
                 <b className="selectable">{r.name}</b>
                 <span className="sub">
-                  {/* Under 830px the proxy column is dropped; the row keeps the
-                      proxy as a chip here, because which exit a profile uses is
-                      the reason it exists. */}
+                  {
+}
                   {r.proxyLabel && (
                     <span className="proxy-inline" title={`${t.profiles.colProxy}: ${r.proxyLabel}`}>
                       {r.proxyCountry && (
@@ -197,7 +186,7 @@ export function ProfileTable(p: Props) {
               )}
               <td className="col-actions">
                 <span className="row">
-                  {/* Always there, hidden while closed: the column keeps its width when a profile opens. */}
+                  { }
                   <button className={`iconbtn sm${running ? '' : ' slot'}${agentMode ? ' takeover' : ''}`} onClick={() => p.onFocus(r.id)} aria-label={t.profiles.focus}
                     title={running ? (agentMode ? t.mode.focusTakeover : t.profiles.focus) : undefined} disabled={!running} aria-hidden={!running || undefined} tabIndex={running ? undefined : -1}>
                     <Icon name="focus" />
@@ -211,7 +200,6 @@ export function ProfileTable(p: Props) {
                       <Icon name={busy ? 'refresh' : queued ? 'x' : 'stop'} className="icon sm" /><ActLabel shown={queued ? t.common.cancel : t.profiles.stop} />
                     </button>
                   ) : (
-                    // Outlined until the row is hovered, picked or focused: one blue button at a time, not one per row.
                     <button className={`btn sm open actbtn${busy ? ' busy' : ''}`} aria-busy={busy} disabled={busy} onClick={() => p.onStart(r.id)}
                       aria-label={busy ? t.profiles.opening : undefined} title={busy ? t.profiles.opening : undefined}>
                       <Icon name={busy ? 'refresh' : 'play'} className="icon sm" /><ActLabel shown={t.profiles.open} />
@@ -227,8 +215,6 @@ export function ProfileTable(p: Props) {
   )
 }
 
-/** The Open/Close button's label, as wide as the longer of the two, so the button never resizes.
-    While it works, the icon spins and the status cell says Opening…/Closing…; the label stays the action. */
 function ActLabel({ shown }: { shown: string }) {
   const all = [...new Set([t.profiles.open, t.profiles.stop, shown])]
   return (

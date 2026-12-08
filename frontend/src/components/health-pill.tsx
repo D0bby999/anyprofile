@@ -5,7 +5,6 @@ import { health } from '../lib/health'
 
 const chip: Record<string, string> = { danger: 'danger', warn: 'warn', info: 'accent', ok: 'ok', none: '' }
 
-/** One pill per profile; hover or keyboard focus lists every reason. */
 export function HealthPill({ row, now }: { row: service.ProfileRow; now?: Date }) {
   const h = health(row, now)
   const id = useId()

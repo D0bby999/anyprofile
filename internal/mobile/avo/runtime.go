@@ -2,9 +2,6 @@
 
 //go:build darwin || windows
 
-// Package avo runs AnyMobile devices on macOS via AnyProfile's Metal-accelerated
-// Rust Hypervisor.framework VMM (anyprofile-vmm), gfxstream + MoltenVK, AOSP
-// Cuttlefish arm64 images, and native Cocoa shared-memory viewports (anyprofile-view).
 package avo
 
 import (
@@ -16,7 +13,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// Runtime describes an installed Avo engine and Cuttlefish AOSP image set.
 type Runtime struct {
 	Root         string
 	VMM          string
@@ -34,9 +30,6 @@ var (
 	errImageMissing   = apperr.New("anymobile_image_missing", "the Cuttlefish Android image is missing")
 )
 
-// RootFor returns the Avo runtime root next to AnyProfile's qemu runtime
-// directory (~/Library/Application Support/AnyProfile/mobile/avo), or the
-// ANYPROFILE_AVO_DIR override when set.
 func RootFor(qemuRuntimeDir string) string {
 	if env := strings.TrimSpace(os.Getenv("ANYPROFILE_AVO_DIR")); env != "" {
 		return env
@@ -44,7 +37,6 @@ func RootFor(qemuRuntimeDir string) string {
 	return filepath.Join(filepath.Dir(qemuRuntimeDir), "avo")
 }
 
-// Staged reports whether the Metal Avo engine and Cuttlefish image are ready.
 func Staged(avoRoot string) bool {
 	_, err := Locate(avoRoot)
 	return err == nil
@@ -64,9 +56,6 @@ func gfxstreamLibName() string {
 	return "libgfxstream_backend.dylib"
 }
 
-// Locate checks that every required binary, gfxstream library, and Cuttlefish
-// image file exists under avoRoot. Binaries live under avoRoot/engine when
-// installed by AnyProfile's updater, or directly under avoRoot in dev staging.
 func Locate(avoRoot string) (Runtime, error) {
 	vmmBin := exeName("anyprofile-vmm")
 	engRoot := avoRoot

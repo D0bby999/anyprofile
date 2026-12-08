@@ -5,7 +5,6 @@ import { t } from '../../i18n'
 import { formatDateTime, relativeTime, sinceSpan } from '../../lib/format'
 import { countryFlag, countryName, flagText } from '../../lib/flags'
 
-/** Notes for one session, compared with the next older session that measured an exit. */
 function notesFor(list: store.Session[], i: number): { text: string; tone: string }[] {
   const s = list[i]
   if (s.exitError) {
@@ -21,7 +20,6 @@ function notesFor(list: store.Session[], i: number): { text: string; tone: strin
   return []
 }
 
-/** The profile's launches, newest first. */
 export function SessionsTab({ profileId }: { profileId: string }) {
   const [list, setList] = useState<store.Session[] | null>(null)
   useEffect(() => {
@@ -54,7 +52,6 @@ export function SessionsTab({ profileId }: { profileId: string }) {
   )
 }
 
-/** "9/9" when every check passed, "7/9" otherwise; nothing when none ran. */
 function checkChip(raw: unknown) {
   const list = Array.isArray(raw) ? (raw as { ok: boolean }[]) : []
   if (!list.length) return null

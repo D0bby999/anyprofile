@@ -23,7 +23,6 @@ type Props = {
   onChanged?: () => void
 }
 
-/** Standalone Android APK apps: an AnyProfile Pro feature with its own background Android host. */
 export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChanged }: Props) {
   const { avail } = mobile
   const [apps, setApps] = useState<store.MobileAPK[]>([])
@@ -40,7 +39,6 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   const hostMenuBtn = useRef<HTMLButtonElement>(null)
   const [error, setError] = useState('')
 
-  // Unified New APK modal + Aurora Store auto-sync watcher.
   const [newOpen, setNewOpen] = useState(false)
   const [multiAccApp, setMultiAccApp] = useState<store.MobileAPK | null>(null)
   const [multiAccName, setMultiAccName] = useState('')
@@ -251,7 +249,6 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
       for (const item of list) {
         if (storeBaselineRef.current.has(item.package) || importingRef.current.has(item.package)) continue
         const cfg = pendingStoreCfgRef.current
-        // When watching for a specific app from Aurora Store, ignore unrelated pre-existing packages.
         if (cfg?.package && cfg.package !== item.package) {
           storeBaselineRef.current.add(item.package)
           continue
@@ -283,7 +280,6 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
         }
       }
     } catch {
-      // Host may still be starting or paused.
     } finally {
       setSyncing(false)
     }
@@ -316,15 +312,12 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
 
   const handleStoreOpened = async (cfg: PendingStoreConfig) => {
     pendingStoreCfgRef.current = cfg
-    // Snapshot baseline AFTER OpenAPKStore has booted/resumed the Android host
-    // so pre-existing packages never get mistaken for newly installed apps.
     let baseline = detected
     try {
       const live = (await Api.ListUncatalogedAPKs('')) ?? []
       baseline = live
       setDetected(live)
     } catch {
-      // Keep current detected list if probe fails.
     }
     storeBaselineRef.current = new Set(baseline.map((x) => x.package))
     setStoreWatching(true)

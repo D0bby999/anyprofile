@@ -16,20 +16,15 @@ import (
 	"github.com/D0bby999/anyprofile/internal/cookies"
 )
 
-// cookieBatch is how many cookies go in one Storage.setCookies call.
 const cookieBatch = 200
 
-// CookieImport reports an import. Cookie values never leave the backend.
 type CookieImport struct {
-	Imported int      `json:"imported"`
-	Skipped  int      `json:"skipped"`
-	Domains  []string `json:"domains"`
-	// SiteMismatch is the main cookie domain when it does not belong to the
-	// profile's platform; empty when it does or the platform is Other.
-	SiteMismatch string `json:"siteMismatch"`
+	Imported     int      `json:"imported"`
+	Skipped      int      `json:"skipped"`
+	Domains      []string `json:"domains"`
+	SiteMismatch string   `json:"siteMismatch"`
 }
 
-// readCookieFile reads and parses a cookie file, refusing big or broken ones.
 func readCookieFile(path string) ([]cookies.Cookie, int, error) {
 	st, err := os.Stat(path)
 	if err != nil {
@@ -52,7 +47,6 @@ func readCookieFile(path string) ([]cookies.Cookie, int, error) {
 	return cs, skipped, nil
 }
 
-// siteMismatch returns top when it is not one of the platform's domains (or a subdomain of one).
 func siteMismatch(top string, siteDomains []string) string {
 	if top == "" || len(siteDomains) == 0 {
 		return ""
@@ -65,7 +59,6 @@ func siteMismatch(top string, siteDomains []string) string {
 	return top
 }
 
-// siteDomains joins the domains of every platform the profile is on.
 func (s *Service) siteDomains(siteIDs []string) []string {
 	all, err := s.Sites()
 	if err != nil {
@@ -80,8 +73,6 @@ func (s *Service) siteDomains(siteIDs []string) []string {
 	return out
 }
 
-// ImportCookies puts a cookie file into a profile. A closed profile is saved
-// as a snapshot first, then opened to receive the cookies.
 func (s *Service) ImportCookies(ctx context.Context, profileID, path string) (CookieImport, error) {
 	cs, skipped, err := readCookieFile(path)
 	if err != nil {
@@ -124,7 +115,6 @@ func (s *Service) ImportCookies(ctx context.Context, profileID, path string) (Co
 	return res, nil
 }
 
-// ExportCookies writes the cookies of a running profile to path, owner-only.
 func (s *Service) ExportCookies(ctx context.Context, profileID, path string) (int, error) {
 	conn, ok := s.Launcher.Conn(profileID)
 	if !ok {
@@ -141,7 +131,7 @@ func (s *Service) ExportCookies(ctx context.Context, profileID, path string) (in
 		return 0, err
 	}
 	for i := range got.Cookies {
-		if got.Cookies[i].Expires < 0 { // DevTools gives -1 for session cookies
+		if got.Cookies[i].Expires < 0 {
 			got.Cookies[i].Expires = 0
 		}
 	}

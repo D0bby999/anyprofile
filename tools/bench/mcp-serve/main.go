@@ -1,14 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// mcp-serve runs AnyProfile's real launcher and API, /mcp included, on a
-// throwaway data folder with one profile, so an AI agent can be tried against
-// it without touching the user's profiles. It also serves a small test shop
-// on 127.0.0.1:51627. Closing stdin stops it.
-// Developer tool, not part of the app.
-//
-//	ANYPROFILE_TOKEN=… go run ./tools/bench/mcp-serve -app <Chromium.app of AnyBrowser>
-//	claude mcp add --transport http anyprofile-bench http://127.0.0.1:51626/mcp \
-//	  --header "Authorization: Bearer ${ANYPROFILE_TOKEN}"
 package main
 
 import (
@@ -53,7 +44,6 @@ async function search() {
 }
 </script>`
 
-// uploadPage works like YouTube Studio's: a button opens a hidden file input.
 const uploadPage = `<!doctype html><title>Upload video</title>
 <h1>Upload video</h1>
 <input type="file" id="f" accept="video/*" style="display:none" onchange="document.getElementById('got').textContent = 'Uploaded: ' + [...this.files].map(f => f.name + ' (' + f.size + ' bytes)').join(', ')">

@@ -4,7 +4,6 @@ package ldplayer
 
 import "path/filepath"
 
-// pick is the first folder holding both ldconsole.exe and adb.exe.
 func pick(dirs []string, exists func(string) bool) (Install, error) {
 	for _, d := range dirs {
 		in := Install{Dir: d, Console: filepath.Join(d, "ldconsole.exe"), ADB: filepath.Join(d, "adb.exe")}

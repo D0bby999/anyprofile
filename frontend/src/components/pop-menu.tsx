@@ -3,18 +3,14 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Keyboar
 import { createPortal } from 'react-dom'
 import { focusFirstItem, menuArrows } from '../lib/menu-keys'
 
-const GAP = 4 // between the button and the menu
-const MARGIN = 8 // kept against the window edges
-const FALLBACK_W = 200 // .rowmenu's min-width, before the menu has been measured
+const GAP = 4
+const MARGIN = 8
+const FALLBACK_W = 200
 
 type Box = { top: number; bottom: number; right: number }
 type Size = { w: number; h: number }
 type View = { w: number; h: number }
 
-/**
- * Where the menu goes: below its button, right edges aligned, kept inside the
- * window — and above the button when there is no room below it.
- */
 export function menuPosition(trigger: Box, size: Size, view: View): { left: number; top: number } {
   const left = Math.max(MARGIN, Math.min(trigger.right - size.w, view.w - size.w - MARGIN))
   const below = trigger.bottom + GAP
@@ -24,7 +20,6 @@ export function menuPosition(trigger: Box, size: Size, view: View): { left: numb
 }
 
 type Props = {
-  /** The button the menu belongs to: the menu lines up with its right edge. */
   anchor: RefObject<HTMLElement | null>
   open: boolean
   onClose: () => void
@@ -32,11 +27,6 @@ type Props = {
   children: ReactNode
 }
 
-/**
- * A menu in a layer of its own, rendered into the body. Inside the table it
- * would be clipped by the scroll box, and the sticky action cells of the rows
- * below would paint over it; here nothing can cover it or cut it off.
- */
 export function PopMenu({ anchor, open, onClose, className, children }: Props) {
   const menu = useRef<HTMLDivElement>(null)
   const focused = useRef(false)
@@ -50,7 +40,6 @@ export function PopMenu({ anchor, open, onClose, className, children }: Props) {
       { w: window.innerWidth, h: window.innerHeight }))
   }, [anchor])
 
-  // Placed before the browser paints, so it never shows up at the wrong spot.
   useLayoutEffect(() => {
     if (!open) {
       focused.current = false
@@ -59,8 +48,6 @@ export function PopMenu({ anchor, open, onClose, className, children }: Props) {
     }
     place()
     window.addEventListener('resize', place)
-    // The table scrolls under the menu: it follows its button rather than
-    // drifting away from it.
     window.addEventListener('scroll', place, true)
     return () => {
       window.removeEventListener('resize', place)
@@ -68,7 +55,6 @@ export function PopMenu({ anchor, open, onClose, className, children }: Props) {
     }
   }, [open, place])
 
-  // Focused once placed: it has no usable position before that.
   useLayoutEffect(() => {
     if (!open || !pos || focused.current) return
     focused.current = true

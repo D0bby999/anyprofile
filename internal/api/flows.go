@@ -29,9 +29,6 @@ type flowRunResult struct {
 	Error    string `json:"error,omitempty"`
 }
 
-// runSavedFlow replays a cached flow deterministically (0 LLM tokens) on one
-// target (profile or device), self-healing shifted UI labels via HealMatch and
-// updating the cached flow JSON on disk whenever a step heals.
 func (s *Server) runSavedFlow(ctx context.Context, f *automation.SavedFlow, profile, device string, selfHeal bool) flowRunResult {
 	res := flowRunResult{Target: profile}
 	if res.Target == "" {
@@ -52,7 +49,6 @@ func (s *Server) runSavedFlow(ctx context.Context, f *automation.SavedFlow, prof
 		}
 		_, err := s.doAct(ctx, step)
 		if err != nil && selfHeal && step.Target != nil && !step.Target.Empty() {
-			// Self-heal tier 1: fuzzy semantic match against the live outline.
 			if healedRef, healedName, ok := s.tryHealStep(ctx, step); ok {
 				healed := step
 				healed.Ref = healedRef
@@ -111,8 +107,6 @@ func (s *Server) tryHealStep(ctx context.Context, step actRequest) (ref, name st
 	}
 	return m.Ref, m.Name, true
 }
-
-// REST handlers: GET /v1/flows, POST /v1/flows, DELETE /v1/flows/{name}, POST /v1/flows/{name}/run.
 
 func (s *Server) listFlows(w http.ResponseWriter, _ *http.Request) {
 	list, err := s.flowStore().List()
@@ -189,8 +183,6 @@ func (s *Server) runFlowHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "flow": f.Name, "results": results})
 }
-
-// MCP flow tools (registered when s.Flows != "").
 
 type flowSaveIn struct {
 	Name    string           `json:"name" jsonschema:"flow name (letters, digits, ., _, -)"`

@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Runs BrowserScan in Apostate the way AnyProfile launches it: proxy through a
-// local relay, the DevTools protocol on a pipe (fds 3 and 4, no TCP port), the
-// three GOOGLE_* variables, timezone and locale from the exit IP.
-//
 // Usage: UPSTREAM=http://user:pass@host:port node apostate-pipe-check.mjs <chromium-binary> <relay.mjs> [seeds=5] [firstSeed=2000]
-// The upstream port N becomes N+i for seed i (sticky ports). One JSON line per run on stdout.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,7 +10,7 @@ if (!bin || !relayScript || !process.env.UPSTREAM) {
   console.error('usage: UPSTREAM=... node apostate-pipe-check.mjs <chromium-binary> <relay.mjs> [seeds] [firstSeed]');
   process.exit(2);
 }
-const { UPSTREAM: _secret, ...baseEnv } = process.env; // the browser never sees the credential
+const { UPSTREAM: _secret, ...baseEnv } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function parse(txt) {
@@ -30,7 +25,6 @@ function parse(txt) {
   return { score, deductions };
 }
 
-// Minimal DevTools client over the pipe pair: NUL-terminated JSON.
 function pipeClient(child) {
   const w = child.stdio[3], r = child.stdio[4];
   let next = 0, buf = Buffer.alloc(0);
@@ -86,7 +80,7 @@ for (let i = 0; i < Number(nSeeds); i++) {
     const { sessionId } = await call('Target.attachToTarget', { targetId: page.targetId, flatten: true });
     await call('Page.navigate', { url: 'https://www.browserscan.net/' }, sessionId);
     let txt = '';
-    for (let k = 0; k < 45; k++) { // up to 90 s for the score to appear
+    for (let k = 0; k < 45; k++) {
       await sleep(2000);
       txt = (await call('Runtime.evaluate', { expression: 'document.body ? document.body.innerText : ""', returnByValue: true }, sessionId)).result.value || '';
       if (/authenticity: \d+%/.test(txt) && /Browser:\n(Chrome|Firefox)/.test(txt)) break;

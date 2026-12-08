@@ -20,8 +20,6 @@ import (
 
 const pw = "correct horse"
 
-// A computer with a proxy, a profile that has files, a cookie key and an
-// account with a password and 2FA, an extension and a recipe.
 func backupSource(t *testing.T) (*Service, string) {
 	s, sec := newService(t)
 	ctx := context.Background()
@@ -80,7 +78,6 @@ func TestBackupToANewComputer(t *testing.T) {
 			t.Fatalf("the backup shows %q in the clear", s)
 		}
 	}
-	// Windows has no Unix modes: the file is the user's by its folder's ACL.
 	if fi, _ := os.Stat(file); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("mode %v", fi.Mode().Perm())
 	}
@@ -131,7 +128,6 @@ func TestBackupToANewComputer(t *testing.T) {
 		t.Fatalf("staging left behind: %v", left)
 	}
 
-	// Restoring again adds nothing and changes nothing.
 	sec.Set(secrets.ServiceCookieKey, id, []byte("changed here"))
 	again, err := dst.ImportBackup(ctx, file, pw)
 	if err != nil || again.Profiles != 0 || again.ProfilesHere != 1 || again.ProxiesHere != 1 {
@@ -158,8 +154,6 @@ func TestBackupRefuses(t *testing.T) {
 	}
 }
 
-// A Keychain that refuses (the question cancelled) stops the backup before
-// anything is written.
 func TestBackupStopsWhenASecretCannotBeRead(t *testing.T) {
 	src, _ := backupSource(t)
 	src.Secrets = refusing{src.Secrets}
@@ -224,7 +218,6 @@ func TestBackupRestoresProSettingsAndReencryptsCookies(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Destination Mac has a different "Chromium Safe Storage" key in its Keychain.
 	dst, dstSec := newService(t)
 	dst.Engines["anybrowser"] = fakeEngine2{}
 	dst.BrowserCookieKey = func() ([]byte, error) { return []byte("new-mac-safe-storage-pass"), nil }
@@ -245,7 +238,6 @@ func TestBackupRestoresProSettingsAndReencryptsCookies(t *testing.T) {
 		t.Fatalf("pro cert = %q", c)
 	}
 
-	// Verify the cookie jar was re-encrypted to the destination Mac's key.
 	dstJar := filepath.Join(dst.Dirs.Profile(p.ID), "Default", "Cookies")
 	db2, err := sql.Open("sqlite", "file:"+dstJar)
 	if err != nil {

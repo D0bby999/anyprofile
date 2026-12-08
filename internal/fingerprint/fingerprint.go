@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package fingerprint measures a browser once in a hidden tab and compares the
-// sample with a saved baseline.
 package fingerprint
 
 import (
@@ -18,28 +16,25 @@ import (
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 )
 
-// Sample is what the probe returns. The eight fields up to Screen are compared
-// against the baseline; TZ and Langs are compared against the profile instead.
 type Sample struct {
-	Canvas        string  `json:"canvas"`
-	WebGLVendor   string  `json:"webglVendor"`
-	WebGLRenderer string  `json:"webglRenderer"`
-	UA            string  `json:"ua"`
-	Platform      string  `json:"platform"`
-	HWC           int     `json:"hwc"`
-	Mem           float64 `json:"mem"`
-	Screen        string  `json:"screen"`
-	TZ            string  `json:"tz"`
-	Langs         string  `json:"langs"`
-	Secure        bool    `json:"secure"`
-	// Consistency signals, not identity: Compare ignores them.
-	WebDriver bool     `json:"webdriver"`
-	ChromeH   int      `json:"chromeH"` // outer minus inner height; -1 when the tab has none
-	Geo       string   `json:"geo"`     // geolocation permission state
-	ICE       []string `json:"ice"`     // WebRTC candidate addresses
+	Canvas        string   `json:"canvas"`
+	WebGLVendor   string   `json:"webglVendor"`
+	WebGLRenderer string   `json:"webglRenderer"`
+	UA            string   `json:"ua"`
+	Platform      string   `json:"platform"`
+	HWC           int      `json:"hwc"`
+	Mem           float64  `json:"mem"`
+	Screen        string   `json:"screen"`
+	TZ            string   `json:"tz"`
+	Langs         string   `json:"langs"`
+	Secure        bool     `json:"secure"`
+	WebDriver     bool     `json:"webdriver"`
+	ChromeH       int      `json:"chromeH"`
+	Geo           string   `json:"geo"`
+	ICE           []string `json:"ice"`
 }
 
-const origin = "https://fp.anyprofile.invalid/" // .invalid never resolves; the page is served locally
+const origin = "https://fp.anyprofile.invalid/"
 
 //go:embed probe.js
 var probeJS string
@@ -51,11 +46,7 @@ type evalReply struct {
 	ExceptionDetails json.RawMessage                 `json:"exceptionDetails"`
 }
 
-// Capture measures the browser once in a hidden tab and closes the tab.
 func Capture(ctx context.Context, c *cdppipe.Conn) (Sample, error) {
-	// A cheap handshake first: it confirms the DevTools pipe is up before the
-	// hidden target is created, which Chromium otherwise refuses with
-	// "Hidden target can be created only when remote debugging is enabled".
 	if _, err := c.Call(ctx, "", "Browser.getVersion", nil); err != nil {
 		return Sample{}, err
 	}
@@ -99,7 +90,6 @@ func Capture(ctx context.Context, c *cdppipe.Conn) (Sample, error) {
 	if _, err := c.Call(ctx, sid, "Fetch.enable", map[string]any{"patterns": []map[string]string{{"urlPattern": origin + "*"}}}); err != nil {
 		return Sample{}, err
 	}
-	// Fulfil every paused request with a minimal local page; no network.
 	events, unsubscribe := c.Subscribe(64)
 	defer unsubscribe()
 	go func() {
@@ -122,7 +112,6 @@ func Capture(ctx context.Context, c *cdppipe.Conn) (Sample, error) {
 	if _, err := c.Call(ctx, sid, "Page.navigate", map[string]any{"url": origin}); err != nil {
 		return Sample{}, err
 	}
-	// Wait up to 5 s for the page to complete.
 	navCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	for {
@@ -158,9 +147,6 @@ func Capture(ctx context.Context, c *cdppipe.Conn) (Sample, error) {
 	return s, nil
 }
 
-// LangsMatch compares a measured language list with the profile's. With
-// primaryOnly, only the primary subtag of the first entry counts ("vi" for
-// "vi-VN,vi,en"), for engines whose hidden tab sees nothing more.
 func LangsMatch(got, want string, primaryOnly bool) bool {
 	if !primaryOnly {
 		return got == want
@@ -174,8 +160,6 @@ func primaryLang(langs string) string {
 	return strings.ToLower(tag)
 }
 
-// uaChromiumMajor is the Chromium major a user agent names, 0 when it names
-// none.
 func uaChromiumMajor(ua string) int {
 	m := chromeMajor.FindStringSubmatch(ua)
 	if m == nil {
@@ -185,22 +169,10 @@ func uaChromiumMajor(ua string) int {
 	return n
 }
 
-// Renewed reports whether the baseline was measured on another Chromium build
-// than got. An engine update moves the user agent, and with it every value the
-// build itself decides (the canvas hash, the WebGL strings), so the old
-// baseline no longer describes the same browser and comparing field by field
-// would report a change the user never made. A baseline without a user agent
-// cannot describe anything either, so it renews the same way.
 func Renewed(baseline, got Sample) bool {
 	return uaChromiumMajor(baseline.UA) != uaChromiumMajor(got.UA)
 }
 
-// CompareOrRenew decides what one measurement means against the stored
-// baseline: "" starts a new one ("baseline"), a baseline from another Chromium
-// build is replaced instead of compared ("renewed"), and only a sample of the
-// same build as the baseline is compared field by field ("match" or "drift"
-// with the differing names). The caller stores got as the new baseline whenever
-// the verdict is "baseline" or "renewed".
 func CompareOrRenew(baselineJSON string, got Sample, wantTZ, wantLangs string, primaryLangOnly bool) (string, []string) {
 	var base Sample
 	if baselineJSON == "" || json.Unmarshal([]byte(baselineJSON), &base) != nil {
@@ -212,10 +184,6 @@ func CompareOrRenew(baselineJSON string, got Sample, wantTZ, wantLangs string, p
 	return Compare(base, got, wantTZ, wantLangs, primaryLangOnly)
 }
 
-// Compare returns "match" or "drift" and the names of differing fields. The
-// eight baseline fields are compared with the previous sample; tz and langs
-// are compared with the profile's current expected values instead (a proxy
-// change legitimately changes them). primaryLangOnly is passed to LangsMatch.
 func Compare(baseline, got Sample, wantTZ, wantLangs string, primaryLangOnly bool) (string, []string) {
 	var diff []string
 	if baseline.Canvas != got.Canvas {

@@ -15,37 +15,18 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// A browser deletes every cookie it cannot decrypt. For an engine that keeps
-// its own key (AnyBrowser), the app never sees that key: a launch from a build
-// or a tool with a different key -- a test binary, --use-mock-keychain, another
-// Chromium pointed at this folder -- reads a whole jar it cannot open and
-// throws it away. That is silent, and it is only noticed when every account is
-// signed out at once.
-//
-// Two cheap steps turn it into a recoverable event. Before a launch the jar is
-// copied aside (tens of kB); at the next launch, if the jar has lost most of
-// its cookies, the newest copy goes back before the browser reads it, so the
-// sessions come back instead of a login page.
 const (
 	cookieBackupKeep   = 3
 	cookieBackupMaxAge = 14 * 24 * time.Hour
-	// cookieLostShare is the share of the jar that has to disappear between two
-	// launches before the loss counts as an emptied jar. Sites sign out their
-	// own cookies, and browsing drops a few; seventy-five percent at once is not
-	// something a session does by itself.
-	cookieLostShare = 0.75
+	cookieLostShare    = 0.75
 )
 
-// cookieState is what one launch leaves for the next.
 type cookieState struct {
 	Count  int       `json:"count"`
 	Backup string    `json:"backup"`
 	At     time.Time `json:"at"`
 }
 
-// cookieGuard copies the profile's cookie jar and puts the last copy back when
-// the jar was emptied between launches. It never fails a launch: a profile
-// without a jar, or with one it cannot read, is left exactly as it is.
 func (l *Launcher) cookieGuard(prof store.Profile, udd string) {
 	if l.log == nil {
 		return
@@ -68,15 +49,13 @@ func (l *Launcher) cookieGuard(prof store.Profile, udd string) {
 		}
 	}
 	if n == 0 {
-		return // a new profile, or one that never signed in: nothing worth keeping
+		return
 	}
 	if err := l.backUpJar(prof, dir, db, statePath, n); err != nil {
 		l.log.Warn("cookie backup", "profile", prof.ID, "err", err)
 	}
 }
 
-// restoreJar puts the newest copy back over the emptied jar. The emptied file is
-// kept beside the copies: what emptied it is worth being able to look at.
 func (l *Launcher) restoreJar(prof store.Profile, dir, db string, prev cookieState) bool {
 	if prev.Backup == "" || time.Since(prev.At) > cookieBackupMaxAge {
 		return false
@@ -89,7 +68,6 @@ func (l *Launcher) restoreJar(prof store.Profile, dir, db string, prev cookieSta
 	if err := copyFile(db, aside); err != nil {
 		l.log.Warn("keep the emptied cookie jar", "profile", prof.ID, "err", err)
 	}
-	// A leftover journal belongs to the emptied jar and would roll the copy back.
 	os.Remove(db + "-journal")
 	if err := copyFile(src, db); err != nil {
 		l.log.Warn("restore cookie jar", "profile", prof.ID, "err", err)
@@ -100,7 +78,6 @@ func (l *Launcher) restoreJar(prof store.Profile, dir, db string, prev cookieSta
 	return true
 }
 
-// backUpJar copies the jar aside and records its size for the next launch.
 func (l *Launcher) backUpJar(prof store.Profile, dir, db, statePath string, n int) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -123,20 +100,17 @@ func (l *Launcher) backUpJar(prof store.Profile, dir, db, statePath string, n in
 	return os.WriteFile(statePath, b, 0o600)
 }
 
-// pruneJars keeps the newest cookieBackupKeep copies of one profile.
 func pruneJars(dir, profileID string) {
 	matches, err := filepath.Glob(filepath.Join(dir, profileID+"-*.db"))
 	if err != nil || len(matches) <= cookieBackupKeep {
 		return
 	}
-	sort.Sort(sort.Reverse(sort.StringSlice(matches))) // the name carries the time
+	sort.Sort(sort.Reverse(sort.StringSlice(matches)))
 	for _, old := range matches[cookieBackupKeep:] {
 		os.Remove(old)
 	}
 }
 
-// countCookies reads how many cookies the jar holds. A missing file is an empty
-// jar, not an error.
 func countCookies(path string) (int, error) {
 	if _, err := os.Stat(path); err != nil {
 		if os.IsNotExist(err) {
@@ -156,8 +130,6 @@ func countCookies(path string) (int, error) {
 	return n, nil
 }
 
-// copyFile writes src to dst with a fresh inode, so a reader that already has
-// the old file open (the browser, a snapshot) sees no half-written jar.
 func copyFile(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {

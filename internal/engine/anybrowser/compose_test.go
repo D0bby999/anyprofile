@@ -155,9 +155,6 @@ func (testError) Error() string { return "engine not installed" }
 
 var errTest = testError{}
 
-// TestParseCompositionRecordedExplain fails when the engine's explain format
-// changes: the recorded outputs come from the real binary (seeds 3e8 and
-// 818a8d763363c626), one served and one left to the host.
 func TestParseCompositionRecordedExplain(t *testing.T) {
 	for _, tc := range []struct {
 		file     string
@@ -186,9 +183,6 @@ func TestParseCompositionRecordedExplain(t *testing.T) {
 	}
 }
 
-// TestComposeIdentityRefusesWithoutTheEngine covers the welcome screen: a
-// profile must not be created before the engine is installed, because nothing
-// can check the seed and the host machine would silently become the profile's.
 func TestComposeIdentityRefusesWithoutTheEngine(t *testing.T) {
 	a := New(paths.Dirs{Root: t.TempDir()})
 	a.host = func() (int, int) { return 8, 16 }
@@ -198,9 +192,6 @@ func TestComposeIdentityRefusesWithoutTheEngine(t *testing.T) {
 	}
 }
 
-// TestComposeIdentityFailsClosedWhenExplainFails covers an installed engine that
-// cannot answer: profile creation must refuse instead of pinning the host
-// machine, which is the impossible-machine bug this change removes.
 func TestComposeIdentityFailsClosedWhenExplainFails(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a POSIX shell script as the fake binary")

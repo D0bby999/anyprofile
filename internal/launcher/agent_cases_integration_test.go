@@ -19,9 +19,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// What sites do that used to stop an agent: a browser dialog (alert,
-// confirm, "Leave site?"), a native <select>, and content in iframes, of the
-// same origin and of another one (sign-in boxes, captchas).
 const casesPage = `<!doctype html><title>Cases</title>
 <p id="out">nothing</p>
 <button onclick="alert('Saved!'); out('after alert')">Alert me</button>
@@ -44,7 +41,6 @@ func TestAgentHandlesDialogsSelectsAndFrames(t *testing.T) {
 	l.Capture = true
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { w.Write([]byte(innerPage)) }))
 	defer other.Close()
-	// Another site: localhost instead of 127.0.0.1, so a separate process (OOPIF).
 	_, port, _ := net.SplitHostPort(other.Listener.Addr().String())
 	otherURL := "http://localhost:" + port
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -81,7 +77,7 @@ func TestAgentHandlesDialogsSelectsAndFrames(t *testing.T) {
 	if _, err := b.WaitFor(ctx, "", "nothing", false, "", 20*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second) // the iframes load
+	time.Sleep(time.Second)
 	snap := func() string {
 		t.Helper()
 		s, err := b.Snapshot(ctx, "", "")
@@ -110,8 +106,6 @@ func TestAgentHandlesDialogsSelectsAndFrames(t *testing.T) {
 		}
 		return txt
 	}
-	// within fails the test when a call takes longer than d: a dialog that
-	// blocks the page used to hang every call after it.
 	within := func(what string, d time.Duration, fn func() error) {
 		t.Helper()
 		done := make(chan error, 1)
@@ -181,7 +175,6 @@ func TestAgentHandlesDialogsSelectsAndFrames(t *testing.T) {
 		if got := strings.Count(snap(), `button "Inner clicked"`); got != 2 {
 			t.Errorf("clicked %d of the 2 iframe buttons:\n%s", got, snap())
 		}
-		// Typing reaches the field it was asked to, in either iframe.
 		for i, line := range strings.Split(snap(), "\n") {
 			if !strings.Contains(line, `textbox "Inner field"`) {
 				continue

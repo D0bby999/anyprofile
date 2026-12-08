@@ -14,8 +14,6 @@ import (
 	"time"
 )
 
-// Download fetches url into dst, resuming a partial dst.part with a Range
-// request, retrying up to three times. dst appears only once complete.
 func Download(ctx context.Context, url, dst string, progress Progress) error {
 	part := dst + ".part"
 	var last error
@@ -62,7 +60,6 @@ func fetch(ctx context.Context, url, part string, progress Progress) error {
 	switch {
 	case resp.StatusCode == http.StatusPartialContent:
 	case resp.StatusCode == http.StatusOK:
-		// Server ignored Range: start over.
 		if err := f.Truncate(0); err != nil {
 			return err
 		}
@@ -71,7 +68,7 @@ func fetch(ctx context.Context, url, part string, progress Progress) error {
 		}
 		have = 0
 	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable:
-		return nil // already complete; the hash check decides
+		return nil
 	default:
 		return fmt.Errorf("HTTP %s", resp.Status)
 	}
@@ -101,7 +98,6 @@ func (p *progressWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// SHA256File returns the hex digest of a file.
 func SHA256File(path string) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -115,7 +111,6 @@ func SHA256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// VerifySHA256 fails unless path hashes to want.
 func VerifySHA256(path, want string) error {
 	got, err := SHA256File(path)
 	if err != nil {

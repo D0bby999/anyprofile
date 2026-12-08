@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// seed-demo fills a separate data directory with about sixty profiles, forty
-// proxies, tags, notes, launch history and health states, so every screen of
-// the app has something to show. It never touches the real data directory and
-// writes nothing to the Keychain: the proxies have no password and point at
-// documentation addresses (203.0.113.0/24, 198.51.100.0/24) that never connect.
-//
-//	go run ./tools/seed-demo -dir "$HOME/Library/Application Support/AnyProfile-Demo" [-reset]
-//	open -n build/bin/AnyProfile.app --env ANYPROFILE_DATA_DIR="$HOME/Library/Application Support/AnyProfile-Demo"
 package main
 
 import (
@@ -39,10 +31,6 @@ import (
 
 const marker = ".anyprofile-demo"
 
-// demoAnyBrowser keeps seeding independent of an installed browser: these are
-// synthetic fixtures for screenshots, so a fixed machine and a drawn seed are
-// enough. The app itself refuses to create a profile before the engine is
-// installed; this wrapper exists only for the demo data.
 type demoAnyBrowser struct{ engine.Engine }
 
 func (demoAnyBrowser) ComposeIdentity(context.Context, string, uint64) (engine.Identity, error) {
@@ -93,7 +81,6 @@ func run(dir, cfg string, reset bool) error {
 	if err := os.WriteFile(filepath.Join(dir, marker), []byte("made by tools/seed-demo\n"), 0o600); err != nil {
 		return err
 	}
-	// APFS clones: the installed engines appear without a download or extra disk.
 	for _, id := range []string{"anybrowser", "fury"} {
 		if src := filepath.Join(real.Engines(), id); exists(src) {
 			if out, err := exec.Command("cp", "-cR", src, dirs.Engines()+"/").CombinedOutput(); err != nil {
@@ -158,7 +145,7 @@ type seeder struct {
 	perCountry map[string]int
 	profiles   int
 	trashed    int
-	later      []update // timestamps the store always sets to now
+	later      []update
 }
 
 type update struct {
@@ -182,7 +169,7 @@ func (s *seeder) seed() error {
 		return err
 	}
 	type spec struct {
-		name, site, country, engine, login, notes string // site: platform ids joined by "+"
+		name, site, country, engine, login, notes string
 		tags                                      []string
 		pinned, direct, trash                     bool
 		sessions                                  int
@@ -264,7 +251,6 @@ func (s *seeder) seed() error {
 				return err
 			}
 		}
-		// The login belongs to the main platform; the others get one each.
 		for i, site := range p.Sites {
 			login := sp.login
 			if i > 0 {
@@ -292,14 +278,11 @@ func (s *seeder) seed() error {
 	return s.statusDemos()
 }
 
-// created backdates a profile so the table's Created column varies.
 func (s *seeder) created(p store.Profile, age time.Duration) {
 	s.later = append(s.later, update{`UPDATE profiles SET created_at = ?, updated_at = ? WHERE id = ?`,
 		[]any{s.ago(age), s.ago(age / 2), p.ID}})
 }
 
-// addProxy stores one proxy that looks checked. The hosts are documentation
-// addresses, so opening a profile on one fails the way a dead proxy does.
 func (s *seeder) addProxy(pl place, expires string, rotating bool, note string) (store.Proxy, error) {
 	i := len(s.proxies) + 1
 	host := fmt.Sprintf("203.0.113.%d", 10+i)
@@ -342,8 +325,6 @@ func placeOf(country string, n int) place {
 	return in[n%len(in)]
 }
 
-// seedProxies adds the ones no profile takes: spares, one about to expire,
-// one expired and one rotating port.
 func (s *seeder) seedProxies() error {
 	date := func(d int) string { return s.now.AddDate(0, 0, d).Format("2006-01-02") }
 	for _, c := range []string{"GB", "SG", "VN"} {
@@ -361,7 +342,6 @@ func (s *seeder) seedProxies() error {
 	return err
 }
 
-// nextProxy gives a profile its own new proxy in the country.
 func (s *seeder) nextProxy(country string) (store.Proxy, error) {
 	s.perCountry[country]++
 	return s.addProxy(placeOf(country, s.perCountry[country]), "", false, "")
@@ -376,14 +356,11 @@ func (s *seeder) proxyByNote(note string) store.Proxy {
 	panic("no proxy noted " + note)
 }
 
-// exit describes one launch for history.
 type exit struct {
 	ip, country, tz, err string
 	sample               func(*fingerprint.Sample)
 }
 
-// history writes n past launches, oldest first, then the fingerprint verdict
-// the launches would have left. last overrides the newest launch.
 func (s *seeder) history(p store.Profile, n int, last *exit) error {
 	if n == 0 {
 		return nil
@@ -449,7 +426,6 @@ func (s *seeder) expect(p store.Profile) fingerprint.Expect {
 	return e
 }
 
-// sampleFor is what a healthy launch of the profile measures.
 func (s *seeder) sampleFor(p store.Profile) fingerprint.Sample {
 	exp := s.expect(p)
 	gpus := []string{"Apple M3 Pro", "Apple M2", "Apple M4 Pro", "Apple M1", "Apple M3 Max"}
@@ -470,8 +446,6 @@ func (s *seeder) sampleFor(p store.Profile) fingerprint.Sample {
 		ChromeH: -1, Geo: "denied"}
 }
 
-// statusDemos are profiles that each show one health state. Opening them
-// replaces the seeded state with a real measurement.
 func (s *seeder) statusDemos() error {
 	tags := []string{"Trạng thái mẫu"}
 	mk := func(name, country string, proxy *store.Proxy) (store.Profile, error) {
@@ -500,8 +474,6 @@ func (s *seeder) statusDemos() error {
 			if err := s.history(p, 3, nil); err != nil {
 				return err
 			}
-			// A real change, not the build-noise pair the UI now words as a
-			// browser update: this sample must still read as red.
 			return s.st.SaveFingerprint(p.ID, "", "", "drift", []string{"canvas", "screen"})
 		}},
 		{"Mẫu: đổi quốc gia", "US", func(p store.Profile) error {
@@ -556,7 +528,6 @@ func (s *seeder) statusDemos() error {
 	return nil
 }
 
-// backdate sets the times the store always stamps with now.
 func (s *seeder) backdate(dbPath string) error {
 	db, err := sql.Open("sqlite", dbPath)
 	if err != nil {

@@ -35,7 +35,7 @@ export default function App() {
   const pageRef = useRef<Page>(page)
   pageRef.current = page
   const [view, setView] = useState<View>('all')
-  const [creating, setCreating] = useState<number | false>(false) // false, or the count to start with
+  const [creating, setCreating] = useState<number | false>(false)
   const [mobileCreateSeq, setMobileCreateSeq] = useState(0)
   const [apkCreateSeq, setApkCreateSeq] = useState(0)
   const [activeId, setActiveId] = useState<string | null>(null)
@@ -45,7 +45,7 @@ export default function App() {
   const [toolsOpen, setToolsOpen] = useState(false)
   const [whatsNew, setWhatsNew] = useState<service.WhatsNew | null>(null)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
-  const [checkUpdate, setCheckUpdate] = useState(0) // bumped by the menu bar's Check for Updates
+  const [checkUpdate, setCheckUpdate] = useState(0)
   const [update] = useUpdate()
   const toast = useToast()
   const [startupError, setStartupError] = useState('')
@@ -59,14 +59,12 @@ export default function App() {
   const [lang, setLang] = useState<Language>(language)
   const [defaults, setDefaults] = useState<service.Defaults>(service.Defaults.createFrom({ site: 'other', proxy: 'auto', onOpen: 'start' }))
   const profiles = useProfiles()
-  // The rows the ⌘1…⌘9 shortcuts read, kept current without re-registering them.
   const openRows = useRef(profiles.rows)
   openRows.current = profiles.rows
   const mobile = useMobile()
   const { sites } = useSites()
 
   useEffect(() => applyTheme(theme), [theme])
-  // An error is about the screen it came from; leaving that screen drops it.
   useEffect(() => toast.clearErrors(), [page, onboarded, toast])
   useEffect(() => {
     Api.StartupError().then(setStartupError)
@@ -107,7 +105,6 @@ export default function App() {
     setPage('profiles')
     setTimeout(() => document.getElementById('profile-search')?.focus(), 0)
   }
-  // Once, the first time a new version runs.
   useEffect(() => { Api.TakeWhatsNew().then((w) => { if (w.version) setWhatsNew(w) }).catch(() => {}) }, [])
   useEffect(() => onMenu((what) => {
     setPage('settings')
@@ -118,15 +115,12 @@ export default function App() {
     else if (pageRef.current === 'apk') setApkCreateSeq((n) => n + 1)
     else setCreating(1)
   }
-  // App-wide shortcuts; the profiles page adds its own for the table.
   useEffect(() => registerShortcuts([
     { combo: 'mod+k', global: true, run: () => setPalette(true) },
     { combo: 'mod+n', run: createForCurrentTab },
     { combo: 'mod+f', run: focusSearch },
     { combo: '/', run: focusSearch },
     { combo: '?', run: () => setSheet(true) },
-    // ⌘1…⌘9 brings the nth open browser forward, in the order the windows are
-    // arranged in: the same number picks the same pane on screen.
     ...Array.from({ length: 9 }, (_, i) => ({
       combo: `mod+${i + 1}`,
       run: () => {
@@ -145,7 +139,6 @@ export default function App() {
 
   const siteCounts = useMemo(() => {
     const m = new Map<string, number>()
-    // A profile on several platforms counts under each of them.
     for (const r of profiles.rows) for (const id of r.sites) m.set(id, (m.get(id) ?? 0) + 1)
     return m
   }, [profiles.rows])
@@ -168,14 +161,12 @@ export default function App() {
       setLanguage(l)
       setLang(l)
     } catch {
-      // the language stays as it was
     }
   }
 
   if (onboarded === null) return null
   if (!onboarded) {
     return (
-      // Not keyed by language: switching it must keep the setup progress.
       <div className="app">
         <WelcomePage sites={sites} fileVaultOn={fileVaultOn} lang={lang} onLanguage={changeLanguage}
           onDone={(id) => { setOnboarded(true); setPage('profiles'); setView('all'); setActiveId(id); profiles.reload(); refreshEngines(); refreshProxies() }} />

@@ -21,8 +21,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// bulkStaggerGap spaces out simultaneous VM starts so host CPU/disk do not
-// spike all at once; tests may set it to 0.
 var bulkStaggerGap = 5 * time.Second
 
 func (s *Service) syncHub() *mobilesync.Hub {
@@ -38,7 +36,6 @@ func (s *Service) macroStore() macro.Store {
 	return macro.Store{Dir: filepath.Join(s.Dirs.Mobile(), "macros")}
 }
 
-// syncTarget adapts a running device to both mobilesync.Target and macro.PlayerTarget.
 type syncTarget struct {
 	svc  *Service
 	id   string
@@ -107,8 +104,6 @@ func (s *Service) mirrorKey(ctx context.Context, id, key string) {
 	s.mobileRec.Record(id, macro.Step{Kind: "key", Key: key})
 }
 
-// SwipeMobileDevice performs a touch swipe in screen coordinates, mirroring to
-// synchronized followers and recording into an active macro when enabled.
 func (s *Service) SwipeMobileDevice(ctx context.Context, id string, x1, y1, x2, y2, ms int) error {
 	c, err := s.MobileControl(id)
 	if err != nil {
@@ -124,8 +119,6 @@ func (s *Service) SwipeMobileDevice(ctx context.Context, id string, x1, y1, x2, 
 	return nil
 }
 
-// RotateMobileDevice toggles portrait / landscape orientation on a running device,
-// resizing both the native scanout/window (on AVO) and Android user_rotation.
 func (s *Service) RotateMobileDevice(ctx context.Context, id string) error {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -160,7 +153,6 @@ func (s *Service) RotateMobileDevice(ctx context.Context, id string) error {
 	return err
 }
 
-// SetMobileOrientation sets a running device to "auto", "landscape", or "portrait".
 func (s *Service) SetMobileOrientation(ctx context.Context, id, orientation string) error {
 	if orientation != "auto" && orientation != "landscape" && orientation != "portrait" {
 		return apperr.New("mobile_orientation", "orientation must be auto, portrait, or landscape")
@@ -216,7 +208,6 @@ func (s *Service) SetMobileOrientation(ctx context.Context, id, orientation stri
 	return err
 }
 
-// BulkRotateMobileDevices rotates multiple running devices to "landscape", "portrait", or toggles when empty.
 func (s *Service) BulkRotateMobileDevices(ctx context.Context, ids []string, orientation string) BulkMobileResult {
 	var res BulkMobileResult
 	var mu sync.Mutex
@@ -245,8 +236,6 @@ func (s *Service) BulkRotateMobileDevices(ctx context.Context, ids []string, ori
 	return res
 }
 
-// SendMobileToAFK hides a running phone window, mutes audio, drops rendering to 1 FPS,
-// and keeps its vCPUs alive so online games keep farming in the background.
 func (s *Service) SendMobileToAFK(ctx context.Context, id string) error {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -276,7 +265,6 @@ func (s *Service) SendMobileToAFK(ctx context.Context, id string) error {
 	return nil
 }
 
-// BulkSendMobileToAFK sends multiple running devices to background AFK farming concurrently.
 func (s *Service) BulkSendMobileToAFK(ctx context.Context, ids []string) BulkMobileResult {
 	var res BulkMobileResult
 	var mu sync.Mutex
@@ -300,8 +288,6 @@ func (s *Service) BulkSendMobileToAFK(ctx context.Context, ids []string) BulkMob
 	return res
 }
 
-// ArrangeMobileWindows tiles all open phone windows using layout
-// ("row", "grid2x2", "grid3x2", "cascade") and returns how many were arranged.
 func (s *Service) ArrangeMobileWindows(ctx context.Context, layout string) (int, error) {
 	if s.Mobile == nil {
 		return 0, errMobileUnsupported
@@ -323,15 +309,12 @@ func (s *Service) ArrangeMobileWindows(ctx context.Context, layout string) (int,
 	return arr.ArrangeWindows(ctx, layout, devs), nil
 }
 
-// BulkMobileResult summarizes a batch operation across multiple devices.
 type BulkMobileResult struct {
 	OK     int      `json:"ok"`
 	Failed int      `json:"failed"`
 	Errors []string `json:"errors,omitempty"`
 }
 
-// BulkStartMobileDevices starts devices with smart staggered spacing so host
-// CPU and RAM do not spike simultaneously, then tiles open windows cleanly.
 func (s *Service) BulkStartMobileDevices(ctx context.Context, ids []string) BulkMobileResult {
 	var res BulkMobileResult
 	var mu sync.Mutex
@@ -376,9 +359,6 @@ loop:
 	return res
 }
 
-// FixMobilePlayProtect clears Google Services (GSF, GMS, Play Store) cache and
-// registration state on a running device without touching installed user apps
-// such as TikTok or CapCut.
 func (s *Service) FixMobilePlayProtect(ctx context.Context, id string) error {
 	if _, err := s.liveMobile(id); err != nil {
 		return err
@@ -396,10 +376,6 @@ func (s *Service) FixMobilePlayProtect(ctx context.Context, id string) error {
 	return nil
 }
 
-// CloneMobileDevice duplicates a stopped Golden Master device using APFS
-// copy-on-write cloning (<1s, ~0 extra bytes initially) and assigns every clone
-// a fresh hardware identity (Model/Serial/IMEI/MAC) plus first-boot Android ID
-// regeneration.
 func (s *Service) CloneMobileDevice(ctx context.Context, sourceID, baseName string, count int, resetGoogleIDs bool) ([]store.MobileDevice, error) {
 	if err := s.mobileReady(); err != nil {
 		return nil, err
@@ -477,15 +453,12 @@ func (s *Service) CloneMobileDevice(ctx context.Context, sourceID, baseName stri
 	return created, nil
 }
 
-// CompactDiskResult summarizes physical APFS space reclaimed from a device.
 type CompactDiskResult struct {
 	BeforeMB int64 `json:"beforeMb"`
 	AfterMB  int64 `json:"afterMb"`
 	FreedMB  int64 `json:"freedMb"`
 }
 
-// CompactMobileDisk trims app caches / runs fstrim (when running) or punches
-// APFS sparse holes (when stopped) and reports physical space reclaimed.
 func (s *Service) CompactMobileDisk(ctx context.Context, id string) (CompactDiskResult, error) {
 	if s.Mobile == nil {
 		return CompactDiskResult{}, errMobileUnsupported
@@ -515,7 +488,6 @@ func (s *Service) CompactMobileDisk(ctx context.Context, id string) (CompactDisk
 	}, nil
 }
 
-// BulkStopMobileDevices stops the selected devices in parallel.
 func (s *Service) BulkStopMobileDevices(ctx context.Context, ids []string) BulkMobileResult {
 	var res BulkMobileResult
 	var mu sync.Mutex
@@ -540,7 +512,6 @@ func (s *Service) BulkStopMobileDevices(ctx context.Context, ids []string) BulkM
 	return res
 }
 
-// BulkInstallMobileApps installs apks onto every running device in ids concurrently.
 func (s *Service) BulkInstallMobileApps(ctx context.Context, ids, apks []string) (BulkMobileResult, error) {
 	for _, f := range apks {
 		if !control.IsAppPackage(f) {
@@ -572,8 +543,6 @@ func (s *Service) BulkInstallMobileApps(ctx context.Context, ids, apks []string)
 	wg.Wait()
 	return res, nil
 }
-
-// --- Phase 3: Multi-Instance Synchronizer & Operation Recorder ---
 
 func (s *Service) StartMobileSync(masterID string, followerIDs []string, j mobilesync.Jitter) (mobilesync.Status, error) {
 	if masterID == "" || len(followerIDs) == 0 {
@@ -694,9 +663,6 @@ func (s *Service) StopMobileMacro() {
 	s.macroMu.Unlock()
 }
 
-// --- Phase 4: Virtual GPS & 2-Way Shared Folder ---
-
-// SetMobileLocation injects a WGS-84 GPS coordinate into a running device.
 func (s *Service) SetMobileLocation(ctx context.Context, id string, lat, lon float64) error {
 	if !vm.ValidCoords(lat, lon) {
 		return apperr.New("mobile_bad_gps", "latitude must be -90..90 and longitude -180..180")
@@ -715,7 +681,6 @@ func (s *Service) SetMobileLocation(ctx context.Context, id string, lat, lon flo
 	return vm.ApplyLocation(ctx, c.ADB, lat, lon)
 }
 
-// ResetMobileLocationToProxy re-applies the GPS coordinates of the device's proxy.
 func (s *Service) ResetMobileLocationToProxy(ctx context.Context, id string) (string, error) {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -744,8 +709,6 @@ func (s *Service) mobileSharedDir(d store.MobileDevice) (string, error) {
 	return dir, os.MkdirAll(dir, 0o755)
 }
 
-// OpenMobileSharedFolder creates (if needed) and opens the device's Mac<->Android
-// shared folder in Finder / Explorer.
 func (s *Service) OpenMobileSharedFolder(id string) (string, error) {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -759,8 +722,6 @@ func (s *Service) OpenMobileSharedFolder(id string) (string, error) {
 	return dir, nil
 }
 
-// SyncMobileSharedFolder syncs files between the Mac shared folder and
-// /sdcard/Download/AnyProfile on the running device. direction is "push" or "pull".
 func (s *Service) SyncMobileSharedFolder(ctx context.Context, id, direction string) (int, error) {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -783,7 +744,7 @@ func (s *Service) SyncMobileSharedFolder(ctx context.Context, id, direction stri
 		}
 		entries, _ := os.ReadDir(dir)
 		return len(entries), nil
-	default: // "push"
+	default:
 		entries, err := os.ReadDir(dir)
 		if err != nil {
 			return 0, err

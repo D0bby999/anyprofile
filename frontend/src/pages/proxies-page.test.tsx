@@ -57,7 +57,6 @@ describe('ProxiesPage', () => {
     const ip = await screen.findByText('9.9.9.9')
     expect(within(ip.closest('tr')!).getByText(t.proxies.failed)).toBeTruthy()
     expect(within(ip.closest('tr')!).queryByText(t.proxies.ok)).toBeNull()
-    // Never answered: no exit to show, but it was checked.
     const never = screen.getByText('gw.example:5').closest('tr')!
     expect(within(never).getByText(t.proxies.failed)).toBeTruthy()
     expect(within(never).queryByText(t.proxies.unchecked)).toBeNull()
@@ -187,17 +186,14 @@ describe('ProxiesPage', () => {
     const ip = await screen.findByText('1.2.3.4')
     const row = ip.closest('tr')!
 
-    // Clicking row opens drawer
     fireEvent.click(row)
     const drawer = await screen.findByRole('complementary', { name: t.proxies.drawerLabel('gw.example:1') })
     expect(drawer).toBeTruthy()
     expect(screen.queryByRole('dialog', { name: t.proxies.editTitle })).toBeNull()
 
-    // Close drawer
     fireEvent.click(within(drawer).getByRole('button', { name: t.drawer.close }))
     expect(screen.queryByRole('complementary')).toBeNull()
 
-    // Clicking pencil button opens drawer
     const editBtn = within(row).getByRole('button', { name: t.proxies.rename })
     fireEvent.click(editBtn)
     expect(await screen.findByRole('complementary', { name: t.proxies.drawerLabel('gw.example:1') })).toBeTruthy()
@@ -225,11 +221,9 @@ describe('ProxiesPage', () => {
     const drawer = await screen.findByRole('complementary', { name: t.proxies.drawerLabel('gw.example:1') })
     expect(within(drawer).getByText(t.proxies.connection)).toBeTruthy()
 
-    // Switch to Network & Location tab
     fireEvent.click(within(drawer).getByRole('tab', { name: t.proxies.tabNetwork }))
     expect(within(drawer).getByText('America/New_York')).toBeTruthy()
 
-    // Switch to Used By tab
     fireEvent.click(within(drawer).getByRole('tab', { name: new RegExp(t.proxies.tabUsedBy) }))
     expect(within(drawer).getByText('Kênh A')).toBeTruthy()
     expect(within(drawer).getByText('Kênh E')).toBeTruthy()

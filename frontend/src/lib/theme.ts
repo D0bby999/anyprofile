@@ -13,7 +13,6 @@ export function resolveTheme(choice: ThemeChoice, prefersDark: boolean): 'light'
   return choice
 }
 
-/** Applies the choice now and keeps following the OS while it is "system". */
 export function applyTheme(choice: ThemeChoice): () => void {
   localStorage.setItem(KEY, choice)
   const mq = window.matchMedia('(prefers-color-scheme: dark)')

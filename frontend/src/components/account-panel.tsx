@@ -18,8 +18,6 @@ type AccountProps = {
   onError: (msg: string) => void
 }
 
-/** One platform's account: login, password and 2FA. The password and the 2FA
- *  secret go straight to the Keychain and never come back to the UI. */
 export function AccountPanel({ profileId, site, account, onError }: AccountProps) {
   const saved = account?.login ?? ''
   const hasPassword = account?.hasPassword ?? false
@@ -109,8 +107,6 @@ export function AccountPanel({ profileId, site, account, onError }: AccountProps
   )
 }
 
-/** Every account of a profile: one per platform, then any whose platform was
- *  removed from the profile, which stays until the user forgets it. */
 export function AccountsPanel({ row, sites, onError }: { row: service.ProfileRow; sites: Site[]; onError: (msg: string) => void }) {
   const confirm = useConfirm()
   const accounts = row.accounts ?? []

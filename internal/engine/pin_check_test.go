@@ -17,9 +17,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/engine/anybrowser"
 )
 
-// TestPinnedEngineArchive checks a downloaded engine archive the way install
-// does: unpack it, hash the files the pin names, then verify the bundle's
-// signature and team. ENGINE_ZIP points at the archive to check.
 func TestPinnedEngineArchive(t *testing.T) {
 	zipPath := os.Getenv("ENGINE_ZIP")
 	if zipPath == "" {
@@ -29,13 +26,8 @@ func TestPinnedEngineArchive(t *testing.T) {
 	if len(rels) == 0 {
 		t.Fatal("no builtin release")
 	}
-	// The archive is the newest release; older entries in the catalog are only
-	// there so a profile created on one moves to this build.
 	rel := rels[0]
 
-	// A "._name" entry is metadata that unzip writes out as a real file: the
-	// bundle then reads as modified and fails its own signature check. The
-	// installer skips these, so only a look at the archive itself catches them.
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
 		t.Fatalf("open archive: %v", err)

@@ -11,11 +11,10 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// fakeDriver runs nothing: a started device stays up until Stop or crash.
 type fakeDriver struct {
 	mu       sync.Mutex
 	running  map[string]chan struct{}
-	alive    map[string]bool // what Adopt finds still running
+	alive    map[string]bool
 	startErr error
 	progress bool
 	opts     StartOptions
@@ -53,7 +52,6 @@ func (f *fakeDriver) Stop(ctx context.Context, d Device) error {
 	return nil
 }
 
-// crash ends the device as if it stopped by itself.
 func (f *fakeDriver) crash(id string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -79,7 +77,6 @@ func (f *fakeDriver) Adopt(ctx context.Context, d Device, l Launch, up *netproxy
 	return Run{Launch: l, Done: done}, nil
 }
 
-// memLaunches is mobile_launches in memory.
 type memLaunches struct {
 	mu sync.Mutex
 	m  map[string]store.MobileLaunch

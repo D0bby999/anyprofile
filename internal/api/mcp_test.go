@@ -23,7 +23,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/cdppipe"
 )
 
-// pipe answers the few DevTools commands a snapshot needs.
 type pipe struct{ done chan struct{} }
 
 func (p *pipe) Call(_ context.Context, _, method string, params any) (json.RawMessage, error) {
@@ -68,7 +67,6 @@ func (f *fake) Pipe(id string) (agent.Conn, bool) {
 	return nil, false
 }
 
-// rewrite sends every request as a local client of the API would.
 type rewrite struct {
 	token, origin string
 }
@@ -102,8 +100,6 @@ func mcpSetup(t *testing.T) (*fake, *Server, *httptest.Server) {
 	return mcpSetupWith(t, nil)
 }
 
-// mcpSetupWith sets the server's mobile devices before its handler is built,
-// as the app does.
 func mcpSetupWith(t *testing.T, mobile MobileBackend) (*fake, *Server, *httptest.Server) {
 	t.Helper()
 	f := &fake{pipe: &pipe{done: make(chan struct{})}, profiles: []Profile{
@@ -173,7 +169,6 @@ func TestMCPTools(t *testing.T) {
 	for _, tl := range list.Tools {
 		names = append(names, tl.Name)
 		if tl.Name == "snapshot" {
-			// The shared profile and tab fields reach the schema; only profile is required.
 			b, _ := json.Marshal(tl.InputSchema)
 			var sc struct {
 				Properties map[string]any `json:"properties"`
@@ -223,8 +218,6 @@ func TestMCPRecording(t *testing.T) {
 	if out, isErr := call(t, cs, "record_start", map[string]any{"profile": "Kênh"}); isErr {
 		t.Fatalf("record_start: %v %s", isErr, out)
 	}
-	// recordMCP is exercised by tool calls; append one directly so the test
-	// does not depend on a real DevTools click.
 	s.leases.appendForOwner("mcp:"+mcpSessionID(t, cs), actRequest{Action: "click", Target: &automation.Target{Text: "Lưu"}})
 	out, isErr := call(t, cs, "record_stop", map[string]any{})
 	if isErr || !strings.Contains(out, `"profile": "Kênh"`) || !strings.Contains(out, `"click"`) {
@@ -265,7 +258,6 @@ func TestMCPLeaseAcrossSessions(t *testing.T) {
 	if out, isErr := call(t, two, "snapshot", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "profile_busy") {
 		t.Fatalf("foreign snapshot = %q (err %v), want profile_busy", out, isErr)
 	}
-	// A foreign session must be refused BEFORE executing a mutating tool like close_profile.
 	if out, isErr := call(t, two, "close_profile", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "profile_busy") {
 		t.Fatalf("foreign close_profile = %q (err %v), want profile_busy", out, isErr)
 	}
@@ -292,8 +284,6 @@ func TestMCPLeaseReleasedOnExternalStopFailureAndDisconnect(t *testing.T) {
 	}
 	defer two.Close()
 
-	// 1. Profile closed outside MCP (UI Stop / user closed window -> State == "stopped"):
-	// stale MCP lease must not block another session.
 	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
 		t.Fatalf("open: %v %s", isErr, out)
 	}
@@ -302,7 +292,6 @@ func TestMCPLeaseReleasedOnExternalStopFailureAndDisconnect(t *testing.T) {
 		t.Fatalf("open after external stop = %q, want success", out)
 	}
 
-	// 2. Clean MCP disconnect (DELETE /mcp) releases the session's leases even if profile stays running.
 	if err := two.Close(); err != nil {
 		t.Fatalf("close session two: %v", err)
 	}
@@ -311,7 +300,6 @@ func TestMCPLeaseReleasedOnExternalStopFailureAndDisconnect(t *testing.T) {
 	}
 	_ = one.Close()
 
-	// 3. Failed open_profile (e.g. adopted browser with no pipe) must not leak a lease.
 	three, err := connect(t, srv, rewrite{token: token})
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +350,6 @@ func TestMCPOpensAProfileAndReadsIt(t *testing.T) {
 	if out, isErr = call(t, cs, "close_profile", map[string]any{"profile": "p1"}); isErr || len(f.stopped) != 1 {
 		t.Fatalf("close_profile = %q, stopped %v", out, f.stopped)
 	}
-	// The log names profiles by id, never by what the agent typed.
 	if log := logBuf.String(); !strings.Contains(log, "tool=snapshot profile=p1") || strings.Contains(log, "Kênh") || strings.Contains(log, `profile="#1"`) {
 		t.Fatalf("log:\n%s", log)
 	}
@@ -381,7 +368,6 @@ func TestMCPProfileLookup(t *testing.T) {
 	if out, isErr := call(t, cs, "open_profile", map[string]any{"profile": "nobody"}); !isErr || !strings.Contains(out, "api_not_found") {
 		t.Fatalf("unknown = %q", out)
 	}
-	// Open before the app restarted: running, but no pipe to drive it with.
 	f.profiles[1].State, f.adopted = "running", true
 	if out, isErr := call(t, cs, "open_profile", map[string]any{"profile": "p2"}); !isErr || !strings.Contains(out, "agent_no_pipe") {
 		t.Fatalf("adopted = %q", out)
@@ -394,9 +380,6 @@ func TestMCPProfileLookup(t *testing.T) {
 	}
 }
 
-// Each client's setup, checked against the client itself (Claude Code,
-// Codex, Gemini CLI, OpenCode) or its documentation (Cursor, VS Code,
-// Windsurf), October 2026.
 func TestMCPSetup(t *testing.T) {
 	want := map[string]string{
 		"claude": `claude mcp add --scope user --transport http anyprofile http://127.0.0.1:51525/mcp --header "Authorization: Bearer ab12"`,
@@ -414,7 +397,6 @@ func TestMCPSetup(t *testing.T) {
 			}
 			continue
 		}
-		// The JSON ones: valid, with the address and the header.
 		var v map[string]map[string]map[string]any
 		var top string
 		switch c {
@@ -459,7 +441,6 @@ func TestMCPUploadsStayInTheFolder(t *testing.T) {
 	if out, isErr := call(t, cs, "list_uploads", nil); isErr || out != "clip.mp4 (4 bytes)\n" {
 		t.Fatalf("list_uploads = %q", out)
 	}
-	// Refused before the profile is even looked at.
 	out, isErr := call(t, cs, "upload_file", map[string]any{"profile": "p1", "ref": "e5", "files": []string{"/etc/hosts"}})
 	if !isErr || !strings.Contains(out, "agent_upload_outside") {
 		t.Fatalf("upload outside = %q", out)
@@ -502,7 +483,6 @@ func TestMCPRecipes(t *testing.T) {
 		t.Fatalf("recipe = %q", out)
 	}
 
-	// The same file is a prompt, picked up without a restart.
 	ps, err := cs.ListPrompts(ctx, nil)
 	if err != nil || len(ps.Prompts) != 1 || ps.Prompts[0].Name != "youtube-upload" || !ps.Prompts[0].Arguments[0].Required {
 		t.Fatalf("prompts = %+v, %v", ps, err)
@@ -514,7 +494,6 @@ func TestMCPRecipes(t *testing.T) {
 	if _, err := cs.GetPrompt(ctx, &mcp.GetPromptParams{Name: "youtube-upload"}); err == nil {
 		t.Fatal("a prompt without its required argument must fail")
 	}
-	// The Pro pack's recipes join them, marked; one of the user's own with the same name wins.
 	s.ProRecipes = t.TempDir()
 	os.WriteFile(filepath.Join(s.ProRecipes, "tt.md"), []byte("---\nname: tiktok-upload\ndescription: Post on TikTok\n---\nPost it.\n"), 0o600)
 	os.WriteFile(filepath.Join(s.ProRecipes, "yt.md"), []byte("---\nname: youtube-upload\ndescription: Pro upload\n---\nPro body.\n"), 0o600)
@@ -527,7 +506,6 @@ func TestMCPRecipes(t *testing.T) {
 	}
 	s.ProRecipes = ""
 
-	// Removed from the folder: withdrawn.
 	os.Remove(filepath.Join(s.Recipes, "yt.md"))
 	if ps, _ := cs.ListPrompts(ctx, nil); len(ps.Prompts) != 0 {
 		t.Fatalf("prompts after removal = %+v", ps.Prompts)

@@ -12,12 +12,6 @@ import (
 	"regexp"
 )
 
-// The Widevine CDM may not be redistributed, so AnyProfile ships none. Like
-// the Fury agent (agent/src/widevine.rs), it copies the licensed copy from the
-// user's own Google Chrome into <user-data-dir>/WidevineCdm/<version>/, where
-// the component updater registers it. Writing into the signed core bundle
-// instead would break its seal and Gatekeeper would call it damaged.
-
 var errNoChrome = errors.New("no Google Chrome with a Widevine CDM found")
 
 var cdmVersionRe = regexp.MustCompile(`^[0-9.]+$`)
@@ -30,14 +24,13 @@ func defaultChromeApps() []string {
 	return out
 }
 
-// findCDM returns the CDM root (holding manifest.json) inside a Chrome bundle.
 func findCDM(chromeApp string) (string, error) {
 	versions, err := filepath.Glob(filepath.Join(chromeApp,
 		"Contents/Frameworks/Google Chrome Framework.framework/Versions/*/Libraries/WidevineCdm"))
 	if err != nil {
 		return "", err
 	}
-	for i := len(versions) - 1; i >= 0; i-- { // newest last in lexical order
+	for i := len(versions) - 1; i >= 0; i-- {
 		root := versions[i]
 		lib := filepath.Join(root, "_platform_specific/mac_arm64/libwidevinecdm.dylib")
 		if fileExists(lib) && fileExists(filepath.Join(root, "manifest.json")) {
@@ -77,7 +70,7 @@ func stageWidevine(chromeApps []string, userDataDir string) error {
 	for _, rel := range files {
 		src := filepath.Join(root, rel)
 		if !fileExists(src) {
-			continue // the .sig and LICENSE are optional
+			continue
 		}
 		if err := copyIfChanged(src, filepath.Join(dest, rel)); err != nil {
 			return fmt.Errorf("stage widevine %s: %w", rel, err)
@@ -99,7 +92,7 @@ func copyIfChanged(src, dst string) error {
 	}
 	os.Remove(dst)
 	if clone(src, dst) == nil {
-		return nil // APFS clone: no extra space per profile
+		return nil
 	}
 	in, err := os.Open(src)
 	if err != nil {

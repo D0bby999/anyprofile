@@ -1,14 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Is the profile-seeded readback noise the SAME answer on every route a page
-// can read, and does it leave a solid fill alone? A detector that reads one
-// canvas two ways and gets two answers calls that masking, which is what
-// happened to a competitor's first noise scheme and to ours in October.
-//
-//   node tools/bench/canvas-routes.mjs --binary <Chromium> --seed <16hex> [--out result.json]
-//
-// The browser is launched twice — with and without --fingerprint-noise — on the
-// same seed. Every route is decoded here in Node (PNG via zlib), so the
-// comparison never asks the browser to read back a canvas it just encoded.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -133,9 +123,6 @@ export function sha8(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex').slice(0, 16);
 }
 
-// decodePng is a deliberately small 8-bit RGB/RGBA, non-interlaced decoder: a
-// PNG decoder in the harness is cheaper than trusting the browser to hand back
-// the pixels it just encoded.
 export function decodePng(buf) {
   if (buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47) throw new Error('not a png');
   let off = 8, ihdr = null;
@@ -185,8 +172,6 @@ export function decodePng(buf) {
   return { width, height, pixels: out };
 }
 
-// routeVerdict compares the routes a page can read in one run (noise on) and
-// the same surfaces with the policy off. `png` routes are decoded pixels.
 export function routeVerdict({ noise, plain }) {
   const route = (name) => Buffer.from(noise.routes[name], 'base64');
   const pixels = (name) => decodePng(route(name)).pixels;
@@ -261,10 +246,10 @@ async function launch({ binary, seed, noise, dir }) {
     if (!reply.result?.result?.value) throw new Error('canvas route probe returned nothing: ' + JSON.stringify(reply.result?.exceptionDetails ?? reply));
     return reply.result.result.value;
   } finally {
-    try { ws?.close(); } catch { /* gone */ }
-    try { child.kill('SIGTERM'); } catch { /* gone */ }
+    try { ws?.close(); } catch {   }
+    try { child.kill('SIGTERM'); } catch {   }
     await new Promise((r) => setTimeout(r, 800));
-    try { child.kill('SIGKILL'); } catch { /* gone */ }
+    try { child.kill('SIGKILL'); } catch {   }
   }
 }
 

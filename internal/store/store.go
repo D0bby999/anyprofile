@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package store persists profiles, proxies and live launches in SQLite.
-// It never holds a secret: proxy passwords and cookie keys live in package secrets.
 package store
 
 import (
@@ -26,20 +24,14 @@ var migrationFS embed.FS
 
 var ErrNotFound = errors.New("not found")
 
-// ErrLegacyEngineMigrationBlocked prevents an irreversible hard cut-over until
-// the old engine, profile data and rollback path have been verified together.
 var ErrLegacyEngineMigrationBlocked = errors.New("legacy Apostate data requires a verified AnyBrowser migration; database was not migrated")
 
 type Store struct {
 	db *sql.DB
 }
 
-// Open opens (creating if needed) the database at path. Before applying a
-// pending migration to an existing database it copies the file into backupDir.
 func Open(path, backupDir string) (*Store, error) { return openUpTo(path, backupDir, math.MaxInt) }
 
-// openUpTo applies migrations up to maxVer only. Tests use it to build a
-// database as an older app left it, then upgrade it with Open.
 func openUpTo(path, backupDir string, maxVer int) (*Store, error) {
 	_, statErr := os.Stat(path)
 	existed := statErr == nil
@@ -48,13 +40,12 @@ func openUpTo(path, backupDir string, maxVer int) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(1) // one writer; the app is the only client
+	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
 	if err := s.migrate(path, backupDir, existed, maxVer); err != nil {
 		db.Close()
 		return nil, err
 	}
-	// The -wal and -shm files hold database pages too.
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		if err := os.Chmod(p, 0o600); err != nil && !os.IsNotExist(err) {
 			db.Close()
@@ -79,23 +70,6 @@ func (s *Store) migrate(path, backupDir string, existed bool, maxVer int) error 
 		return err
 	}
 	sort.Slice(names, func(i, j int) bool { return names[i].Name() < names[j].Name() })
-	// Migration 21 is the dedicated Apostate -> AnyBrowser migration: it
-	// rewrites profiles and templates, and migration 23 finishes the saved
-	// default engine. Before 21 this is the only migration path, so a database
-	// from a released Apostate build must be able to take it after verifying
-	// that every legacy profile is the known upstream shape (0.5.1 with its
-	// apostate persona). Anything else fails closed instead of being
-	// relabeled.
-	//
-	// At schema 21 Apostate rows are post-option data: migration 21 already
-	// ran, so they cannot be pre-option legacy rows and must fail closed.
-	// Schema 22 reintroduces Apostate as an explicit choice; its rows are not
-	// touched by this guard.
-	//
-	// sessions are launch history, not identity: they record which engine ran,
-	// carry no seed/persona/origin, and stay readable after schema 22 registers
-	// Apostate again. An old database with launch history must not be unable to
-	// migrate forever because of it.
 	if cur > 0 && cur < 22 && maxVer >= 21 && maxVer > cur {
 		if cur < 21 {
 			var unknown int

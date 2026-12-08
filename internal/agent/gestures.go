@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Hover moves the mouse to an element and waits a moment, so hover menus open.
 func (b *Browser) Hover(ctx context.Context, id, ref string) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -30,8 +29,6 @@ func (b *Browser) Hover(ctx context.Context, id, ref string) (Tab, error) {
 	return b.describe(ctx, t), nil
 }
 
-// DoubleClick sends two clicks with clickCount 1 then 2: Chromium dispatches
-// dblclick on the second one.
 func (b *Browser) DoubleClick(ctx context.Context, id, ref string) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -62,7 +59,6 @@ func (b *Browser) DoubleClick(ctx context.Context, id, ref string) (Tab, error) 
 	return b.describe(ctx, t), nil
 }
 
-// RightClick opens the context menu at an element.
 func (b *Browser) RightClick(ctx context.Context, id, ref string) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -91,9 +87,6 @@ func (b *Browser) RightClick(ctx context.Context, id, ref string) (Tab, error) {
 	return b.describe(ctx, t), nil
 }
 
-// Drag moves the mouse from one element or point to another with the left
-// button held. HTML5 drag-and-drop may need DOM drag events; ordinary
-// mouse-driven drags (sliders, canvas, sortable lists) work this way.
 func (b *Browser) Drag(ctx context.Context, id, fromRef, toRef string, x1, y1, x2, y2, steps int) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {

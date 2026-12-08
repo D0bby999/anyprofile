@@ -30,7 +30,7 @@ func TestAnnotateJPEG(t *testing.T) {
 	raw := makeTestJPEG(t, 200, 120)
 	boxes := []Box{
 		{Label: "e12", X1: 10, Y1: 20, X2: 90, Y2: 60},
-		{Label: "m3", X1: -5, Y1: -5, X2: 250, Y2: 150}, // out-of-bounds clamped safely
+		{Label: "m3", X1: -5, Y1: -5, X2: 250, Y2: 150},
 	}
 	out, err := AnnotateJPEG(raw, boxes, 80)
 	if err != nil {
@@ -64,7 +64,6 @@ func TestSnapshotDiff(t *testing.T) {
 		t.Fatalf("diff missing added line:\n%s", diff)
 	}
 
-	// Full navigation (>65% new lines) falls back to full snapshot.
 	other := "- heading \"Dashboard\"\n- link \"Orders\" [ref=e10]\n- link \"Settings\" [ref=e11]\n- button \"Logout\" [ref=e12]\n"
 	full, ok := SnapshotDiff(prev, other)
 	if ok || full != other {

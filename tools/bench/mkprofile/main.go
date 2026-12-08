@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// mkprofile creates one profile in the installed app's database, with the
-// engines and proxy it already has. Developer tool: the app has no create
-// endpoint, and a bench needs a profile that was composed by the current engine
-// instead of one that predates it.
 package main
 
 import (

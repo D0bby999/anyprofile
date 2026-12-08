@@ -111,7 +111,6 @@ func TestAutoUpdateMobile(t *testing.T) {
 	if drv.installed != "1.0.2" || drv.installs != 1 || f.asks != asks+1 {
 		t.Fatalf("auto update: version %s, installs %d, asks %d", drv.installed, drv.installs, f.asks-asks)
 	}
-	// Manual updates still work with automatic checks turned off.
 	if err := s.SetUpdateAuto(false); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +127,6 @@ func TestAutoUpdateMobile(t *testing.T) {
 	if err := s.SetUpdateAuto(true); err != nil {
 		t.Fatal(err)
 	}
-	// A fresh server answer without an offer must not reuse the earlier link.
 	drv.installed = "1.0.1"
 	f.mu.Lock()
 	f.runtimes = nil

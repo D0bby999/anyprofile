@@ -4,5 +4,4 @@
 
 package main
 
-// Release builds only trust the copy inside their own bundle.
 func devConfigCandidates(string) []string { return nil }

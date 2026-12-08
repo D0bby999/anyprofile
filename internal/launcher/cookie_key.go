@@ -16,10 +16,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/secrets"
 )
 
-// The core encrypts cookies with a 32-byte key handed over on a pipe. A wrong
-// key silently discards the whole cookie jar (Fury patch 0110), so a
-// fingerprint of the key is kept beside the profile and a mismatch refuses
-// the launch instead of logging the user out of every account.
 const keyFingerprintFile = ".anyprofile-key-fingerprint"
 
 var ErrCookieKeyLost = apperr.New("cookie_key_lost", "the cookie key for this profile is missing from the Keychain; "+
@@ -30,8 +26,6 @@ func keyFingerprint(key []byte) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// cookieKey returns the profile's key, creating it on first launch. The
-// caller wipes the returned slice after handing it to the browser.
 func cookieKey(sec secrets.Store, profileID, userDataDir string) ([]byte, error) {
 	fpPath := filepath.Join(userDataDir, keyFingerprintFile)
 	wantFP, fpErr := os.ReadFile(fpPath)

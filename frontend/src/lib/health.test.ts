@@ -36,12 +36,9 @@ describe('health', () => {
   })
 
   it('does not call a browser update a change the user made', () => {
-    // Only what the build itself decides moved: the engine or the driver was
-    // updated, which the user cannot act on, so it stays out of the red.
     const h = health({ ...base, fpVerdict: 'drift', fpDiff: ['ua', 'canvas'] })
     expect(h.level).toBe('warn')
     expect(h.reasons[0]).toBe(t.health.driftBuildText('browser version, canvas'))
-    // One identity value moving makes it a real change again.
     expect(health({ ...base, fpVerdict: 'drift', fpDiff: ['ua', 'tz'] })).toMatchObject({ level: 'danger' })
   })
 

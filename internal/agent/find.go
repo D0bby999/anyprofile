@@ -14,13 +14,8 @@ import (
 	"github.com/D0bby999/anyprofile/internal/automation"
 )
 
-// findLine matches a snapshot line that carries a ref:
-//
-//   - button "Lưu" [ref=e41] [disabled]
 var findLine = regexp.MustCompile(`^ *- ([A-Za-z0-9_-]+)(?: "((?:\\.|[^"\\])*)")?.*\[ref=([^\]]+)\]`)
 
-// Find returns elements matching t, best first, at most limit. It reads the
-// same accessibility tree as Snapshot, so a ref it returns works with click.
 func (b *Browser) Find(ctx context.Context, id string, t automation.Target, limit int) ([]automation.Match, error) {
 	if t.Ref != "" {
 		return []automation.Match{{Ref: t.Ref, Enabled: true}}, nil
@@ -41,8 +36,6 @@ func (b *Browser) Find(ctx context.Context, id string, t automation.Target, limi
 	return findMatches(out, t, limit), nil
 }
 
-// findTestID resolves [data-testid="…"] in the page's top frame. Iframes are
-// not searched; use text or role for those.
 func (b *Browser) findTestID(ctx context.Context, id, testID string, limit int) ([]automation.Match, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -81,8 +74,6 @@ func (b *Browser) findTestID(ctx context.Context, id, testID string, limit int) 
 	return out, nil
 }
 
-// findMatches is the pure part of Find: it reads snapshot lines, so a test
-// can feed a fixture instead of a browser.
 func findMatches(outline string, t automation.Target, limit int) []automation.Match {
 	type scored struct {
 		m automation.Match
@@ -121,14 +112,10 @@ func findMatches(outline string, t automation.Target, limit int) []automation.Ma
 	return res
 }
 
-// FindOne returns the single match for t within five seconds, or an error.
-// The wait is what lets a caller click a button that appears after the page
-// has rendered, without a sleep.
 func (b *Browser) FindOne(ctx context.Context, id string, t automation.Target) (automation.Match, error) {
 	return b.FindOneWait(ctx, id, t, 5*time.Second)
 }
 
-// FindOneWait is FindOne with an explicit budget.
 func (b *Browser) FindOneWait(ctx context.Context, id string, t automation.Target, wait time.Duration) (automation.Match, error) {
 	deadline := time.Now().Add(wait)
 	prev := ""
@@ -148,8 +135,6 @@ func (b *Browser) FindOneWait(ctx context.Context, id string, t automation.Targe
 				}
 				break
 			}
-			// Two finds with the same ref mean the element stopped moving:
-			// an opening menu or a carousel is not clicked mid-animation.
 			if prev == ms[0].Ref {
 				return ms[0], nil
 			}
@@ -180,8 +165,6 @@ func (b *Browser) FindOneWait(ctx context.Context, id string, t automation.Targe
 	}
 }
 
-// unquote turns the captured name back into a string; a malformed escape is
-// returned as it was written rather than failing the whole find.
 func unquote(raw string) string {
 	if raw == "" {
 		return ""

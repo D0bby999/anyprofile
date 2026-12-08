@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Answers the generated Wails bindings with fixtures so the UI renders in a
-// plain browser. Loaded before src/main.tsx by preview.html; never bundled into
-// the app (Vite only builds index.html).
 import { defaults, engines, mobileAPKs, mobileAvailability, mobileDevices, profiles, proxies } from './fixtures'
 
 let proActive = true
-// ?theme=light|dark and ?pro=0 pin the two states a screenshot needs.
 const params = new URLSearchParams(location.search)
 const wanted = params.get('theme')
 if (wanted === 'light' || wanted === 'dark') localStorage.setItem('anyprofile.theme', wanted)
@@ -479,16 +475,11 @@ const app = new Proxy(
     get(_target, prop) {
       const name = String(prop)
       if (name in answers) return answers[name]
-      // Anything the preview does not model: a list-shaped empty answer for
-      // readers, null for writers, so a screen renders instead of crashing.
       return async () => (/^(List|Search|Find|Get)/.test(name) ? [] : null)
     },
   },
 )
 
-// The Wails runtime injects dozens of helpers; the preview answers any of them
-// so a new import in app code cannot blank the page. Event subscriptions hand
-// back an unsubscribe function, readers resolve an empty value.
 const runtime = new Proxy(
   {},
   {

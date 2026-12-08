@@ -57,7 +57,6 @@ func TestViewIPCZeroFlickerArrangeAndEvents(t *testing.T) {
 
 	d := New(t.TempDir(), t.TempDir(), nil)
 	dev := mobile.Device{ID: "dev1", Name: "Phone 1", ScreenW: 780, ScreenH: 1688}
-	// Dummy running view marker; zero-flicker path must send set-frame over IPC without closing it.
 	d.procs[dev.ID] = &proc{view: &exec.Cmd{}, ipc: ipc}
 
 	n := d.ArrangeWindows(context.Background(), "row", []mobile.Device{dev})
@@ -87,7 +86,6 @@ func TestViewIPCZeroFlickerArrangeAndEvents(t *testing.T) {
 		t.Fatal("timed out waiting for focus event")
 	}
 
-	// Verify SetPerfMode("afk") sends 15/5/1 + afk:true + keepRunning:true.
 	d.SetPerfMode("afk")
 	_ = client.SetReadDeadline(time.Now().Add(2 * time.Second))
 	rd := bufio.NewReader(client)
@@ -103,7 +101,6 @@ func TestViewIPCZeroFlickerArrangeAndEvents(t *testing.T) {
 		t.Fatalf("unexpected afk set-fps cmd: %v", fpsCmd)
 	}
 
-	// Verify SetDisplayOrientation sends set-orientation over IPC and updates DisplayDims.
 	if err := d.SetDisplayOrientation(context.Background(), dev, true); err != nil {
 		t.Fatalf("SetDisplayOrientation: %v", err)
 	}

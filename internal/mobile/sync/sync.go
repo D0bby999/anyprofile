@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package sync implements a MuMu-style multi-instance Synchronizer with
-// anti-detect jitter: actions on one Master device fan out concurrently to
-// selected Follower devices using normalized (0..1) coordinates, with optional
-// per-follower random delay and pixel offset so platforms do not flag farm sync.
 package sync
 
 import (
@@ -13,7 +9,6 @@ import (
 	"time"
 )
 
-// Target is one Follower device that can receive synchronized input events.
 type Target interface {
 	ID() string
 	ScreenSize() (w, h int)
@@ -22,7 +17,6 @@ type Target interface {
 	PressKey(ctx context.Context, key string) error
 }
 
-// Jitter controls anti-detect randomization applied independently per Follower.
 type Jitter struct {
 	Enabled    bool `json:"enabled"`
 	DelayMinMS int  `json:"delayMinMs"`
@@ -30,7 +24,6 @@ type Jitter struct {
 	OffsetPX   int  `json:"offsetPx"`
 }
 
-// Status is the live synchronizer state exposed to the UI.
 type Status struct {
 	Active    bool     `json:"active"`
 	MasterID  string   `json:"masterId"`
@@ -38,7 +31,6 @@ type Status struct {
 	Jitter    Jitter   `json:"jitter"`
 }
 
-// Hub manages one active Master -> Followers synchronization session.
 type Hub struct {
 	mu        sync.RWMutex
 	masterID  string
@@ -50,8 +42,6 @@ func NewHub() *Hub {
 	return &Hub{followers: map[string]Target{}}
 }
 
-// Start activates sync from masterID to followers. Default jitter is 40..220 ms
-// and ±5 px when enabled with zero bounds.
 func (h *Hub) Start(masterID string, followers []Target, j Jitter) {
 	if j.Enabled {
 		if j.DelayMinMS <= 0 {
@@ -76,7 +66,6 @@ func (h *Hub) Start(masterID string, followers []Target, j Jitter) {
 	h.mu.Unlock()
 }
 
-// Stop ends the active synchronization session.
 func (h *Hub) Stop() {
 	h.mu.Lock()
 	h.masterID = ""
@@ -84,7 +73,6 @@ func (h *Hub) Stop() {
 	h.mu.Unlock()
 }
 
-// Status returns a snapshot of the current sync configuration.
 func (h *Hub) Status() Status {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -138,7 +126,6 @@ func jitterCoord(v, limit int, j Jitter) int {
 	return v
 }
 
-// DispatchTap mirrors a normalized tap (rx, ry in 0..1) from masterID to all followers.
 func (h *Hub) DispatchTap(ctx context.Context, masterID string, rx, ry float64) {
 	targets, j := h.snapshot(masterID)
 	for _, t := range targets {
@@ -158,7 +145,6 @@ func (h *Hub) DispatchTap(ctx context.Context, masterID string, rx, ry float64) 
 	}
 }
 
-// DispatchSwipe mirrors a normalized swipe from masterID to all followers.
 func (h *Hub) DispatchSwipe(ctx context.Context, masterID string, rx1, ry1, rx2, ry2 float64, ms int) {
 	targets, j := h.snapshot(masterID)
 	for _, t := range targets {
@@ -180,7 +166,6 @@ func (h *Hub) DispatchSwipe(ctx context.Context, masterID string, rx1, ry1, rx2,
 	}
 }
 
-// DispatchKey mirrors a hardware key press from masterID to all followers.
 func (h *Hub) DispatchKey(ctx context.Context, masterID, key string) {
 	targets, j := h.snapshot(masterID)
 	for _, t := range targets {

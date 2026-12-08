@@ -22,11 +22,9 @@ import { MobileEngineSettings } from '../components/mobile-engine-settings'
 import type { useMobile } from '../hooks/use-mobile'
 import { scrollSettingsTo } from '../lib/scroll'
 
-/** Settings come in groups, most used first; the technical ones sit near the end. */
 const groupKeys = ['general', 'pro', 'profiles', 'automation', 'data', 'engines', 'mobileEngines', 'about'] as const
 type GroupKey = typeof groupKeys[number]
 
-/** One icon per settings group, so the side list scans evenly. */
 const groupIcons: Record<GroupKey, IconName> = {
   general: 'settings', pro: 'spark', profiles: 'profiles', automation: 'play',
   data: 'download', engines: 'engine', mobileEngines: 'mobile', about: 'info',
@@ -37,7 +35,6 @@ type Props = {
   mobile: ReturnType<typeof useMobile>
   engines: main.EngineInfo[]
   engineCounts: Record<string, number>
-  /** Browsers open now; an update waits until they are closed. */
   openProfiles: number
   defaults: service.Defaults
   onEnginesChanged: () => void
@@ -46,7 +43,6 @@ type Props = {
   fileVaultOn: boolean
   lang: Language
   onLanguage: (l: Language) => void
-  /** Bumped by the menu bar's Check for Updates. */
   checkUpdate?: number
   onOpenTools?: () => void
 }
@@ -55,10 +51,8 @@ export function SettingsPage({ mobile, engines, engineCounts, defaults, onEngine
   const { sites, reload: reloadSites } = useSites()
   const themes: [ThemeChoice, string, IconName][] = [['system', t.settings.themeSystem, 'monitor'], ['light', t.settings.themeLight, 'sun'], ['dark', t.settings.themeDark, 'moon']]
 
-  // The group in view is lit in the side list; the list jumps to a group.
   const scroller = useRef<HTMLDivElement>(null)
   const [current, setCurrent] = useState<GroupKey>('general')
-  // A group picked in the list stays lit even when it is too short to reach the top.
   const jumpedAt = useRef(0)
   useEffect(() => {
     const root = scroller.current

@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { t } from '../../i18n'
 import { debounce } from '../../lib/debounce'
 
-/** Notes save themselves 600 ms after typing stops, and on leaving the profile. */
 export function NotesGroup({ value, onSave }: { value: string; onSave: (notes: string) => Promise<boolean> }) {
   const [draft, setDraft] = useState(value)
   const [saved, setSaved] = useState(false)
@@ -16,7 +15,6 @@ export function NotesGroup({ value, onSave }: { value: string; onSave: (notes: s
       setTimeout(() => setSaved(false), 1500)
     }
   }, 600), [])
-  // Flush a pending save when the drawer switches profile or closes.
   useEffect(() => () => { if (pending.current) { save.cancel(); onSave(latest.current) } }, [])
 
   return (

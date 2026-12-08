@@ -45,8 +45,6 @@ type portalNode struct {
 	Children   []portalNode `json:"children"`
 }
 
-// PortalOutline converts a JSON tree returned by PortalAccessibilityService
-// into the same indented [ref=mN] outline & Rect map as Outline(xml).
 func PortalOutline(raw []byte) (string, map[string]Rect, error) {
 	var root portalNode
 	if err := json.Unmarshal(raw, &root); err != nil {
@@ -102,13 +100,9 @@ func PortalOutline(raw []byte) (string, map[string]Rect, error) {
 	return b.String(), refs, nil
 }
 
-// EnablePortal installs (if needed) and enables the opt-in AnyProfile Portal
-// AccessibilityService on this device, forwarding loopback TCP 18765 over ADB
-// for ~30-80 ms in-memory snapshots.
 func (d *Device) EnablePortal(ctx context.Context, apkPath string) error {
 	if out, _ := d.shell(ctx, "pm path "+portalPkg); !strings.HasPrefix(out, "package:") {
 		if apkPath == "" {
-			// Check standard build/runtime locations.
 			for _, cand := range []string{
 				filepath.Join(d.Runtime, "anyprofile-portal.apk"),
 				filepath.Join("build", "anyprofile-portal.apk"),
@@ -126,7 +120,6 @@ func (d *Device) EnablePortal(ctx context.Context, apkPath string) error {
 			return err
 		}
 	}
-	// Enable the AccessibilityService cleanly alongside any existing services.
 	cur, _ := d.shell(ctx, "settings get secure enabled_accessibility_services")
 	cur = strings.TrimSpace(cur)
 	if cur == "null" {
@@ -153,8 +146,6 @@ func (d *Device) EnablePortal(ctx context.Context, apkPath string) error {
 	return nil
 }
 
-// DisablePortal turns off the AccessibilityService on this device and stops
-// routing snapshots through the Portal.
 func (d *Device) DisablePortal(ctx context.Context) error {
 	d.mu.Lock()
 	d.portalURL = ""
@@ -175,7 +166,6 @@ func (d *Device) DisablePortal(ctx context.Context) error {
 	return nil
 }
 
-// PortalURL reports the active Portal base URL (empty when Portal is disabled).
 func (d *Device) PortalURL() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()

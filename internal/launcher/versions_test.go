@@ -15,7 +15,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// versionsEngine has releases of two catalogues; installed says which are on disk.
 type versionsEngine struct {
 	engine.Engine
 	installed map[string]bool
@@ -69,8 +68,6 @@ func TestPickVersionMovesWithinACatalogue(t *testing.T) {
 		}
 		return saved
 	}
-	// 3.0 is not installed and 2.0 is another catalogue: 1.0 moves to 1.5,
-	// the same Chromium, so its fingerprint baseline stays.
 	if p := pick("pa"); p.EngineVersion != "1.5" {
 		t.Fatalf("pa on %s", p.EngineVersion)
 	}
@@ -80,7 +77,6 @@ func TestPickVersionMovesWithinACatalogue(t *testing.T) {
 	if p := pick("pb"); p.EngineVersion != "2.0" {
 		t.Fatalf("pb moved across catalogues to %s", p.EngineVersion)
 	}
-	// 3.0 installed: a new Chromium, so the baseline starts again.
 	eng.installed["3.0"] = true
 	if p := pick("pa"); p.EngineVersion != "3.0" {
 		t.Fatalf("pa on %s", p.EngineVersion)
@@ -88,7 +84,6 @@ func TestPickVersionMovesWithinACatalogue(t *testing.T) {
 	if b, _ := st.FingerprintBaseline("pa"); b != "" {
 		t.Fatal("baseline kept across a Chromium change")
 	}
-	// Its own version gone, nothing to move to: refused with engine_missing.
 	delete(eng.installed, "2.0")
 	p, _ := st.GetProfile("pb")
 	if err := l.pickVersion(ctx, eng, &p); err == nil {
@@ -96,8 +91,6 @@ func TestPickVersionMovesWithinACatalogue(t *testing.T) {
 	}
 }
 
-// The shipped catalog has to move a profile off the release this build replaces,
-// otherwise the fix in the new build never reaches a profile created earlier.
 func TestPinnedCatalogMovesThePreviousRelease(t *testing.T) {
 	rels := anybrowser.Builtin()
 	if len(rels) < 2 {

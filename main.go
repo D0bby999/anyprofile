@@ -33,7 +33,6 @@ func main() {
 		OnStartup:         app.startup,
 		OnBeforeClose:     app.beforeClose,
 		OnShutdown:        app.shutdown,
-		// Two instances would each try to manage the same browsers.
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "dev.anyprofile.app",
 			OnSecondInstanceLaunch: func(data options.SecondInstanceData) {
@@ -44,7 +43,6 @@ func main() {
 				app.showMainWindow()
 			},
 		},
-		// The sidebar runs under the traffic lights, like a native Mac app.
 		Mac: &mac.Options{
 			TitleBar: mac.TitleBarHiddenInset(),
 			About:    &mac.AboutInfo{Title: "AnyProfile", Message: "Multi-profile browser manager for creators.\nAGPL-3.0-or-later."},

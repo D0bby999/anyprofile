@@ -19,9 +19,6 @@ import (
 	"time"
 )
 
-// Engine
-
-// EngineInfo is one engine's status plus whether new profiles use it.
 type EngineInfo struct {
 	engine.Status
 	Default bool `json:"default"`
@@ -37,7 +34,6 @@ func (a *App) engine(id string) (engine.Engine, error) {
 	return nil, apperr.New("bad_engine", "unknown engine")
 }
 
-// Engines lists every engine, sorted by ID.
 func (a *App) Engines() ([]EngineInfo, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
@@ -58,7 +54,6 @@ func (a *App) EngineStatus(id string) (engine.Status, error) {
 	return a.svc.EngineState(a.ctx, eng), nil
 }
 
-// InstallEngine downloads and verifies an engine's newest release.
 func (a *App) InstallEngine(id string) error {
 	eng, err := a.engine(id)
 	if err != nil {
@@ -71,8 +66,6 @@ func (a *App) InstallEngine(id string) error {
 	return a.InstallEngineVersion(id, rels[0].Version)
 }
 
-// InstallEngineVersion downloads and verifies one version, emitting
-// "engine:progress".
 func (a *App) InstallEngineVersion(id, version string) error {
 	eng, err := a.engine(id)
 	if err != nil {
@@ -88,7 +81,6 @@ func (a *App) InstallEngineVersion(id, version string) error {
 	return nil
 }
 
-// EngineReleases lists an engine's versions, newest first.
 func (a *App) EngineReleases(id string) ([]service.EngineRelease, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
@@ -96,8 +88,6 @@ func (a *App) EngineReleases(id string) ([]service.EngineRelease, error) {
 	return a.svc.EngineReleases(a.ctx, id)
 }
 
-// RemoveEngineVersion deletes an installed version; its profiles move to a
-// newer one of the same catalogue.
 func (a *App) RemoveEngineVersion(id, version string) error {
 	return a.must(func() error { return a.svc.RemoveEngineVersion(a.ctx, id, version) })
 }
@@ -108,8 +98,6 @@ func (a *App) Personas() ([]fury.Persona, error) {
 	}
 	return a.fury.Personas(a.ctx)
 }
-
-// Profiles
 
 func (a *App) ListProfiles(f store.ProfileFilter) ([]service.ProfileRow, error) {
 	if err := a.ready(); err != nil {
@@ -124,8 +112,6 @@ func (a *App) ListProfilesPage(f store.ProfileFilter, limit, offset int) (servic
 	}
 	return a.svc.ListProfilesPage(f, limit, offset)
 }
-
-// Bulk
 
 func (a *App) CreateProfiles(in service.BulkCreate) ([]store.Profile, error) {
 	if err := a.ready(); err != nil {
@@ -152,13 +138,9 @@ func (a *App) Sessions(profileID string) ([]store.Session, error) {
 	return a.svc.Sessions(profileID)
 }
 
-// MatchExit moves the profile's timezone and languages to its proxy's current exit.
 func (a *App) MatchExit(profileID string) error {
 	return a.must(func() error { return a.svc.MatchExit(a.ctx, profileID) })
 }
-
-// Cookies. The file is chosen here, in Go: neither the path nor a cookie
-// value passes through the web UI.
 
 var cookieDialogTitle = map[string][2]string{
 	"en": {"Import cookies", "Export cookies"},
@@ -174,7 +156,7 @@ func (a *App) ImportCookies(profileID string) (service.CookieImport, error) {
 		Filters: []runtime.FileFilter{{DisplayName: "Cookies (*.json, *.txt)", Pattern: "*.json;*.txt"}},
 	})
 	if err != nil || path == "" {
-		return service.CookieImport{}, err // cancelled: nothing to report
+		return service.CookieImport{}, err
 	}
 	return a.svc.ImportCookies(a.ctx, profileID, path)
 }
@@ -184,8 +166,6 @@ var extensionDialogTitle = map[string][3]string{
 	"vi": {"Thêm extension (.zip hoặc .crx)", "Thêm thư mục extension đã giải nén", "Nhập bookmark"},
 }
 
-// AddExtension asks for an extension (a folder when folder is true, else a
-// .zip or .crx) and adds it to the library. Cancelling returns a zero value.
 func (a *App) AddExtension(folder bool) (store.Extension, error) {
 	if err := a.ready(); err != nil {
 		return store.Extension{}, err
@@ -220,8 +200,6 @@ func (a *App) SetExtensionMany(ids []string, extID string, on bool) error {
 	return a.must(func() error { return a.svc.SetExtensionMany(ids, extID, on) })
 }
 
-// ImportBookmarks asks for a bookmark HTML file and adds it to a closed
-// profile; 0 with no error means the dialog was cancelled.
 func (a *App) ImportBookmarks(profileID, folder string) (int, error) {
 	if err := a.ready(); err != nil {
 		return 0, err
@@ -254,8 +232,6 @@ func (a *App) ExportCookies(profileID string) (int, error) {
 	return a.svc.ExportCookies(a.ctx, profileID, path)
 }
 
-// Backup of everything. The file is chosen here, in Go, like a cookie file.
-
 var backupDialogTitle = map[string][2]string{
 	"en": {"Save a backup of AnyProfile", "Restore from a backup"},
 	"vi": {"Lưu bản sao lưu AnyProfile", "Khôi phục từ bản sao lưu"},
@@ -263,8 +239,6 @@ var backupDialogTitle = map[string][2]string{
 
 var backupFilter = []runtime.FileFilter{{DisplayName: "AnyProfile backup (*.apbackup)", Pattern: "*.apbackup"}}
 
-// ExportBackup asks where to save, then writes the backup. A cancelled
-// dialog returns an empty result.
 func (a *App) ExportBackup(password string) (service.BackupResult, error) {
 	if err := a.ready(); err != nil {
 		return service.BackupResult{}, err
@@ -283,8 +257,6 @@ func (a *App) ExportBackup(password string) (service.BackupResult, error) {
 	return a.svc.ExportBackup(path, password)
 }
 
-// PickBackup asks for the backup to restore and returns its file name, ""
-// when cancelled. ImportBackup then reads it with the password.
 func (a *App) PickBackup() (string, error) {
 	if err := a.ready(); err != nil {
 		return "", err
@@ -318,8 +290,6 @@ func (a *App) ImportBackup(password string) (service.BackupResult, error) {
 	return res, err
 }
 
-// Snapshots
-
 func (a *App) Snapshots(profileID string) ([]store.Snapshot, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
@@ -334,7 +304,6 @@ func (a *App) TakeSnapshot(profileID string) (store.Snapshot, error) {
 	return a.svc.TakeSnapshot(profileID, "manual")
 }
 
-// RestoreSnapshot returns the id of the snapshot saved just before, for undo.
 func (a *App) RestoreSnapshot(id int64) (int64, error) {
 	if err := a.ready(); err != nil {
 		return 0, err
@@ -361,7 +330,6 @@ func (a *App) SetSnapshotSettings(st service.SnapshotSettings) error {
 	return a.must(func() error { return a.svc.SetSnapshotSettings(st) })
 }
 
-// Onboarded is false only on a fresh install that has not finished setup.
 func (a *App) Onboarded() bool {
 	if a.svc == nil {
 		return true
@@ -373,7 +341,6 @@ func (a *App) FinishOnboarding() error {
 	return a.must(func() error { return a.svc.FinishOnboarding() })
 }
 
-// SetProfileOrder keeps the order the user dragged the profiles into.
 func (a *App) SetProfileOrder(ids []string) error {
 	return a.must(func() error { return a.svc.SetProfileOrder(ids) })
 }
@@ -435,8 +402,6 @@ func (a *App) ResetFingerprint(id string) error {
 }
 func (a *App) PurgeProfile(id string) error { return a.must(func() error { return a.svc.Purge(id) }) }
 
-// StartProfile opens the browser in normal mode (or switches an agent-mode
-// browser to normal mode and brings it to front).
 func (a *App) StartProfile(id string) error {
 	return a.must(func() error {
 		a.svc.Log.Info("ui asked to start", "profile", id)
@@ -449,9 +414,6 @@ func (a *App) StartProfile(id string) error {
 	})
 }
 
-// StartProfileAgent opens the browser in agent-only mode (headless, locked from
-// direct user interaction). If already running in normal mode, it restarts in
-// agent mode while preserving open tabs.
 func (a *App) StartProfileAgent(id string) error {
 	return a.must(func() error {
 		a.svc.Log.Info("ui asked to start agent mode", "profile", id)
@@ -475,8 +437,6 @@ func (a *App) StopProfile(id string) error {
 
 func (a *App) FocusProfile(id string) bool { return a.svc != nil && a.svc.Launcher.Focus(id) }
 
-// ArrangeWindows puts the open profiles' windows side by side on the screen
-// AnyProfile is on. Only the UI offers it: the API and agents never resize.
 func (a *App) ArrangeWindows() (int, error) {
 	if err := a.ready(); err != nil {
 		return 0, err
@@ -488,15 +448,11 @@ func (a *App) ArrangeWindows() (int, error) {
 	return n, err
 }
 
-// StartProfiles and StopProfiles return per-profile error messages.
 func (a *App) StartProfiles(ids []string) map[string]string {
 	if a.svc == nil {
 		return nil
 	}
 	errs := a.svc.StartMany(a.ctx, ids)
-	// Several opened at once are laid out side by side, in the list's order,
-	// and stay behind AnyProfile as each one opening does. Past a 3×3 grid
-	// the windows get too small to use; the Arrange button still does it.
 	if len(ids)-len(errs) >= 2 && len(a.svc.Launcher.List()) <= 9 {
 		go func() {
 			if _, err := a.svc.ArrangeWindows(a.ctx, false); err != nil {
@@ -513,8 +469,6 @@ func (a *App) StopProfiles(ids []string) map[string]string {
 	}
 	return a.svc.StopMany(ids)
 }
-
-// Proxies
 
 func (a *App) ListProxies() ([]service.ProxyRow, error) {
 	if err := a.ready(); err != nil {
@@ -544,7 +498,6 @@ func (a *App) CheckProxy(id string) (store.Proxy, error) {
 	return a.svc.CheckProxyByID(a.ctx, id)
 }
 
-// CheckAllProxies returns how many proxies did not answer.
 func (a *App) CheckAllProxies() (int, error) {
 	var n int
 	err := a.must(func() (err error) { n, err = a.svc.CheckAllProxies(a.ctx); return err })
@@ -558,8 +511,6 @@ func (a *App) UpdateProxy(id string, m service.ProxyMeta) error {
 func (a *App) DeleteProxy(id string) error {
 	return a.must(func() error { return a.svc.DeleteProxy(id) })
 }
-
-// Sites
 
 func (a *App) Sites() ([]site.Site, error) {
 	if err := a.ready(); err != nil {
@@ -582,8 +533,6 @@ func (a *App) UpdateSite(id string, in service.SiteInput) error {
 func (a *App) DeleteSite(id string) error {
 	return a.must(func() error { return a.svc.DeleteSite(id) })
 }
-
-// Storage
 
 func (a *App) Storage() (service.StorageInfo, error) {
 	if err := a.ready(); err != nil {
@@ -610,8 +559,6 @@ func (a *App) ClearUploads() (int64, error) {
 	return a.svc.ClearUploads()
 }
 
-// Accounts: one per platform of a profile, named by the platform's site id.
-
 func (a *App) SetAccountLogin(id, site, login string) error {
 	return a.must(func() error { return a.svc.SetAccountLogin(id, site, login) })
 }
@@ -628,8 +575,6 @@ func (a *App) ForgetAccount(id, site string) error {
 	return a.must(func() error { return a.svc.ForgetAccount(id, site) })
 }
 
-// CopyAccountPassword puts the password on the clipboard without it ever
-// reaching the web UI, and clears it after 90 s if it is still there.
 func (a *App) CopyAccountPassword(id, site string) error {
 	return a.must(func() error {
 		pw, err := a.svc.AccountPassword(id, site)
@@ -657,11 +602,7 @@ func (a *App) TOTPCode(id, site string) (service.TOTPCode, error) {
 	return a.svc.TOTPCode(id, site)
 }
 
-// System
-
 func (a *App) FileVaultOn() bool { return service.FileVaultOn() }
-
-// Settings
 
 func (a *App) Language() string {
 	if a.svc == nil {
@@ -680,7 +621,6 @@ func (a *App) SetLanguage(lang string) error {
 	})
 }
 
-// MaxConcurrentLaunches is the launch ceiling, 0 for unlimited.
 func (a *App) MaxConcurrentLaunches() int {
 	if a.svc == nil {
 		return 0
@@ -692,10 +632,6 @@ func (a *App) SetMaxConcurrentLaunches(n int) error {
 	return a.must(func() error { return a.svc.SetMaxConcurrentLaunches(n) })
 }
 
-// Folders
-
-// FolderList is the sidebar's folder data: every folder with its count,
-// and how many profiles are unfiled.
 type FolderList struct {
 	Folders []service.FolderRow `json:"folders"`
 	Unfiled int                 `json:"unfiled"`
@@ -746,8 +682,6 @@ func (a *App) MoveProfilesToFolder(ids []string, folderID string) (int, error) {
 	return a.svc.MoveProfilesToFolder(ids, folderID)
 }
 
-// Templates
-
 func (a *App) ListTemplates() ([]store.Template, error) {
 	if err := a.ready(); err != nil {
 		return nil, err
@@ -791,8 +725,6 @@ func (a *App) must(fn func() error) error {
 	return fn()
 }
 
-// Updates
-
 func (a *App) UpdateStatus() (service.UpdateStatus, error) {
 	if err := a.ready(); err != nil {
 		return service.UpdateStatus{}, err
@@ -810,7 +742,7 @@ func (a *App) CheckUpdate() (service.UpdateStatus, error) {
 	}
 	st, err := a.svc.CheckUpdate(a.ctx, true)
 	if err == nil && st.Available && !st.Ready {
-		go a.prefetchUpdate() // asked for: have it ready by the time Update is clicked
+		go a.prefetchUpdate()
 	}
 	return st, err
 }
@@ -821,7 +753,6 @@ func (a *App) prefetchUpdate() {
 	}
 }
 
-// TakeWhatsNew is the notes of the version just installed, once.
 func (a *App) TakeWhatsNew() (service.WhatsNew, error) {
 	if err := a.ready(); err != nil {
 		return service.WhatsNew{}, err
@@ -829,9 +760,6 @@ func (a *App) TakeWhatsNew() (service.WhatsNew, error) {
 	return a.svc.TakeWhatsNew(), nil
 }
 
-// InstallUpdate downloads, verifies and installs the newest release, then
-// quits; the installer starts the new version. Progress goes out as
-// "update:progress" events with done and total bytes.
 func (a *App) InstallUpdate() error {
 	if err := a.ready(); err != nil {
 		return err
@@ -847,15 +775,12 @@ func (a *App) InstallUpdate() error {
 		return err
 	}
 	go func() {
-		time.Sleep(300 * time.Millisecond) // let the call return to the UI first
+		time.Sleep(300 * time.Millisecond)
 		runtime.Quit(a.ctx)
 	}()
 	return nil
 }
 
-// CopyDiagnostics puts a redacted report (versions, counts, end of the log)
-// on the clipboard for a bug report. It holds no secret, so it is not
-// cleared later the way a password is.
 func (a *App) CopyDiagnostics() error {
 	return a.must(func() error { return runtime.ClipboardSetText(a.ctx, a.svc.Diagnostics(a.ctx)) })
 }

@@ -13,11 +13,9 @@ import (
 	"time"
 )
 
-// SavedFlow is a reusable cached workflow (Web or Mobile/APK) that replays
-// deterministically with 0 LLM tokens and self-heals when UI labels shift.
 type SavedFlow struct {
 	Name      string            `json:"name"`
-	Surface   string            `json:"surface,omitempty"` // "web", "mobile", or "apk"
+	Surface   string            `json:"surface,omitempty"`
 	CreatedAt string            `json:"createdAt"`
 	UpdatedAt string            `json:"updatedAt"`
 	Runs      int               `json:"runs,omitempty"`
@@ -25,7 +23,6 @@ type SavedFlow struct {
 	Steps     []json.RawMessage `json:"steps"`
 }
 
-// FlowStore persists SavedFlows as atomic JSON files under Dir.
 type FlowStore struct {
 	Dir string
 }
@@ -43,7 +40,6 @@ func (fs FlowStore) path(name string) (string, error) {
 	return filepath.Join(fs.Dir, name+".json"), nil
 }
 
-// Save writes a flow atomically to disk, preserving CreatedAt if updating.
 func (fs FlowStore) Save(f SavedFlow) (SavedFlow, error) {
 	p, err := fs.path(f.Name)
 	if err != nil {
@@ -83,7 +79,6 @@ func (fs FlowStore) Save(f SavedFlow) (SavedFlow, error) {
 	return f, nil
 }
 
-// Load reads one flow by name.
 func (fs FlowStore) Load(name string) (SavedFlow, error) {
 	p, err := fs.path(name)
 	if err != nil {
@@ -100,7 +95,6 @@ func (fs FlowStore) Load(name string) (SavedFlow, error) {
 	return f, nil
 }
 
-// List returns all saved flows sorted by name.
 func (fs FlowStore) List() ([]SavedFlow, error) {
 	if fs.Dir == "" {
 		return nil, nil
@@ -126,7 +120,6 @@ func (fs FlowStore) List() ([]SavedFlow, error) {
 	return out, nil
 }
 
-// Delete removes a saved flow.
 func (fs FlowStore) Delete(name string) error {
 	p, err := fs.path(name)
 	if err != nil {

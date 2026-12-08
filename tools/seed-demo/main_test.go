@@ -17,8 +17,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// TestSeedShowsEveryState seeds a temporary directory and reads it back the
-// way the profile table does.
 func TestSeedShowsEveryState(t *testing.T) {
 	cfg, _ := filepath.Abs("../../build/bin/AnyProfile.app/Contents/Resources/fury-config")
 	if _, err := os.Stat(cfg); err != nil {
@@ -48,7 +46,7 @@ func TestSeedShowsEveryState(t *testing.T) {
 		t.Fatalf("only %d live profiles", len(rows))
 	}
 	seen := map[string]bool{}
-	attention := 0 // mirrors needsAttention in frontend/src/lib/health.ts
+	attention := 0
 	for _, r := range rows {
 		bad := r.FPVerdict == "drift" || r.FPVerdict == "unchecked" || r.ProxyExpiry != ""
 		for _, f := range r.Flags {
@@ -82,7 +80,6 @@ func TestSeedShowsEveryState(t *testing.T) {
 			t.Errorf("no profile shows %s", want)
 		}
 	}
-	// docs/manual-testing.md promises nine: every "Mẫu" profile except "đổi IP".
 	if attention != 9 {
 		t.Errorf("needs attention = %d, want 9", attention)
 	}

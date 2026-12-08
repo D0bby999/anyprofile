@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package agent drives a profile's browser for an AI agent, over the DevTools
-// pipe the app already holds: no DevTools port is opened. It reads pages in an
-// isolated world and never calls Runtime.enable, and it clicks and types with
-// real input events, so the page sees a person's input, not a script's.
 package agent
 
 import (
@@ -17,23 +13,16 @@ import (
 	"github.com/D0bby999/anyprofile/internal/cdppipe"
 )
 
-// Conn is the DevTools pipe of one running profile (a *cdppipe.Conn).
 type Conn interface {
 	Call(ctx context.Context, session, method string, params any) (json.RawMessage, error)
 	Subscribe(size int) (<-chan cdppipe.Event, func())
 	Done() <-chan struct{}
 }
 
-// Hub keeps what the agent knows about each profile's browser between calls.
 type Hub struct {
-	// OnActive is told when a profile starts or stops being driven. It runs
-	// without the hub's lock held.
 	OnActive func(profileID string, active bool)
-	// Behind is called before the agent has to bring a hidden tab forward,
-	// which also pulls the browser in front of the user's app; the func it
-	// returns, called after, puts the user's app back in front. Optional.
-	Behind func(profileID string) (after func())
-	idle   time.Duration
+	Behind   func(profileID string) (after func())
+	idle     time.Duration
 
 	mu       sync.Mutex
 	browsers map[string]*Browser
@@ -41,27 +30,22 @@ type Hub struct {
 	stopped  sync.Once
 }
 
-// NewHub returns a hub that counts a profile as driven until the agent has
-// been idle for idle.
 func NewHub(idle time.Duration) *Hub {
 	h := &Hub{idle: idle, browsers: map[string]*Browser{}, quit: make(chan struct{})}
 	go h.reap()
 	return h
 }
 
-// Close stops the idle timer.
 func (h *Hub) Close() { h.stopped.Do(func() { close(h.quit) }) }
 
-// Browser is the agent's view of one profile's browser. Its methods are the
-// tools; each one counts as activity.
 type Browser struct {
 	hub       *Hub
 	profileID string
 	conn      Conn
 
 	mu      sync.Mutex
-	tabs    map[string]*tab // by target id
-	current string          // target id the agent used last
+	tabs    map[string]*tab
+	current string
 	lastUse time.Time
 	active  bool
 }
@@ -72,22 +56,16 @@ type tab struct {
 	net          *netLog
 	logs         *consoleLog
 	lastSnapshot string
-	// The isolated world the agent reads the page in, for one document.
-	worldLoader string
-	worldID     int
-	mouseX      float64
-	mouseY      float64
-	frames      []*frameSess // iframes snapshots reached; a ref's f<k> is frames[k-1]
-	// dialog says what browser dialogs did since the last tool result.
-	dialog string
-	// leaveWarned is when a "Leave site?" was answered Stay; asked again
-	// soon after, the agent leaves. stayed: that happened in this call.
-	leaveWarned time.Time
-	stayed      bool
+	worldLoader  string
+	worldID      int
+	mouseX       float64
+	mouseY       float64
+	frames       []*frameSess
+	dialog       string
+	leaveWarned  time.Time
+	stayed       bool
 }
 
-// For returns the browser of a running profile, starting over when the
-// profile was restarted (a new pipe).
 func (h *Hub) For(profileID string, c Conn) *Browser {
 	h.mu.Lock()
 	b := h.browsers[profileID]
@@ -103,7 +81,6 @@ func (h *Hub) For(profileID string, c Conn) *Browser {
 	return b
 }
 
-// Active lists the profiles being driven now, sorted.
 func (h *Hub) Active() []string {
 	h.mu.Lock()
 	bs := make([]*Browser, 0, len(h.browsers))
@@ -158,7 +135,6 @@ func (h *Hub) report(profileID string, active bool) {
 	}
 }
 
-// touch marks the browser as being driven now.
 func (b *Browser) touch() {
 	b.mu.Lock()
 	was := b.active
@@ -169,8 +145,6 @@ func (b *Browser) touch() {
 	}
 }
 
-// listen files network events under their tab and forgets closed tabs, until
-// the pipe closes; then the hub forgets the browser.
 func (b *Browser) listen(events <-chan cdppipe.Event, cancel func()) {
 	defer cancel()
 	for ev := range events {

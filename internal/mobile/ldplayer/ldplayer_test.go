@@ -91,7 +91,6 @@ func TestTunnelPrefs(t *testing.T) {
 	}
 }
 
-// fakeConsole is ldconsole with instances in memory.
 type fakeConsole struct {
 	mu      sync.Mutex
 	list    []Instance
@@ -172,8 +171,6 @@ func TestCreateNamesTheInstance(t *testing.T) {
 	}
 }
 
-// An instance deleted in LDPlayer, its index then reused: AnyProfile must not
-// drive the other one.
 func TestDeletedOutsideIsGone(t *testing.T) {
 	d, fc := newFake(t)
 	fc.list = []Instance{{Index: 0, Name: "someone-else"}}
@@ -209,7 +206,6 @@ func TestBackupRestoreByName(t *testing.T) {
 }
 
 func TestLocaleRefusesShellCode(t *testing.T) {
-	// No adb is called for values that fail the checks.
 	d, _ := newFake(t)
 	if err := d.locale(context.Background(), adb.Client{Bin: "/nonexistent"}, "UTC; reboot", "en$(id)"); err != nil {
 		t.Fatalf("%v", err)

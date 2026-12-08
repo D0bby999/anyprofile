@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// external-session opens an exact verified candidate through the real launcher.
-// Test profiles only, mock Keychain, optional approved proxy from a private file;
-// never opens the user's data or puts proxy credentials in process arguments.
 package main
 
 import (
@@ -140,8 +137,6 @@ func run(ctx context.Context, app, descriptor, seed, startURL, proxyFile string,
 		return err
 	}
 	defer st.Close()
-	// Never send proxy/auth-bearing errors to a general log. Fixture metadata
-	// contains no URL credential; passwords live only in this process's Memory.
 	log := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	sec := secrets.NewMemory()
 	l := launcher.New(st, sec, dirs, []engine.Engine{eng}, nil, log)
@@ -188,14 +183,12 @@ func run(ctx context.Context, app, descriptor, seed, startURL, proxyFile string,
 		}
 		profileStartURL := startURL
 		if profileStartURL == "about:blank" {
-			profileStartURL = "" // Service intentionally accepts only http(s) start pages.
+			profileStartURL = ""
 		}
 		p, err = svc.CreateProfile(ctx, service.NewProfile{Name: "External proxy audit", Engine: eng.ID(), ProxyID: px.ID, StartURL: profileStartURL})
 		if err != nil {
 			return fmt.Errorf("proxy profile admission failed (details omitted)")
 		}
-		// Identity fields are immutable after insert. Make a separate owned test
-		// fixture before insertion instead of changing the Service-created row.
 		p.ID += "-fixture"
 		p.Serial = 0
 		p.SeedHex, p.EngineVersion, p.CDPNextLaunch = seed, rel.Version, diagnostics
@@ -239,8 +232,6 @@ func run(ctx context.Context, app, descriptor, seed, startURL, proxyFile string,
 		<-ctx.Done()
 		return nil
 	}
-	// A sticky-port check at launch does not prove that a long test window is
-	// stable. Abort rather than silently changing the running profile's identity.
 	ticker := time.NewTicker(3 * time.Minute)
 	defer ticker.Stop()
 	return monitorExit(ctx, ticker.C, verifyExit)

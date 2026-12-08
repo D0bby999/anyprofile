@@ -5,12 +5,10 @@ import { t } from '../i18n'
 import { Icon } from './icons'
 
 type Props = {
-  /** "" means the default engine. */
   value: string
   onChange: (id: string) => void
 }
 
-/** A collapsed "Advanced" area with the engine choice; closed, the default engine is used. */
 export function EngineAdvanced({ value, onChange }: Props) {
   const [open, setOpen] = useState(false)
   const [engines, setEngines] = useState<main.EngineInfo[]>([])

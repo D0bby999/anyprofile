@@ -88,7 +88,7 @@ func TestDownloadResumesAndVerifies(t *testing.T) {
 	defer srv.Close()
 	dir := t.TempDir()
 	dst := filepath.Join(dir, "f")
-	os.WriteFile(dst+".part", body[:1000], 0o600) // an interrupted earlier attempt
+	os.WriteFile(dst+".part", body[:1000], 0o600)
 	var last int64
 	if err := Download(context.Background(), srv.URL, dst, func(d, _ int64) { last = d }); err != nil {
 		t.Fatal(err)

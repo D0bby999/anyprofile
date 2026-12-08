@@ -26,12 +26,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// The page reports, in its own DOM, what a bot check would see: whether a
-// DevTools client enabled Runtime (the stack getter fires when console
-// messages are serialised for one), whether input events were trusted, and
-// whether the viewport changed.
-// Two upload forms: a labelled file input, and YouTube's kind, a button that
-// clicks a hidden input. Each writes what it got into the page.
 const uploadPage = `<!doctype html><title>Upload test</title>
 <label>Video file <input type="file" id="plain" onchange="got('plain', this)"></label>
 <input type="file" id="hidden" multiple style="display:none" onchange="got('hidden', this)">
@@ -84,8 +78,6 @@ func TestAgentDrivesAnyBrowserOverThePipe(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	// Opened for an agent, the browser must never come in front of the app
-	// the user is in, from its launch to the last tool.
 	front, inFront := frontPID(), atomic.Int32{}
 	watching := make(chan struct{})
 	defer close(watching)
@@ -121,7 +113,6 @@ func TestAgentDrivesAnyBrowserOverThePipe(t *testing.T) {
 	if !strings.HasPrefix(tab.URL, srv.URL) {
 		t.Fatalf("current tab = %+v", tab)
 	}
-	// The window settles at launch (a resize or two); the agent must add none.
 	time.Sleep(time.Second)
 	before, _ := b.ReadPage(ctx, "", "", 0, false)
 	resized := regexp.MustCompile(`RESIZE-\d+`).FindString(before)
@@ -151,7 +142,6 @@ func TestAgentDrivesAnyBrowserOverThePipe(t *testing.T) {
 		text, _ := b.ReadPage(ctx, "", "", 0, false)
 		t.Fatalf("%v; page:\n%s", err, text)
 	}
-	// The element below the fold: scrolled into view and clicked there.
 	if _, err := b.Click(ctx, "", ref("button", "Far")); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +181,6 @@ func TestAgentDrivesAnyBrowserOverThePipe(t *testing.T) {
 		}
 	}
 
-	// Uploads: straight into a file input, and through a file chooser.
 	uploads := t.TempDir()
 	os.WriteFile(filepath.Join(uploads, "clip.mp4"), make([]byte, 1234), 0o600)
 	os.WriteFile(filepath.Join(uploads, "thumb.jpg"), make([]byte, 56), 0o600)
@@ -227,7 +216,6 @@ func TestAgentDrivesAnyBrowserOverThePipe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// It answers once the page is there, and its own request is in the log.
 	if !strings.HasSuffix(opened.URL, "/second") {
 		t.Fatalf("open_tab answered before the page: %+v", opened)
 	}
@@ -238,15 +226,13 @@ func TestAgentDrivesAnyBrowserOverThePipe(t *testing.T) {
 	if len(tabs) != 2 || !tabs[0].Current && !tabs[1].Current {
 		t.Fatalf("tabs = %+v", tabs)
 	}
-	// A tab of the one window, as a person opens it: a second window looks
-	// like a second browser.
 	if n := windowCount(ctx, t, c); n != 1 {
 		t.Fatalf("the browser has %d windows after open_tab, want 1", n)
 	}
 	if err := b.CloseTab(ctx, opened.ID); err != nil {
 		t.Fatal(err)
 	}
-	if n := inFront.Load(); n > 2 { // a flicker at launch, before the focus is given back, at most
+	if n := inFront.Load(); n > 2 {
 		t.Errorf("the browser took the focus for %d samples of 20 ms", n)
 	}
 	if got := hub.Active(); len(got) != 1 || got[0] != id {
@@ -254,7 +240,6 @@ func TestAgentDrivesAnyBrowserOverThePipe(t *testing.T) {
 	}
 }
 
-// windowCount counts the browser windows that hold a page.
 func windowCount(ctx context.Context, t *testing.T, c *cdppipe.Conn) int {
 	t.Helper()
 	raw, err := c.Call(ctx, "", "Target.getTargets", nil)

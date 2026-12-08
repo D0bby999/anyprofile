@@ -16,10 +16,6 @@ var (
 	parenRe  = regexp.MustCompile(`\(([^()]{1,160})\)`)
 )
 
-// HealMatch performs fuzzy semantic self-healing against a Web or Mobile
-// snapshot outline when exact Target resolution fails (e.g. "Claim" renamed to
-// "Claim Reward" or minor layout drift). It returns the best candidate only
-// when score >= 0.70 and clearly ahead of the runner-up (margin >= 0.08).
 func HealMatch(outline string, want Target) (Match, float64, bool) {
 	if want.Empty() {
 		return Match{}, 0, false
@@ -102,7 +98,6 @@ func scoreCandidate(role, name, desc, resID, wantRole, wantText string, wantToke
 		}
 	}
 
-	// Combine signals depending on which fields the target specified.
 	switch {
 	case wantID != "" && wantText != "":
 		return clamp01(0.50*idScore + 0.40*textScore + 0.10*max(roleBonus, 0))
@@ -122,7 +117,6 @@ func textSimilarity(wantRaw string, wantTokens []string, candRaw string) float64
 	if wLow == cLow {
 		return 1.0
 	}
-	// Containment (e.g. "Claim" -> "Claim Reward" or "Claim x50").
 	contain := 0.0
 	if strings.Contains(cLow, wLow) || strings.Contains(wLow, cLow) {
 		shortLen := float64(min(len(wLow), len(cLow)))

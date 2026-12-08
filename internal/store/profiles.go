@@ -12,8 +12,6 @@ import (
 	"strings"
 )
 
-// Profile is one browser identity. Engine, PersonaID and SeedHex are fixed at
-// creation: changing them would change the "machine" a logged-in account sees.
 type Profile struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
@@ -29,54 +27,38 @@ type Profile struct {
 	UILocale      string     `json:"uiLocale"`
 	Lat           *float64   `json:"lat"`
 	Lon           *float64   `json:"lon"`
-	// Sites are the platforms the profile holds an account on, each once;
-	// ["other"] when none. The first is the main one.
-	Sites  []string `json:"sites"`
-	Serial int      `json:"serial"`
-	// Accounts are the saved logins, at most one per platform. One whose
-	// platform was removed from Sites stays until the user forgets it.
-	Accounts []Account `json:"accounts"`
-	// Extensions are the library extensions this profile loads.
-	Extensions  []string `json:"extensions"`
-	FPVerdict   string   `json:"fpVerdict"`
-	FPDiff      []string `json:"fpDiff"`
-	FPCheckedAt string   `json:"fpCheckedAt"`
-	// Machine is the emulated machine from the fingerprint baseline, for
-	// example "Apple M4 Pro · 1512×982"; empty before the first measurement.
-	Machine       string   `json:"machine"`
-	StartURL      string   `json:"startUrl"`
-	Notes         string   `json:"notes"`
-	Tags          []string `json:"tags"`
-	CDPNextLaunch bool     `json:"cdpNextLaunch"`
-	Pinned        bool     `json:"pinned"`
-	CreatedAt     string   `json:"createdAt"`
-	UpdatedAt     string   `json:"updatedAt"`
-	LastOpenAt    string   `json:"lastOpenAt"`
-	DeletedAt     string   `json:"deletedAt"`
-	// FolderID is the folder the profile is filed in; "" means unfiled.
-	FolderID string `json:"folderId"`
+	Sites         []string   `json:"sites"`
+	Serial        int        `json:"serial"`
+	Accounts      []Account  `json:"accounts"`
+	Extensions    []string   `json:"extensions"`
+	FPVerdict     string     `json:"fpVerdict"`
+	FPDiff        []string   `json:"fpDiff"`
+	FPCheckedAt   string     `json:"fpCheckedAt"`
+	Machine       string     `json:"machine"`
+	StartURL      string     `json:"startUrl"`
+	Notes         string     `json:"notes"`
+	Tags          []string   `json:"tags"`
+	CDPNextLaunch bool       `json:"cdpNextLaunch"`
+	Pinned        bool       `json:"pinned"`
+	CreatedAt     string     `json:"createdAt"`
+	UpdatedAt     string     `json:"updatedAt"`
+	LastOpenAt    string     `json:"lastOpenAt"`
+	DeletedAt     string     `json:"deletedAt"`
+	FolderID      string     `json:"folderId"`
 }
 
-// EngineMeta holds what an engine pins at creation. Zero values mean "not pinned".
 type EngineMeta struct {
-	HWC    int `json:"hwc,omitempty"`    // navigator.hardwareConcurrency
-	MemGiB int `json:"memGiB,omitempty"` // installed memory in GiB
-	// CanvasNoise pins the engine's profile-seeded canvas/WebGL readback noise
-	// (patch 0120) for this profile. Off unless the profile was created after
-	// the canvas policy approved it, so an existing profile keeps its pixels.
+	HWC         int  `json:"hwc,omitempty"`
+	MemGiB      int  `json:"memGiB,omitempty"`
 	CanvasNoise bool `json:"canvasNoise,omitempty"`
 }
 
-// ProfileFilter narrows ListProfiles.
 type ProfileFilter struct {
-	Query   string `json:"query"` // substring of the name, case-insensitive
-	Tag     string `json:"tag"`
-	Trashed bool   `json:"trashed"` // list the trash instead of live profiles
-	// Limit and Offset page the result; Limit 0 means the whole list.
-	Limit  int `json:"limit"`
-	Offset int `json:"offset"`
-	// FolderID narrows to one folder; Unfiled narrows to profiles with
-	// no folder. Both empty means folders do not narrow the list.
+	Query    string `json:"query"`
+	Tag      string `json:"tag"`
+	Trashed  bool   `json:"trashed"`
+	Limit    int    `json:"limit"`
+	Offset   int    `json:"offset"`
 	FolderID string `json:"folderId"`
 	Unfiled  bool   `json:"unfiled"`
 }
@@ -112,7 +94,6 @@ func scanProfile(row interface{ Scan(...any) error }) (Profile, error) {
 	if err := json.Unmarshal([]byte(fpDiff), &p.FPDiff); err != nil {
 		return p, fmt.Errorf("profile %s fp_diff: %w", p.ID, err)
 	}
-	// An empty or broken value reads as "nothing pinned".
 	_ = json.Unmarshal([]byte(meta), &p.EngineMeta)
 	p.Machine = machineLabel(baseline)
 	return p, nil
@@ -126,8 +107,6 @@ func tagsJSON(tags []string) string {
 	return string(b)
 }
 
-// machineLabel turns a fingerprint baseline into "GPU · width×height". An
-// ANGLE renderer string is cut to the GPU name after "Renderer: ".
 func machineLabel(baselineJSON string) string {
 	var b struct {
 		WebGLRenderer string `json:"webglRenderer"`
@@ -159,7 +138,6 @@ func nullStr(s string) any {
 	return s
 }
 
-// StartURLs splits StartURL, which holds one URL per line.
 func (p Profile) StartURLs() []string {
 	var out []string
 	for _, l := range strings.Split(p.StartURL, "\n") {
@@ -189,7 +167,6 @@ func (s *Store) CreateProfile(p *Profile) error {
 	return s.db.QueryRow(`SELECT serial FROM profiles WHERE id = ?`, p.ID).Scan(&p.Serial)
 }
 
-// ProfileCount counts every profile, trashed ones included.
 func (s *Store) ProfileCount() (int, error) {
 	var n int
 	err := s.db.QueryRow(`SELECT COUNT(*) FROM profiles`).Scan(&n)
@@ -210,8 +187,6 @@ func (s *Store) GetProfile(id string) (Profile, error) {
 	return p, err
 }
 
-// UpdateProfile saves the editable fields. It refuses to change the identity
-// (engine, persona, seed, platform) fixed at creation.
 func (s *Store) UpdateProfile(p Profile) error {
 	cur, err := s.GetProfile(p.ID)
 	if err != nil {
@@ -229,13 +204,11 @@ func (s *Store) UpdateProfile(p Profile) error {
 	return err
 }
 
-// SetEngineVersion moves a profile to another version of its engine.
 func (s *Store) SetEngineVersion(id, version string) error {
 	res, err := s.db.Exec(`UPDATE profiles SET engine_version = ?, updated_at = ? WHERE id = ?`, version, now(), id)
 	return affected(res, err)
 }
 
-// FingerprintBaseline returns the stored baseline sample (JSON), or "".
 func (s *Store) FingerprintBaseline(id string) (string, error) {
 	var v string
 	err := s.db.QueryRow(`SELECT fp_baseline FROM profiles WHERE id = ?`, id).Scan(&v)
@@ -245,9 +218,6 @@ func (s *Store) FingerprintBaseline(id string) (string, error) {
 	return v, err
 }
 
-// SaveFingerprint stores a measurement. An empty baseline keeps the old one;
-// an empty last sample also keeps the old one (an unchecked run overwrites
-// nothing).
 func (s *Store) SaveFingerprint(id, baseline, last, verdict string, diff []string) error {
 	if diff == nil {
 		diff = []string{}
@@ -261,15 +231,12 @@ func (s *Store) SaveFingerprint(id, baseline, last, verdict string, diff []strin
 	return err
 }
 
-// ResetFingerprint clears the baseline, last sample and verdict.
 func (s *Store) ResetFingerprint(id string) error {
 	res, err := s.db.Exec(`UPDATE profiles SET fp_baseline = '', fp_last = '', fp_verdict = '',
 		fp_diff = '[]', fp_checked_at = '' WHERE id = ?`, id)
 	return affected(res, err)
 }
 
-// profileWhere builds the WHERE clause shared by ListProfiles and
-// CountProfiles, so a page and its total can never disagree.
 func profileWhere(f ProfileFilter) (string, []any) {
 	where := []string{"deleted_at IS NULL"}
 	if f.Trashed {
@@ -277,7 +244,6 @@ func profileWhere(f ProfileFilter) (string, []any) {
 	}
 	var args []any
 	if q := strings.TrimSpace(f.Query); q != "" {
-		// "#12" is the table number; anything else matches name, login, notes or a tag.
 		if n, err := strconv.Atoi(strings.TrimPrefix(q, "#")); err == nil && strings.HasPrefix(q, "#") {
 			where = append(where, "serial = ?")
 			args = append(args, n)
@@ -300,7 +266,6 @@ func profileWhere(f ProfileFilter) (string, []any) {
 	return strings.Join(where, " AND "), args
 }
 
-// CountProfiles counts the profiles a filter matches, ignoring paging.
 func (s *Store) CountProfiles(f ProfileFilter) (int, error) {
 	where, args := profileWhere(f)
 	var n int
@@ -365,7 +330,6 @@ func (s *Store) setDeleted(id string, at any) error {
 	return affected(res, err)
 }
 
-// Purge removes the row; the caller removes the profile directory and Keychain item.
 func (s *Store) Purge(id string) error {
 	res, err := s.db.Exec(`DELETE FROM profiles WHERE id = ?`, id)
 	return affected(res, err)
@@ -386,8 +350,6 @@ func affected(res sql.Result, err error) error {
 	return nil
 }
 
-// normalSites drops blanks and repeats, and "other" beside a real platform;
-// nothing left reads as ["other"].
 func normalSites(ids []string) []string {
 	var out []string
 	for _, id := range ids {

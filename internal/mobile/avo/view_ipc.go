@@ -18,10 +18,8 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
-// ViewBadge is shown on the right side of an anyprofile-view window titlebar.
 type ViewBadge = mobile.ViewBadge
 
-// ViewInputEvent is emitted by a Master anyprofile-view window during Sync.
 type ViewInputEvent = mobile.ViewInputEvent
 
 type viewEvent struct {
@@ -44,8 +42,6 @@ type syncRoleState struct {
 	count int
 }
 
-// viewIPC owns the per-window Unix socket server used to send zero-flicker
-// commands to anyprofile-view and receive focus/input events back.
 type viewIPC struct {
 	path   string
 	ln     net.Listener
@@ -148,22 +144,18 @@ func (v *viewIPC) close() {
 	_ = os.Remove(v.path)
 }
 
-// SetFocusAudio enables or disables MuMu-style auto-mute for background phones.
 func (d *Driver) SetFocusAudio(on bool) {
 	d.mu.Lock()
 	d.focusAudio = on
 	d.mu.Unlock()
 }
 
-// FocusAudio reports whether background phones auto-mute when another phone focuses.
 func (d *Driver) FocusAudio() bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.focusAudio
 }
 
-// SetEcoFPS switches all open phone viewports between Normal (uncapped/15fps)
-// and Eco (30fps/10fps) frame rate limits immediately.
 func (d *Driver) SetEcoFPS(eco bool) {
 	if eco {
 		d.SetPerfMode("eco")
@@ -172,8 +164,6 @@ func (d *Driver) SetEcoFPS(eco bool) {
 	}
 }
 
-// SetPerfMode switches every open viewport between "normal" (60-120/15fps),
-// "eco" (30/10fps), and "afk" (15/5/1fps + Keep-Alive).
 func (d *Driver) SetPerfMode(mode string) {
 	switch mode {
 	case "eco", "afk":
@@ -222,8 +212,6 @@ func (d *Driver) fpsLimitsLocked() (fg, bg, hidden int, afk bool) {
 	}
 }
 
-// SetKeepRunning marks a device to stay alive at 1 FPS (never pausing vCPUs)
-// when its window is closed or hidden.
 func (d *Driver) SetKeepRunning(deviceID string, on bool) {
 	d.mu.Lock()
 	if d.keepRunning == nil {
@@ -252,8 +240,6 @@ func (d *Driver) SetKeepRunning(deviceID string, on bool) {
 	}
 }
 
-// HideToAFK sends a running device to background AFK farming: hides its window,
-// mutes audio, drops rendering to 1 FPS, and keeps vCPUs alive.
 func (d *Driver) HideToAFK(ctx context.Context, dev mobile.Device) error {
 	p := d.proc(dev.ID)
 	if p == nil {
@@ -277,7 +263,6 @@ func (d *Driver) HideToAFK(ctx context.Context, dev mobile.Device) error {
 	return nil
 }
 
-// SetViewStateHandler registers a callback for orientation and afk-background events.
 func (d *Driver) SetViewStateHandler(fn func(deviceID, ev string, landscape bool)) {
 	d.mu.Lock()
 	d.onViewState = fn
@@ -295,7 +280,6 @@ func (d *Driver) effectiveDimsLocked(dev mobile.Device, saved vm.WindowState, ha
 	return w, h
 }
 
-// DisplayDims reports the device's current effective width, height, and orientation.
 func (d *Driver) DisplayDims(dev mobile.Device) (w, h int, landscape bool) {
 	saved, ok := d.loadWindow(dev)
 	d.mu.Lock()
@@ -304,8 +288,6 @@ func (d *Driver) DisplayDims(dev mobile.Device) (w, h int, landscape bool) {
 	return w, h, w > h
 }
 
-// SetDisplayOrientation switches a running device cleanly to landscape or portrait
-// by resizing both virtio-gpu scanout (display 0) and Android user_rotation.
 func (d *Driver) SetDisplayOrientation(ctx context.Context, dev mobile.Device, landscape bool) error {
 	p := d.proc(dev.ID)
 	if p == nil {
@@ -350,8 +332,6 @@ func (d *Driver) SetDisplayOrientation(ctx context.Context, dev mobile.Device, l
 	return err
 }
 
-// SetDisplayAutoOrientation unlocks Android auto-rotation so the window
-// automatically follows each foreground app's preferred orientation (MuMu-style).
 func (d *Driver) SetDisplayAutoOrientation(ctx context.Context, dev mobile.Device) error {
 	p := d.proc(dev.ID)
 	if p == nil {
@@ -373,14 +353,12 @@ func (d *Driver) SetDisplayAutoOrientation(ctx context.Context, dev mobile.Devic
 	return err
 }
 
-// RotateDisplay toggles between portrait and landscape on a running device.
 func (d *Driver) RotateDisplay(ctx context.Context, dev mobile.Device) (bool, error) {
 	_, _, curLandscape := d.DisplayDims(dev)
 	next := !curLandscape
 	return next, d.SetDisplayOrientation(ctx, dev, next)
 }
 
-// SetBadge updates the proxy/country status badge shown in the phone's titlebar.
 func (d *Driver) SetBadge(deviceID string, b ViewBadge) {
 	d.mu.Lock()
 	if d.badges == nil {
@@ -402,8 +380,6 @@ func (d *Driver) SetBadge(deviceID string, b ViewBadge) {
 	}
 }
 
-// SetSyncRole marks a phone window as "master", "follower", or "none" so the
-// Master viewport forwards live touch/key input and displays a sync pill.
 func (d *Driver) SetSyncRole(deviceID, role string, count int) {
 	d.mu.Lock()
 	if d.syncRoles == nil {
@@ -425,16 +401,12 @@ func (d *Driver) SetSyncRole(deviceID, role string, count int) {
 	}
 }
 
-// SetMasterInputHandler registers the callback invoked whenever a Master
-// viewport emits a touch, scroll, key, or text event during Sync.
 func (d *Driver) SetMasterInputHandler(fn func(deviceID string, ev ViewInputEvent)) {
 	d.mu.Lock()
 	d.onMasterInput = fn
 	d.mu.Unlock()
 }
 
-// SendControlCommands sends one or more raw avo-vmm control.sock commands
-// (e.g. "touch 0 1:16000:16000", "key 158 1") directly to a running VM.
 func (d *Driver) SendControlCommands(ctx context.Context, deviceID string, cmds ...string) error {
 	p := d.proc(deviceID)
 	if p == nil {
@@ -448,8 +420,6 @@ func (d *Driver) SendControlCommands(ctx context.Context, deviceID string, cmds 
 	return nil
 }
 
-// ToggleAllWindowsVisible implements the Boss Key (Cmd+Shift+B): hides or shows
-// every open phone window instantly without stopping the underlying VMs.
 func (d *Driver) ToggleAllWindowsVisible() bool {
 	d.mu.Lock()
 	d.windowsHidden = !d.windowsHidden
@@ -468,8 +438,6 @@ func (d *Driver) ToggleAllWindowsVisible() bool {
 	return visible
 }
 
-// ToggleAllMuted implements the global Mute-All hotkey (Cmd+Shift+M): mutes
-// every running phone if any is unmuted, otherwise unmutes them all.
 func (d *Driver) ToggleAllMuted(ctx context.Context) bool {
 	d.mu.Lock()
 	type item struct {

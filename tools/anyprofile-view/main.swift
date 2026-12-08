@@ -844,11 +844,6 @@ final class ViewportView: NSView {
         return (lx, ly)
     }
 
-    private func touchCoords(for event: NSEvent) -> (Int, Int) {
-        let (nx, ny) = normalizedCoords(for: event)
-        return (Int(nx * 32767.0), Int(ny * 32767.0))
-    }
-
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         touching = true

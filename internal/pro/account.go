@@ -13,8 +13,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// Account tokens are short-lived access plus rotating refresh tokens. They
-// live in the desktop vault, never in SQLite.
 type AccountTokens struct {
 	AccessToken      string `json:"access_token"`
 	RefreshToken     string `json:"refresh_token"`
@@ -89,7 +87,6 @@ func (c Client) doAccount(ctx context.Context, method, path, token string, in, o
 	return res.StatusCode, nil
 }
 
-// ExchangeTicket trades the browser callback ticket for account tokens.
 func (c Client) ExchangeTicket(ctx context.Context, ticket, verifier, installID string) (AccountTokens, Account, error) {
 	var out struct {
 		Tokens  AccountTokens `json:"tokens"`
@@ -146,7 +143,6 @@ func (c Client) AccountRemoveDevice(ctx context.Context, access, installID strin
 	return err
 }
 
-// AccountPortal returns the Stripe billing portal URL for the signed-in account.
 func (c Client) AccountPortal(ctx context.Context, access string) (string, error) {
 	var out struct {
 		URL string `json:"url"`

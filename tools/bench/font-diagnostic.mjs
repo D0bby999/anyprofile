@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Owned headed font diagnostics only; no user profiles, proxy or Runtime.enable in minimal mode.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
@@ -18,8 +17,6 @@ export function fingerprintObservation(entry) {
     tampering: s.tampering, antiDetectBrowser: s.tampering_details.anti_detect_browser };
 }
 
-// Strictly parse the server-response section, never the demo's marketing scores.
-// Time bounds must come from the owned navigation ledger, not the response itself.
 export function fingerprintServerObservation(text, { startedAt, finishedAt, expectedEventId } = {}) {
   const inconclusive = reason => ({ status: 'INCONCLUSIVE', reason });
   if (typeof text !== 'string') return inconclusive('Missing server response text');
@@ -65,8 +62,6 @@ export function parseFontReport(text) {
   });
 }
 
-// Runs only inside our disposable page. Multiple fallback canvas widths are an
-// independent technique, not equivalent to BrowserLeaks' DOM offset dimensions.
 export async function localFontProbe(names) {
   await document.fonts.ready;
   const canvas = document.createElement('canvas');

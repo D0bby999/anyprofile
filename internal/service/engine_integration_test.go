@@ -25,11 +25,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// TestCreateProfileComposesWithTheRealEngine runs the whole app path: profile
-// creation asks the installed engine what each seed composes, pins a machine
-// this host can serve, and the stored seed still composes in full afterwards.
-// realEngineService builds the service over the real installed candidate, with
-// the release hashes computed from the app itself so any extracted build works.
 func realEngineService(t *testing.T) (*Service, string, string) {
 	app := os.Getenv("ANYPROFILE_TEST_ANYBROWSER_APP")
 	root := t.TempDir()
@@ -90,7 +85,6 @@ func TestCreateProfileComposesWithTheRealEngine(t *testing.T) {
 	if p.EngineVersion != version {
 		t.Fatalf("version = %q, want %q", p.EngineVersion, version)
 	}
-	// The seed stored with the profile must still compose in full on its own.
 	dir, err := os.MkdirTemp("", "compose-explain-")
 	if err != nil {
 		t.Fatal(err)
@@ -125,9 +119,6 @@ func sha256File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// TestCreateProfilesBulkComposesWithTheRealEngine checks the bulk path: every
-// profile asks the engine for its own servable seed, the seeds differ, and the
-// run stays quick enough for the UI.
 func TestCreateProfilesBulkComposesWithTheRealEngine(t *testing.T) {
 	s, _, _ := realEngineService(t)
 	started := time.Now()

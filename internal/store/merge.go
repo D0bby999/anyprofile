@@ -10,25 +10,21 @@ import (
 	"strings"
 )
 
-// CopyTo writes a consistent copy of the database to path (a new file).
 func (s *Store) CopyTo(path string) error {
 	_, err := s.db.Exec(`VACUUM INTO ?`, path)
 	return err
 }
 
-// ErrNewerDatabase: the other database was made by a newer AnyProfile.
 var ErrNewerDatabase = errors.New("the database is from a newer version of AnyProfile")
 
-// MergedAccount is an account Merge added; its secrets are under SecretKey.
 type MergedAccount struct {
 	SecretKey string
 	Password  bool
 	TOTP      bool
 }
 
-// MergeResult is what Merge added, and how much was already here.
 type MergeResult struct {
-	Profiles   []string // ids
+	Profiles   []string
 	Proxies    []string
 	Extensions []string
 	Sites      []string
@@ -36,19 +32,10 @@ type MergeResult struct {
 	Folders    []string
 	Templates  []string
 
-	ProfilesHere int // in both databases: left as they are here
+	ProfilesHere int
 	ProxiesHere  int
 }
 
-// Merge adds what the database at path has and this one does not: proxies,
-// profiles with their accounts and extensions, custom platforms, extensions,
-// and portable preferences not yet set here. Nothing here is changed or
-// removed. Added profiles get the next serial numbers. Sessions and snapshots
-// stay behind: they belong to the computer they were made on.
-//
-// The other database must be at this one's schema (Open migrates it).
-// beforeCommit runs inside the transaction with what is about to be added;
-// an error from it adds nothing.
 func (s *Store) Merge(ctx context.Context, path string, beforeCommit func(MergeResult) error) (MergeResult, error) {
 	var res MergeResult
 	conn, err := s.db.Conn(ctx)
@@ -70,9 +57,6 @@ func (s *Store) Merge(ctx context.Context, path string, beforeCommit func(MergeR
 	if theirs > mine {
 		return res, ErrNewerDatabase
 	}
-	// Apostate is an explicit engine from schema 22 onward. Earlier backups
-	// can contain unverified legacy identities: reject them before copying
-	// any files or secrets, but allow backups made with the new option.
 	if theirs < 22 {
 		var legacy int
 		if err := conn.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM bak.profiles WHERE engine = 'apostate' OR persona_id IN ('apostate-macos', 'apostate-windows')) + (SELECT COUNT(*) FROM bak.templates WHERE engine = 'apostate')`).Scan(&legacy); err != nil {
@@ -133,8 +117,6 @@ func (s *Store) Merge(ctx context.Context, path string, beforeCommit func(MergeR
 		return res, fmt.Errorf("merge settings: %w", err)
 	}
 
-	// Profiles one by one: each takes the next serial, and brings its accounts
-	// and extensions.
 	res.Profiles, err = strs(ctx, tx, `SELECT id FROM bak.profiles WHERE id NOT IN (SELECT id FROM main.profiles) ORDER BY serial`)
 	if err != nil {
 		return res, err
@@ -190,7 +172,6 @@ func (s *Store) Merge(ctx context.Context, path string, beforeCommit func(MergeR
 	return res, tx.Commit()
 }
 
-// AccountKeys lists every account's secret key and what it holds.
 func (s *Store) AccountKeys() ([]MergedAccount, error) {
 	rows, err := s.db.Query(`SELECT secret_key, has_password, has_totp FROM accounts`)
 	if err != nil {
@@ -208,8 +189,6 @@ func (s *Store) AccountKeys() ([]MergedAccount, error) {
 	return out, rows.Err()
 }
 
-// sharedCols lists, comma separated, the columns table has in both
-// databases, but those in except.
 func sharedCols(ctx context.Context, tx *sql.Tx, table string, except ...string) (string, error) {
 	mine, err := strs(ctx, tx, `SELECT name FROM pragma_table_info(?, 'main')`, table)
 	if err != nil {

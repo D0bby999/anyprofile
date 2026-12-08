@@ -2,8 +2,6 @@
 
 package store
 
-// Launch records a running browser so the app can adopt it after a restart.
-// PIDStartTime guards against a recycled pid.
 type Launch struct {
 	ProfileID    string
 	PID          int

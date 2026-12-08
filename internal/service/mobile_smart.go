@@ -26,7 +26,6 @@ type followerGesture struct {
 	dy    float64
 }
 
-// MobilePerfMode returns the active mobile performance tier: "normal", "eco", or "afk".
 func (s *Service) MobilePerfMode() string {
 	if v, err := s.Store.GetSetting(mobilePerfModeKey); err == nil {
 		switch v {
@@ -40,7 +39,6 @@ func (s *Service) MobilePerfMode() string {
 	return "normal"
 }
 
-// SetMobilePerfMode switches all open mobile viewports between "normal", "eco", and "afk".
 func (s *Service) SetMobilePerfMode(mode string) error {
 	switch mode {
 	case "normal", "eco", "afk":
@@ -56,7 +54,6 @@ func (s *Service) SetMobilePerfMode(mode string) error {
 	}
 	_ = s.Store.SetSetting(mobileEcoModeKey, ecoVal)
 	if mode == "afk" {
-		// Cancel any pending idle freeze timers so AFK games never disconnect.
 		s.pauseMu.Lock()
 		for id, t := range s.pauseTimers {
 			if t != nil {
@@ -79,13 +76,10 @@ func (s *Service) SetMobilePerfMode(mode string) error {
 	return nil
 }
 
-// MobileEcoMode reports whether Multi-instance Eco or AFK Farm Mode is enabled.
 func (s *Service) MobileEcoMode() bool {
 	return s.MobilePerfMode() != "normal"
 }
 
-// SetMobileEcoMode toggles Multi-instance Eco Mode and pushes updated FPS caps
-// to every currently open phone viewport.
 func (s *Service) SetMobileEcoMode(on bool) error {
 	if on {
 		return s.SetMobilePerfMode("eco")
@@ -93,7 +87,6 @@ func (s *Service) SetMobileEcoMode(on bool) error {
 	return s.SetMobilePerfMode("normal")
 }
 
-// MobileKeepAlive reports whether id must stay awake (never vCPU-frozen while idle).
 func (s *Service) MobileKeepAlive(id string) bool {
 	if s.MobilePerfMode() == "afk" {
 		return true
@@ -103,7 +96,6 @@ func (s *Service) MobileKeepAlive(id string) bool {
 	return s.afkKeepAlive[id]
 }
 
-// SetMobileKeepAlive enables or disables AFK Keep-Alive for one device.
 func (s *Service) SetMobileKeepAlive(id string, on bool) {
 	s.smartMu.Lock()
 	if s.afkKeepAlive == nil {
@@ -139,7 +131,6 @@ func (s *Service) setMobileAFKBackground(id string, on bool) {
 	s.smartMu.Unlock()
 }
 
-// MobileAFKBackground reports whether id is currently farming in background (window hidden, 1 FPS).
 func (s *Service) MobileAFKBackground(id string) bool {
 	s.smartMu.Lock()
 	defer s.smartMu.Unlock()
@@ -158,8 +149,6 @@ func (s *Service) countAFKBackground() int {
 	return n
 }
 
-// MobileFocusAudio reports whether background phones auto-mute on focus change.
-// Unset defaults to true.
 func (s *Service) MobileFocusAudio() bool {
 	v, err := s.Store.GetSetting(mobileFocusAudioKey)
 	if err != nil {
@@ -168,7 +157,6 @@ func (s *Service) MobileFocusAudio() bool {
 	return v != "0"
 }
 
-// SetMobileFocusAudio enables or disables MuMu-style Focus Audio auto-muting.
 func (s *Service) SetMobileFocusAudio(on bool) error {
 	v := "0"
 	if on {
@@ -186,8 +174,6 @@ func (s *Service) SetMobileFocusAudio(on bool) error {
 	return nil
 }
 
-// MobileHotkeysEnabled reports whether global macOS mobile hotkeys are active.
-// Unset defaults to true.
 func (s *Service) MobileHotkeysEnabled() bool {
 	v, err := s.Store.GetSetting(mobileHotkeysKey)
 	if err != nil {
@@ -196,7 +182,6 @@ func (s *Service) MobileHotkeysEnabled() bool {
 	return v != "0"
 }
 
-// SetMobileHotkeysEnabled turns global mobile hotkeys (Cmd+Shift+A/M/B) on or off.
 func (s *Service) SetMobileHotkeysEnabled(ctx context.Context, on bool) error {
 	v := "0"
 	if on {
@@ -210,8 +195,6 @@ func (s *Service) SetMobileHotkeysEnabled(ctx context.Context, on bool) error {
 	return nil
 }
 
-// MobileHostStats returns live host RAM, CPU, running count, and how many more
-// mobile instances the machine can safely open without heavy swapping.
 func (s *Service) MobileHostStats() mobile.HostStats {
 	totalB, usedB, availB, _ := mobile.HostMemory()
 	perf := s.MobilePerfMode()
@@ -252,8 +235,6 @@ func (s *Service) MobileHostStats() mobile.HostStats {
 	}
 }
 
-// InitMobileRuntimeHooks applies persisted PerfMode/FocusAudio/Hotkey settings and
-// connects Master-Window Sync + viewport state forwarding from native viewports.
 func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 	if s.Mobile == nil {
 		return
@@ -293,15 +274,12 @@ func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 				s.SetMobileKeepAlive(devID, true)
 				s.setMobileAFKBackground(devID, true)
 			case "window-close":
-				// Closing a Mobile window directly shuts the VM down completely
-				// (users click the dedicated Background/AFK rail button to keep running).
 				s.SetMobileKeepAlive(devID, false)
 				s.setMobileAFKBackground(devID, false)
 				go func() {
 					stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 					defer cancel()
 					if err := s.StopMobileDevice(stopCtx, devID); err == mobile.ErrBusy {
-						// Closed while still booting: stop the underlying VMM directly so boot aborts cleanly.
 						if d, derr := s.Store.GetMobileDevice(devID); derr == nil {
 							_ = drv.Stop(stopCtx, mobileDevice(d))
 						}
@@ -315,7 +293,6 @@ func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 	s.applyMobileHotkeys(ctx, s.MobileHotkeysEnabled())
 }
 
-// ShutdownMobileRuntimeHooks unregisters global hotkeys on app exit.
 func (s *Service) ShutdownMobileRuntimeHooks() {
 	if s.Mobile == nil {
 		return
@@ -414,9 +391,6 @@ func (s *Service) clearMobileSyncRoles(masterID string, followers []string) {
 	}
 }
 
-// handleMasterViewInput forwards live touch, scroll, key, and text events from
-// the Master anyprofile-view window to all Sync Followers with anti-detect
-// jitter (50..250ms delay + small coordinate offset) directly via control.sock.
 func (s *Service) handleMasterViewInput(ctx context.Context, masterID string, ev mobile.ViewInputEvent) {
 	st := s.syncHub().Status()
 	if !st.Active || st.MasterID != masterID || len(st.Followers) == 0 {
@@ -458,7 +432,6 @@ func (s *Service) handleMasterViewInput(ctx context.Context, masterID string, ev
 		if px <= 0 {
 			px = 5
 		}
-		// Normalize ±px against ~1080 reference dimension so jitter is subtle & safe.
 		dx := float64(rand.IntN(2*px+1)-px) / 1080.0
 		dy := float64(rand.IntN(2*px+1)-px) / 1920.0
 		return dx, dy

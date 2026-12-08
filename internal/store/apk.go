@@ -9,7 +9,6 @@ import (
 	"time"
 )
 
-// MobileAPK is one standalone Android app added through AnyProfile's Pro APK tab.
 type MobileAPK struct {
 	Package        string   `json:"package"`
 	Label          string   `json:"label"`

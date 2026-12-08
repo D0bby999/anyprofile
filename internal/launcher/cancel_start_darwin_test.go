@@ -26,8 +26,6 @@ type cancelSpawnEngine struct {
 }
 
 func (e cancelSpawnEngine) BuildLaunch(context.Context, store.Profile, engine.Runtime) (engine.LaunchSpec, error) {
-	// Deliberately never creates SingletonLock, so cancellation happens after
-	// spawn but before startup completes. The child tests process-group cleanup.
 	return engine.LaunchSpec{Binary: "/bin/sh", Args: []string{"-c", `echo $$ > "$1"; sleep 30 & echo $! > "$2"; wait`, "startup-test", e.pidFile, e.pidFile + ".child"}}, nil
 }
 

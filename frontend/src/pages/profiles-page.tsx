@@ -35,10 +35,7 @@ type Props = {
   onNeedEngine: () => void
   onClearView: () => void
   onView: (v: View) => void
-  /** Opens Settings, where an available update is installed. */
-  /** Opens Settings, at a block when given its element id. */
   onOpenSettings: (id?: string) => void
-  /** The profile whose details drawer is open; App owns it so ⌘K can open one. */
   activeId: string | null
   setActiveId: (id: string | null | ((cur: string | null) => string | null)) => void
 }
@@ -61,7 +58,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
   const [prefs, setPrefs] = useState<TablePrefs>(readTablePrefs)
   const changePrefs = (p: TablePrefs) => { setPrefs(p); writeTablePrefs(p) }
   const [sort, setSort] = useState<Sort>({ key: 'no', desc: false })
-  // The order just dragged, until the list loads it back (it also wins after).
   const [order, setOrder] = useState<Map<string, number> | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [duplicating, setDuplicating] = useState<service.ProfileRow | null>(null)
@@ -74,7 +70,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
     const action = errorCode(e) === 'engine_missing' ? { label: t.profiles.installEngine, run: onNeedEngine } : undefined
     toast.error(errorText(e), action)
   }
-  // Load and launch failures arrive through useProfiles; report each once.
   useEffect(() => {
     if (!error) return
     showError(error)
@@ -87,14 +82,11 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
     const matches = (r: service.ProfileRow) => serial ? String(r.serial) === serial
       : [r.name, ...(r.accounts ?? []).map((a) => a.login), r.notes, r.proxyExitIp, ...r.sites.map((id) => siteById(sites, id).name), ...r.tags].some((x) => fold(x ?? '').includes(q))
     const out = rows.filter((r) => inView(r, view) && (!q || matches(r)))
-    // # is the order the user dragged the rows into; rows never dragged follow, by serial.
     const key = (r: service.ProfileRow) =>
       sort.key === 'name' ? r.name.toLowerCase() : sort.key === 'lastOpen' ? r.lastOpenAt || '' : String(rank(r, order)).padStart(12, '0')
-    // Pinned profiles stay on top whatever the sort.
     out.sort((a, b) => Number(b.pinned) - Number(a.pinned) || key(a).localeCompare(key(b), language) * (sort.desc ? -1 : 1))
     return out
   }, [rows, sites, view, query, sort, order])
-  // Rows are dragged in the # order only: in another, where they land would not stay.
   const reorder = sort.key === 'no' && !sort.desc ? (shown: string[]) => {
     const whole = [...rows].sort((a, b) => rank(a, order) - rank(b, order)).map((r) => r.id)
     const next = mergeOrder(whole, shown)
@@ -116,10 +108,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
     const errs = Object.values((await fn([...selected])) ?? {})
     if (errs.length) showError(errs[0])
   })
-  // Opening one shows it; opening several leaves them tiled behind the app and
-  // says so, because nothing on screen jumps when they open. Past six, the
-  // grid is skipped (the panes would be too small), so the toast offers the
-  // arrange command instead of pretending they were laid out.
   const openSelected = () => run(async () => {
     const ids = [...selected]
     const errs = Object.values((await Api.StartProfiles(ids)) ?? {})
@@ -142,8 +130,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
   }
   const toggleAll = () => setSelected((cur) => (visible.every((r) => cur.has(r.id)) ? new Set() : new Set(visible.map((r) => r.id))))
   const active = activeId ? rows.find((r) => r.id === activeId) ?? null : null
-  // A profile that left the list (trashed, purged) closes the drawer. One that
-  // is not in it yet (just created, the list still loading) keeps it open.
   const wasListed = useRef(false)
   useEffect(() => {
     const listed = !!activeId && rows.some((r) => r.id === activeId)
@@ -152,9 +138,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
   }, [rows, activeId])
   const select = (id: string) => setActiveId((cur) => (cur === id ? null : id))
 
-  // Keyboard: arrows move a cursor row (and the drawer with it), Enter opens
-  // the details, ⌘Enter the browser, Space selects, ⌘A selects all, Escape
-  // closes the drawer, then clears the selection.
   const [cursorId, setCursorId] = useState<string | null>(null)
   const cursor = activeId ?? cursorId
   const keys = useRef({ visible, cursor, activeId, selected })
@@ -171,7 +154,7 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
       if (keys.current.activeId) setActiveId(null)
       else setSelected(new Set())
     } },
-  ]), []) // the handlers read keys.current, so one registration is enough
+  ]), [])
   const move = (step: number) => {
     const { visible: v, cursor: c, activeId: open } = keys.current
     const i = c ? v.findIndex((r) => r.id === c) : -1
@@ -191,7 +174,6 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
   const windowedCount = rows.filter((r) => r.state === 'running' && r.mode !== 'agent').length
   const arrange = () => { Api.ArrangeWindows().then((n) => toast.success(t.profiles.arranged(n))).catch(showError) }
   const attentionCount = rows.filter(needsAttention).length
-  // The status bar filters by state; a second click shows everything again.
   const statusFilter = (v: View) => () => (view === v ? onClearView() : onView(v))
   const filtered = query || view !== 'all'
   const filterLabel = view === 'all' ? '' : view === 'running' ? t.filters.running : view === 'attention' ? t.filters.attention

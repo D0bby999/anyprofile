@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Proxy providers (Buy proxies) and creator tools (the Creator tools page). The list and the
-// logos ship with the app: fetching either would be a request that docs/privacy-and-terms.md
-// does not allow. Links open in the default browser, never in a profile.
 
 export type PartnerKind = 'proxy' | 'tool'
 export type ProxyType = 'residential' | 'isp' | 'mobile' | 'datacenter'
@@ -12,15 +9,10 @@ export type Partner = {
   name: string
   kind: PartnerKind
   url: string
-  /** The partner's Vietnamese page, when it has one. */
   urlVi?: string
-  /** Our own products: their links carry UTM tags so the visits can be counted there. */
   own?: boolean
-  /** Highlighted editorial recommendation at the top of the list. */
   recommended?: boolean
-  /** Proxy providers: what they sell. */
   types?: ProxyType[]
-  /** Creator tools: the section they sit in. */
   group?: ToolGroup
   openSource?: boolean
 }
@@ -28,10 +20,6 @@ export type Partner = {
 export const proxyTypes: ProxyType[] = ['residential', 'isp', 'mobile', 'datacenter']
 export const toolGroups: ToolGroup[] = ['publish', 'video', 'record', 'audio', 'image', 'craft']
 
-// Quality-first recommendation order, reviewed 2026-11-05: public infrastructure tests,
-// reliability, coverage and support before price; less-evidenced options and specialists follow.
-// This is an editorial recommendation, not our own benchmark or an affiliate payout ranking.
-// SOAX, Massive and Froxy link to their home pages until their referral links arrive.
 const all = ['residential', 'isp', 'mobile', 'datacenter'] satisfies ProxyType[]
 export const partners: Partner[] = [
   { id: 'oxylabs', name: 'Oxylabs', kind: 'proxy', url: 'https://oxylabs.go2cloud.org/aff_c?offer_id=7&aff_id=2794', recommended: true, types: all },
@@ -58,9 +46,7 @@ export const partners: Partner[] = [
   { id: 'lumiproxy', name: 'LumiProxy', kind: 'proxy', url: 'https://www.lumiproxy.com/?invite_code=97EJLV', types: ['residential', 'isp', 'datacenter'] },
   { id: 'rapidproxy', name: 'Rapidproxy', kind: 'proxy', url: 'https://www.rapidproxy.io/?code=GN72DW2EP', types: ['residential', 'isp'] },
 
-  // postclaw.io is another company with the same name.
   { id: 'postclaw', name: 'PostClaw', kind: 'tool', url: 'https://postclaw.fun/', urlVi: 'https://postclaw.fun/vi/', own: true, group: 'publish' },
-  // Free and open source, maintained, and on macOS and Windows.
   { id: 'filmcraft', name: 'FilmCraft', kind: 'tool', url: 'https://getartcraft.com/apps/filmcraft', group: 'video', openSource: true },
   { id: 'shotcut', name: 'Shotcut', kind: 'tool', url: 'https://www.shotcut.org/', group: 'video', openSource: true },
   { id: 'losslesscut', name: 'LosslessCut', kind: 'tool', url: 'https://losslesscut.app/', group: 'video', openSource: true },
@@ -91,7 +77,6 @@ export const partnersOf = (kind: PartnerKind) => partners.filter((p) => p.kind =
 
 const logos = import.meta.glob<string>('../assets/partners/*.{png,svg}', { eager: true, import: 'default' })
 
-/** The partner's logo, bundled under assets/partners/<id>.png or .svg. */
 export function partnerLogo(p: Partner): string | undefined {
   return logos[`../assets/partners/${p.id}.svg`] ?? logos[`../assets/partners/${p.id}.png`]
 }

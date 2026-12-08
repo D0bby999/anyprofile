@@ -13,8 +13,6 @@ import (
 	"time"
 )
 
-// fakeBrowser reads NUL-terminated commands from r and answers them from a
-// queue, then emits one event, then closes.
 func startFakeBrowser(t *testing.T, w, r *os.File) {
 	t.Helper()
 	go func() {
@@ -38,8 +36,8 @@ func startFakeBrowser(t *testing.T, w, r *os.File) {
 
 func newPair(t *testing.T) (*Conn, *os.File) {
 	t.Helper()
-	appR, browserW, _ := os.Pipe() // browser writes replies, app reads
-	browserR, appW, _ := os.Pipe() // browser reads commands, app writes
+	appR, browserW, _ := os.Pipe()
+	browserR, appW, _ := os.Pipe()
 	startFakeBrowser(t, browserW, browserR)
 	return New(appW, appR), browserW
 }
@@ -47,7 +45,6 @@ func newPair(t *testing.T) (*Conn, *os.File) {
 func TestCallAndEvents(t *testing.T) {
 	c, _ := newPair(t)
 	defer c.Close()
-	// Two subscribers both get the event; neither takes it from the other.
 	a, cancelA := c.Subscribe(4)
 	defer cancelA()
 	b, cancelB := c.Subscribe(4)
@@ -75,7 +72,7 @@ func TestCancelClosesOnlyThatSubscriber(t *testing.T) {
 	b, cancelB := c.Subscribe(4)
 	defer cancelB()
 	cancelA()
-	cancelA() // twice is harmless
+	cancelA()
 	if _, ok := <-a; ok {
 		t.Fatal("a cancelled subscription must be closed")
 	}
@@ -87,7 +84,6 @@ func TestCancelClosesOnlyThatSubscriber(t *testing.T) {
 	}
 }
 
-// A subscriber that never reads must not hold up replies.
 func TestSlowSubscriberDoesNotBlockCalls(t *testing.T) {
 	c, _ := newPair(t)
 	defer c.Close()
@@ -136,7 +132,6 @@ func TestCallRespectsContext(t *testing.T) {
 
 func TestCallFailsAfterClose(t *testing.T) {
 	c, browserW := newPair(t)
-	// Close the browser's end so the read loop sees EOF.
 	browserW.Close()
 	start := time.Now()
 	for {
@@ -150,8 +145,6 @@ func TestCallFailsAfterClose(t *testing.T) {
 	}
 }
 
-// echoBrowser answers each command with its own params, so a caller can tell
-// whether it got its own reply and whether its command arrived whole.
 func echoBrowser(w, r *os.File) {
 	go func() {
 		br := bufio.NewReaderSize(r, 1<<20)
@@ -184,7 +177,6 @@ func TestConcurrentCallsStayWhole(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			// Larger than a pipe buffer, so an unlocked write could split.
 			want := strings.Repeat(string(rune('a'+i%26)), 70000)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()

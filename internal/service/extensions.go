@@ -13,7 +13,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// AddExtension unpacks a folder, .zip or .crx into the library.
 func (s *Service) AddExtension(path string) (store.Extension, error) {
 	id := "ext-" + randomHex(6)
 	m, err := extension.Unpack(path, s.Dirs.Extension(id))
@@ -35,8 +34,6 @@ func (s *Service) AddExtension(path string) (store.Extension, error) {
 
 func (s *Service) ListExtensions() ([]store.Extension, error) { return s.Store.ListExtensions() }
 
-// DeleteExtension removes it from the library and from every profile. A
-// profile running with it keeps it until it closes, so that is refused.
 func (s *Service) DeleteExtension(id string) error {
 	rows, err := s.Store.ListProfiles(store.ProfileFilter{})
 	if err != nil {
@@ -58,8 +55,6 @@ func (s *Service) DeleteExtension(id string) error {
 	return nil
 }
 
-// SetExtensionMany turns one extension on or off for several profiles. It
-// applies from each profile's next launch.
 func (s *Service) SetExtensionMany(ids []string, extID string, on bool) error {
 	exts, err := s.Store.ListExtensions()
 	if err != nil {
@@ -68,7 +63,7 @@ func (s *Service) SetExtensionMany(ids []string, extID string, on bool) error {
 	if !slices.ContainsFunc(exts, func(e store.Extension) bool { return e.ID == extID }) {
 		return apperr.New("extension_unknown", "that extension is not in the library")
 	}
-	defer s.notify("profiles") // also after a partial failure: earlier rows did change
+	defer s.notify("profiles")
 	defer s.notify("extensions")
 	for _, id := range ids {
 		if _, err := s.Store.GetProfile(id); err != nil {
@@ -81,8 +76,6 @@ func (s *Service) SetExtensionMany(ids []string, extID string, on bool) error {
 	return nil
 }
 
-// ImportBookmarks adds a bookmark HTML file to a closed profile, in a folder
-// on its bookmarks bar. It returns how many links were added.
 func (s *Service) ImportBookmarks(profileID, path, folder string) (int, error) {
 	if _, err := s.Store.GetProfile(profileID); err != nil {
 		return 0, err

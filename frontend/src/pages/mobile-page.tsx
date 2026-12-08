@@ -55,19 +55,16 @@ function writeMobileOrder(order: string[]) {
   try {
     localStorage.setItem(MOBILE_ORDER_KEY, JSON.stringify(order))
   } catch {
-    // ignore
   }
 }
 
-/** Android devices: an AnyProfile Pro feature. Without Pro the page explains
- *  it, and a lapsed subscription still lists, backs up and deletes devices. */
 export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }: Props) {
   const { rows, avail, error, setError, reload } = mobile
   const [proxies, setProxies] = useState<service.ProxyRow[]>([])
   const [editing, setEditing] = useState<'new' | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [busy, setBusy] = useState('') // a device id while one of its actions runs
+  const [busy, setBusy] = useState('')
   const [installing, setInstalling] = useState<EngineProgress | null>(null)
   const [recording, setRecording] = useState<Set<string>>(new Set())
   const [viewing, setViewing] = useState<service.MobileRow | null>(null)
@@ -85,7 +82,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     setView(next)
     setDraggedCard(null)
     setDropCard(null)
-    try { localStorage.setItem(MOBILE_VIEW_KEY, next) } catch { /* keep the in-memory choice */ }
+    try { localStorage.setItem(MOBILE_VIEW_KEY, next) } catch {   }
   }
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [lastToggled, setLastToggled] = useState<string | null>(null)
@@ -214,7 +211,6 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     else if (avail && !avail.pro) onOpenPro()
   }, [createSeq, canUse, avail, onOpenPro])
   const canOpen = (_r: service.MobileRow) => canUse
-  // Nothing installed and nothing in the signed list: the runtime is not out yet.
   const unpublished = !!avail?.install && !avail.install.runtime.installed && !avail.install.runtime.latest
   const update = avail?.engines?.find((st) => st.canUpdate) ?? (avail?.install?.canUpdate ? avail.install : undefined)
   const needsEngineUpdate = !!avail?.pro && avail.ready && !!update
@@ -252,7 +248,6 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     )
   }
 
-  // The trash gives a device back, so moving it there asks nothing and offers Undo.
   const trash = (r: service.MobileRow) => run(r.id, async () => {
     await Api.TrashMobileDevice(r.id)
     toast.success(t.profiles.trashedOne(r.name), { label: t.common.undo,
@@ -386,7 +381,6 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     const timer = window.setInterval(refreshHostStats, 4000)
     return () => window.clearInterval(timer)
   }, [])
-  // Keep top governor stats bar locked in sync with every start/stop/AFK/rotate change.
   useEffect(() => {
     refreshHostStats()
   }, [runningSig])
@@ -867,7 +861,6 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
 }
 
 
-/** The row's controls stay one action + one overflow menu, like the profile table. */
 function MobileRowMenu({ row, running, busy, recording, vertical, onRotate, onAfk, onAurora, onApps, onPushMedia, onSharedFolder, onGps, onAudio, onView, onScreenshot, onRecord, onTop, onEdit, onClone, onCompact, onFixPlayProtect, onBackup, onRestore, onTrash }: {
   row: service.MobileRow; running: boolean; busy: boolean; recording: boolean; vertical?: boolean
   onRotate: () => void; onAfk: () => void; onAurora: () => void; onApps: () => void; onPushMedia: () => void; onSharedFolder: () => void; onGps: () => void; onAudio: () => void; onView: () => void; onScreenshot: () => void; onRecord: () => void; onTop: () => void

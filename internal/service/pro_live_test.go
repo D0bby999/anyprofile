@@ -11,9 +11,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/pro"
 )
 
-// TestProLive is opt-in: it talks to a running staging/local Worker and a
-// key an admin granted. It proves the app's JWS verifier and device key work
-// against the real server, not only the fakes.
 func TestProLive(t *testing.T) {
 	base := os.Getenv("ANYPROFILE_PRO_TEST_URL")
 	key := os.Getenv("ANYPROFILE_PRO_TEST_KEY")

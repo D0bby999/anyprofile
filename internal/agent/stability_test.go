@@ -10,15 +10,14 @@ import (
 
 func TestFilterDOMSnapshotViewportOcclusionAndScrollable(t *testing.T) {
 	doc := domSnapshotDoc{}
-	// Nodes: 0=bgButton (occluded by modal), 1=offscreenBtn, 2=modalBackdrop, 3=modalConfirmBtn, 4=scrollList
 	doc.Nodes.BackendNodeID = []int64{10, 11, 12, 13, 14}
 	doc.Layout.NodeIndex = []int{0, 1, 2, 3, 4}
 	doc.Layout.Bounds = [][]float64{
-		{100, 100, 120, 40},   // 10: inside viewport, paintOrder 1 (behind modal)
-		{100, 1800, 120, 40},  // 11: below viewport (vh=800)
-		{0, 0, 1200, 800},     // 12: full-screen modal backdrop, paintOrder 50
-		{400, 400, 120, 40},   // 13: button inside modal, paintOrder 55
-		{50, 50, 300, 400},    // 14: scrollable container painted above modal, paintOrder 60
+		{100, 100, 120, 40},
+		{100, 1800, 120, 40},
+		{0, 0, 1200, 800},
+		{400, 400, 120, 40},
+		{50, 50, 300, 400},
 	}
 	doc.Layout.PaintOrders = []int{1, 2, 50, 55, 60}
 	doc.Layout.ClientRects = [][]float64{
@@ -33,7 +32,7 @@ func TestFilterDOMSnapshotViewportOcclusionAndScrollable(t *testing.T) {
 		{0, 0, 120, 40},
 		{0, 0, 1200, 800},
 		{0, 0, 120, 40},
-		{0, 0, 300, 2400}, // scrollable!
+		{0, 0, 300, 2400},
 	}
 
 	hints := filterDOMSnapshot(doc, 1200, 800)

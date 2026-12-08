@@ -12,8 +12,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// testComposer stands in for an installed AnyBrowser: this test checks engine
-// selection, not the composition of a real seed.
 type testComposer struct{ engine.Engine }
 
 func (testComposer) ComposeIdentity(context.Context, string, uint64) (engine.Identity, error) {

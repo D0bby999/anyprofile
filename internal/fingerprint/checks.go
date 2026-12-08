@@ -11,33 +11,28 @@ import (
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 )
 
-// Check is one consistency condition a detection site could test.
 type Check struct {
 	ID    string `json:"id"`
 	OK    bool   `json:"ok"`
-	Level string `json:"level"` // level when not OK: "warn" or "danger"
+	Level string `json:"level"`
 	Got   string `json:"got,omitempty"`
 	Want  string `json:"want,omitempty"`
 }
 
-// Expect is what the profile and its engine promise.
 type Expect struct {
 	Engine, Timezone, Languages string
-	OS                          string // the profile's platform: "macos" or "windows"
+	OS                          string
 	ChromiumMajor               int
 	Proxied                     bool
-	HWC                         int  // 0: not pinned
-	PrimaryLangOnly             bool // the hidden tab sees only the primary language
-	GeolocationAllowed          bool // the profile answers its own position instead of denying geolocation
+	HWC                         int
+	PrimaryLangOnly             bool
+	GeolocationAllowed          bool
 }
 
-// maxChromeHeight is the browser chrome above a page without an info bar;
-// Chrome on macOS measures 87.
 const maxChromeHeight = 120
 
 var chromeMajor = regexp.MustCompile(`Chrome/(\d+)\.`)
 
-// Checks runs the consistency conditions that apply, in a fixed order.
 func Checks(s Sample, e Expect) []Check {
 	out := []Check{}
 	add := func(id, level string, ok bool, got, want string) {
@@ -81,8 +76,6 @@ func Checks(s Sample, e Expect) []Check {
 	return out
 }
 
-// NavPlatform is the navigator.platform Chrome reports on os ("macos" when
-// empty, as in profiles created before Windows support).
 func NavPlatform(os string) string {
 	if os == "windows" {
 		return "Win32"
@@ -90,7 +83,6 @@ func NavPlatform(os string) string {
 	return "MacIntel"
 }
 
-// MajorVersion is the leading number of a version string ("155.0.8059.31" -> 155).
 func MajorVersion(v string) int {
 	n, _ := strconv.Atoi(strings.SplitN(v, ".", 2)[0])
 	return n

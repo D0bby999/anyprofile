@@ -15,21 +15,13 @@ import (
 	"github.com/D0bby999/anyprofile/internal/imgmark"
 )
 
-// MaxShotWidth is the widest screenshot returned, in pixels.
 const MaxShotWidth = 1280
 
-// Screenshot returns a JPEG of what the tab shows. The browser takes it at full
-// size and it is scaled down here: a clip or scale would have Chromium change
-// the page's metrics, which the page can notice.
 func (b *Browser) Screenshot(ctx context.Context, id string) ([]byte, error) {
 	img, _, _, err := b.ScreenshotWithMeta(ctx, id, false)
 	return img, err
 }
 
-// ScreenshotWithMeta captures a JPEG screenshot and returns the tab's CSS
-// viewport dimensions (viewW, viewH). When annotate is true, actionable
-// elements visible in the viewport are labeled with Set-of-Mark boxes [eN]
-// drawn purely in Go on the JPEG image (zero DOM injection).
 func (b *Browser) ScreenshotWithMeta(ctx context.Context, id string, annotate bool) (img []byte, viewW, viewH int, err error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -76,8 +68,6 @@ func (b *Browser) ScreenshotWithMeta(ctx context.Context, id string, annotate bo
 	return scaled, viewW, viewH, nil
 }
 
-// visibleRefBoxes collects up to 60 viewport-visible actionable element boxes
-// from the AX tree + DOM.getContentQuads without injecting anything into the page.
 func (b *Browser) visibleRefBoxes(ctx context.Context, t *tab, viewW, viewH, imgW, imgH float64) []imgmark.Box {
 	var r struct {
 		Nodes []axNode `json:"nodes"`
@@ -129,8 +119,6 @@ func (b *Browser) visibleRefBoxes(ctx context.Context, t *tab, viewW, viewH, img
 	return boxes
 }
 
-// shrink scales a JPEG down to width by averaging pixel boxes, and encodes it
-// at quality 70.
 func shrink(raw []byte, width int) ([]byte, error) {
 	out, _, _, err := shrinkMeta(raw, width)
 	return out, err

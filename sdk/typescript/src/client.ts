@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Thin client for AnyProfile's local automation API. It reimplements no
-// waiting or retry: the app already does that inside each action.
 
 export type Target = {
   ref?: string
@@ -64,7 +62,6 @@ export class Session {
     return this.act('wait', { text, gone: opts.gone, seconds: opts.seconds })
   }
 
-  /** Nothing is leased yet (phase 5); close is explicit and safe to omit. */
   async close() { return }
 }
 

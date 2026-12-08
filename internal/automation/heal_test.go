@@ -47,7 +47,6 @@ func TestHealMatch(t *testing.T) {
 		t.Fatalf("expected e2 healed, got ref=%q score=%.2f ok=%v", m.Ref, score, ok)
 	}
 
-	// Ambiguous two near-identical buttons should refuse to guess blindly.
 	ambig := `
 - button "Claim Gold" [ref=m1]
 - button "Claim Wood" [ref=m2]

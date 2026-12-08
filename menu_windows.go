@@ -4,7 +4,6 @@ package main
 
 import "github.com/wailsapp/wails/v2/pkg/menu"
 
-// Windows apps of this kind have no menu bar; Settings holds the update check.
 func appMenu(*App, string) *menu.Menu { return nil }
 
 func (a *App) setMenuLanguage(string) {}

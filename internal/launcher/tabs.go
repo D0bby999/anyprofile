@@ -15,10 +15,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/cdppipe"
 )
 
-// Chromium's own restore loses every tab when the window is closed before the
-// browser quits: on macOS the browser outlives its last window and records
-// that close. So the launcher keeps its own list of the open tabs, beside the
-// profile, and reopens it when Chromium restored nothing.
 const (
 	tabsFile    = "AnyProfile Tabs.json"
 	maxTabs     = 20
@@ -46,8 +42,6 @@ func pageTargets(ctx context.Context, c *cdppipe.Conn) ([]targetInfo, error) {
 	return slices.DeleteFunc(r.TargetInfos, func(t targetInfo) bool { return t.Type != "page" }), nil
 }
 
-// webTabs keeps the http(s) pages worth reopening; the fingerprint check's
-// page (a .invalid host) and browser pages are left out.
 func webTabs(ts []targetInfo) []string {
 	var out []string
 	for _, t := range ts {
@@ -66,8 +60,6 @@ func isNewTab(u string) bool {
 	return strings.HasPrefix(u, "chrome://newtab") || strings.HasPrefix(u, "chrome://new-tab-page")
 }
 
-// readTabs returns the remembered tabs, filtered again: the file sits in a
-// folder a restored snapshot or another tool may have written.
 func readTabs(udd string) []string {
 	var urls []string
 	b, err := os.ReadFile(filepath.Join(udd, tabsFile))
@@ -90,10 +82,6 @@ func writeTabs(udd string, tabs []string) error {
 	return os.Rename(tmp, filepath.Join(udd, tabsFile))
 }
 
-// keepTabs runs for the life of a launch. When Chromium had a session but
-// brought back no web page, it opens the remembered tabs (or the start pages)
-// in place of the empty new tab. Then it records the open tabs every few
-// seconds; an empty list (every window closed) never replaces a full one.
 func (l *Launcher) keepTabs(profileID, udd string, startURLs []string, hadSession bool, c *cdppipe.Conn) {
 	if hadSession {
 		l.reopenTabs(profileID, udd, startURLs, c)
@@ -124,8 +112,6 @@ func (l *Launcher) keepTabs(profileID, udd string, startURLs []string, hadSessio
 func (l *Launcher) reopenTabs(profileID, udd string, startURLs []string, c *cdppipe.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), restoreWait+5*time.Second)
 	defer cancel()
-	// The restore is synchronous at startup, but the first page can take a
-	// moment to show up as a target.
 	var ts []targetInfo
 	for deadline := time.Now().Add(restoreWait); ; {
 		var err error
@@ -135,7 +121,7 @@ func (l *Launcher) reopenTabs(profileID, udd string, startURLs []string, c *cdpp
 		time.Sleep(200 * time.Millisecond)
 	}
 	if len(webTabs(ts)) > 0 {
-		return // Chromium brought the tabs back itself
+		return
 	}
 	urls := readTabs(udd)
 	if len(urls) == 0 {

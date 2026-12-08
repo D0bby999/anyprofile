@@ -2,19 +2,6 @@
 
 //go:build darwin
 
-// pipe-spike checks, on a throwaway profile, that the Fury core
-//
-//  1. accepts its config and cookie key on fds 5 and 6,
-//
-//  2. serves the DevTools protocol over --remote-debugging-pipe (fds 3 and 4),
-//
-//  3. lets a fingerprint probe run in a locally fulfilled https page,
-//
-//  4. keeps running after the pipe closes, with no TCP port open,
-//
-//  5. reports the same fingerprint on a second launch of the same profile.
-//
-//     go run ./tools/bench/pipe-spike [-app <Fury.app>]
 package main
 
 import (
@@ -195,14 +182,12 @@ func once(f *fury.Fury, prof store.Profile, udd string, key []byte, launch int) 
 		args = append(args, a)
 	}
 	args = append(args, "--remote-debugging-pipe")
-	cmdR, cmdW, _ := os.Pipe()   // browser reads commands on fd 3
-	respR, respW, _ := os.Pipe() // browser writes replies on fd 4
-	cfgR, cfgW, _ := os.Pipe()   // fd 5
-	keyR, keyW, _ := os.Pipe()   // fd 6
+	cmdR, cmdW, _ := os.Pipe()
+	respR, respW, _ := os.Pipe()
+	cfgR, cfgW, _ := os.Pipe()
+	keyR, keyW, _ := os.Pipe()
 	cmd := exec.Command(spec.Binary, args...)
 	cmd.Env = append(os.Environ(), spec.Env...)
-	// fds 7 and 8: the browser also holds the app's ends, so it never sees EOF
-	// on its command pipe when the app closes them or crashes.
 	cmd.ExtraFiles = []*os.File{cmdR, respW, cfgR, keyR, cmdW, respR}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	logf, _ := os.Create(filepath.Join(udd, "..", fmt.Sprintf("spike-%d.log", launch)))

@@ -60,7 +60,6 @@ func TestHTTPSessionLease(t *testing.T) {
 		t.Fatalf("create after release = %d", code)
 	}
 
-	// A one-second lease expires; the same profile can be leased again.
 	var short struct {
 		ID string `json:"id"`
 	}

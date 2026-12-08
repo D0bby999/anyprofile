@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Run only against an owned disposable browser started by external-session.
-// Usage: node tools/bench/cdp-error-side-effects.mjs <loopback-cdp-port>
 const port = Number(process.argv[2]);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('A loopback CDP port is required');

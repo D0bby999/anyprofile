@@ -11,19 +11,13 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// A ref names an element by its backend DOM node id: "e123" in the tab's
-// page, "e123f2" in the second iframe a snapshot reached. Sign-in boxes and
-// captchas live in iframes, often of another site, which Chromium runs in a
-// process of their own (an OOPIF) with its own DevTools session.
-
-// frameSess is an iframe of a tab whose contents a snapshot reached.
 type frameSess struct {
-	id      string     // frame id; for an OOPIF also its target id
-	session string     // the tab's own session for a frame in the page's process
-	owner   int64      // the <iframe> element, in the parent's session
-	parent  *frameSess // nil: the page
-	oopif   bool       // own process: own session, coordinates from its own corner
-	worldID int        // isolated world of the agent in it, 0 when none yet
+	id      string
+	session string
+	owner   int64
+	parent  *frameSess
+	oopif   bool
+	worldID int
 }
 
 func (f *frameSess) parentSession(t *tab) string {
@@ -33,7 +27,6 @@ func (f *frameSess) parentSession(t *tab) string {
 	return f.parent.session
 }
 
-// resolve parses ref into the node and the frame it is in (nil: the page).
 func (b *Browser) resolve(t *tab, ref string) (int64, *frameSess, error) {
 	bad := apperr.Newf("agent_bad_ref", "%q is not a ref from snapshot (like e123)", ref).Never()
 	if !strings.HasPrefix(ref, "e") {
@@ -59,7 +52,6 @@ func (b *Browser) resolve(t *tab, ref string) (int64, *frameSess, error) {
 	return node, t.frames[k-1], nil
 }
 
-// sessionOf is the DevTools session that holds f's nodes.
 func sessionOf(t *tab, f *frameSess) string {
 	if f == nil {
 		return t.session
@@ -67,7 +59,6 @@ func sessionOf(t *tab, f *frameSess) string {
 	return f.session
 }
 
-// refFor writes the ref of node in f.
 func (t *tab) refFor(node int64, f *frameSess) string {
 	if f == nil {
 		return "e" + strconv.FormatInt(node, 10)
@@ -80,9 +71,6 @@ func (t *tab) refFor(node int64, f *frameSess) string {
 	return "e" + strconv.FormatInt(node, 10)
 }
 
-// frameOf returns the frame an <iframe> element (owner, in session of
-// parent) shows, reaching into it: in the same process its tree is asked of
-// the parent's session; in another, the agent attaches to it.
 func (b *Browser) frameOf(ctx context.Context, t *tab, parent *frameSess, owner int64) (*frameSess, []axNode, error) {
 	session := sessionOf(t, parent)
 	var d struct {
@@ -120,7 +108,7 @@ func (b *Browser) frameOf(ctx context.Context, t *tab, parent *frameSess, owner 
 		if err := b.call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": d.Node.FrameID, "flatten": true}, &a); err != nil {
 			return nil, nil, err
 		}
-		b.call(ctx, a.SessionID, "Page.enable", map[string]any{}, nil) // for dialogs in it
+		b.call(ctx, a.SessionID, "Page.enable", map[string]any{}, nil)
 		f = b.keepFrame(t, &frameSess{id: d.Node.FrameID, session: a.SessionID, owner: owner, parent: parent, oopif: true})
 	}
 	if err := b.call(ctx, f.session, "Accessibility.getFullAXTree", map[string]any{}, &r); err != nil {
@@ -129,8 +117,6 @@ func (b *Browser) frameOf(ctx context.Context, t *tab, parent *frameSess, owner 
 	return f, r.Nodes, nil
 }
 
-// keepFrame adds f to the tab's frames, or updates the one with its id, so
-// refs from an earlier snapshot keep their number.
 func (b *Browser) keepFrame(t *tab, f *frameSess) *frameSess {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -147,9 +133,6 @@ func (b *Browser) keepFrame(t *tab, f *frameSess) *frameSess {
 	return f
 }
 
-// frameOffset is where f's viewport starts in the page's viewport. Content
-// of a frame in the page's process is placed in page coordinates already;
-// an OOPIF's starts at its own corner, which is its <iframe>'s content box.
 func (b *Browser) frameOffset(ctx context.Context, t *tab, f *frameSess) (float64, float64, error) {
 	if f == nil {
 		return 0, 0, nil
@@ -172,7 +155,6 @@ func (b *Browser) frameOffset(ctx context.Context, t *tab, f *frameSess) (float6
 	return px + m.Model.Content[0], py + m.Model.Content[1], nil
 }
 
-// frameWorld is the agent's isolated world in f (nil: the page).
 func (b *Browser) frameWorld(ctx context.Context, t *tab, f *frameSess) (int, error) {
 	if f == nil {
 		return b.world(ctx, t)
@@ -195,7 +177,6 @@ func (b *Browser) frameWorld(ctx context.Context, t *tab, f *frameSess) (int, er
 	return r.ExecutionContextID, nil
 }
 
-// subtree is the snapshot outline of a frame, its own iframes included.
 func (b *Browser) subtree(ctx context.Context, t *tab, f *frameSess, nodes []axNode, root string, limit int) string {
 	if root == "" && len(nodes) > 0 {
 		root = nodes[0].NodeID

@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package ai is the model side of the in-app agent: one OpenAI-compatible
-// client, so the same code talks to OpenAI, DeepSeek, a gateway such as
-// 9router, or a model served on this machine. It knows nothing about profiles
-// or tools; the agent loop owns those and passes a tool schema in.
 package ai
 
 import (
@@ -18,16 +14,12 @@ import (
 	"time"
 )
 
-// Config is one endpoint. BaseURL is the API root, e.g.
-// "https://api.deepseek.com/v1"; the client appends /chat/completions.
 type Config struct {
 	BaseURL   string `json:"baseUrl"`
 	Model     string `json:"model"`
 	MaxTokens int    `json:"maxTokens,omitempty"`
 }
 
-// Validate rejects a config the first request would fail on anyway, so the
-// settings page can say what is missing instead of showing a 404.
 func (c Config) Validate() error {
 	if strings.TrimSpace(c.BaseURL) == "" {
 		return errors.New("base URL is required")
@@ -41,8 +33,6 @@ func (c Config) Validate() error {
 	return nil
 }
 
-// Message is one turn. ToolCalls is set on an assistant turn that asks for
-// tools; ToolCallID, Name and Content are set on the tool result turn.
 type Message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content,omitempty"`
@@ -51,7 +41,6 @@ type Message struct {
 	Name       string     `json:"name,omitempty"`
 }
 
-// ToolCall is one tool invocation the model asked for.
 type ToolCall struct {
 	ID       string `json:"id"`
 	Type     string `json:"type"`
@@ -61,7 +50,6 @@ type ToolCall struct {
 	} `json:"function"`
 }
 
-// Tool is one entry of the tool catalog. Parameters is a JSON Schema object.
 type Tool struct {
 	Type     string       `json:"type"`
 	Function ToolFunction `json:"function"`
@@ -73,7 +61,6 @@ type ToolFunction struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
-// Response is the part of the completion the agent loop reads.
 type Response struct {
 	Content   string
 	ToolCalls []ToolCall
@@ -85,18 +72,13 @@ type Usage struct {
 	CompletionTokens int `json:"completion_tokens"`
 }
 
-// Client talks to one endpoint. It is safe for concurrent use: every call
-// builds its own request and the http.Client is shared.
 type Client struct {
 	cfg  Config
 	key  string
 	http *http.Client
-	// endpoint is Config.BaseURL without a trailing slash; tests set it.
 	base string
 }
 
-// New validates the config and returns a client. key may be empty for a local
-// model that needs none.
 func New(cfg Config, key string) (*Client, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -105,8 +87,6 @@ func New(cfg Config, key string) (*Client, error) {
 		http: &http.Client{Timeout: 3 * time.Minute}}, nil
 }
 
-// chatRequest is the wire shape. Tool choice is left "auto" so a model that
-// cannot call tools still answers in text.
 type chatRequest struct {
 	Model       string    `json:"model"`
 	Messages    []Message `json:"messages"`
@@ -133,9 +113,6 @@ type apiError struct {
 	Type    string `json:"type"`
 }
 
-// Complete sends the conversation and returns the assistant turn. A provider
-// error becomes an error whose text is the provider's own message, because the
-// settings page shows it to the user.
 func (c *Client) Complete(ctx context.Context, messages []Message, tools []Tool) (Response, error) {
 	req := chatRequest{Model: c.cfg.Model, Messages: messages, Tools: tools, MaxTokens: c.cfg.MaxTokens}
 	if len(tools) > 0 {
@@ -179,8 +156,6 @@ func (c *Client) Complete(ctx context.Context, messages []Message, tools []Tool)
 	return Response{Content: choice.Message.Content, ToolCalls: choice.Message.ToolCalls, Usage: parsed.Usage}, nil
 }
 
-// Ping asks the endpoint for one short answer. It is the settings page's
-// "Test connection": it proves the URL, the key and the model name together.
 func (c *Client) Ping(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

@@ -2,7 +2,6 @@
 import { useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react'
 import { groupOf, moveTo } from '../lib/profile-order'
 
-/** How far the pointer moves, mostly up or down, before a press on a row becomes a drag. */
 const THRESHOLD = 6
 const SETTLE = 'transform .18s cubic-bezier(.2, .8, .2, 1)'
 
@@ -14,17 +13,9 @@ type Live = {
   pointerY: number; wrap: Element | null; frame: number
 }
 
-/**
- * Dragging rows of a table into a new order. The DOM keeps its order while
- * dragging: the dragged row follows the pointer and the rows it passes slide
- * aside, all by transforms, so nothing re-renders as the pointer moves.
- * Letting go reorders the rows and the dragged one glides into its place;
- * Escape slides everything back. Pinned rows stay among the pinned.
- */
 export function useRowDrag(body: RefObject<HTMLTableSectionElement | null>, rows: Row[], onReorder?: (ids: string[]) => void, onBlocked?: () => void) {
   const [dragging, setDragging] = useState<string | null>(null)
   const live = useRef<Live | null>(null)
-  // After a drop, the dragged row's offset from its new place, to glide from.
   const landing = useRef<{ id: string; top: number } | null>(null)
 
   const trOf = (id: string) => [...body.current?.querySelectorAll<HTMLElement>('tr[data-id]') ?? []].find((tr) => tr.dataset.id === id) ?? null
@@ -42,7 +33,7 @@ export function useRowDrag(body: RefObject<HTMLTableSectionElement | null>, rows
     const from = l.top - tr.offsetTop
     if (Math.abs(from) < 1) return
     tr.style.transform = `translateY(${from}px)`
-    void tr.offsetHeight // the start of the glide is laid out first
+    void tr.offsetHeight
     tr.style.transition = SETTLE
     tr.style.transform = ''
   })
@@ -58,7 +49,6 @@ export function useRowDrag(body: RefObject<HTMLTableSectionElement | null>, rows
 
   const follow = (l: Live) => {
     const scrolled = (l.wrap?.scrollTop ?? 0) - l.startScroll
-    // The row stays within its group: pinned among pinned, the rest below.
     const min = l.tops[l.lo] - l.tops[l.from]
     const max = l.tops[l.hi] + l.heights[l.hi] - l.tops[l.from] - l.heights[l.from]
     l.dy = Math.min(Math.max(l.pointerY - l.startY + scrolled, min), max)
@@ -73,7 +63,6 @@ export function useRowDrag(body: RefObject<HTMLTableSectionElement | null>, rows
     }
   }
 
-  // Near the list's top or bottom edge it scrolls on, faster the closer.
   const scroll = () => {
     const l = live.current
     if (!l) return
@@ -109,7 +98,6 @@ export function useRowDrag(body: RefObject<HTMLTableSectionElement | null>, rows
     }
   }
 
-  /** On a row's pointerdown: a drag starts once the pointer has moved. */
   const press = (e: ReactPointerEvent, id: string) => {
     if (e.button !== 0 || live.current || !body.current) return
     const x0 = e.clientX
@@ -138,12 +126,10 @@ export function useRowDrag(body: RefObject<HTMLTableSectionElement | null>, rows
       if (!live.current) {
         const dx = Math.abs(ev.clientX - x0)
         const dy = Math.abs(ev.clientY - y0)
-        // Sideways is selecting text; up or down is moving the row.
         if (!fromGrip && (dy < THRESHOLD || dy < dx)) {
           if (dx >= THRESHOLD) stop()
           return
         }
-        // Rows sorted another way than # cannot be dragged: say how to.
         if (!onReorder) {
           stop()
           onBlocked?.()
@@ -159,7 +145,6 @@ export function useRowDrag(body: RefObject<HTMLTableSectionElement | null>, rows
       const was = !!live.current
       stop()
       finish(true)
-      // The click that ends a drag is not a click on the row.
       if (was) {
         const swallow = (ev: MouseEvent) => { ev.stopPropagation(); ev.preventDefault() }
         window.addEventListener('click', swallow, { capture: true, once: true })

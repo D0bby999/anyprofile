@@ -23,7 +23,7 @@ import (
 )
 
 func TestAPKProGateAndInspect(t *testing.T) {
-	s, _ := newMobileService(t, "") // Pro OFF
+	s, _ := newMobileService(t, "")
 	ctx := context.Background()
 
 	apkFile := writeMiniAPK(t, t.TempDir(), "com.example.demo", "Demo App", "lib/arm64-v8a/libdemo.so")
@@ -42,7 +42,6 @@ func TestAPKProGateAndInspect(t *testing.T) {
 		t.Fatal("LaunchAPK must be blocked without Pro")
 	}
 
-	// Lapsed Pro can still list and delete existing records.
 	rec := store.MobileAPK{Package: "com.example.old", Label: "Old App"}
 	if err := s.Store.UpsertMobileAPK(&rec); err != nil {
 		t.Fatal(err)
@@ -55,7 +54,6 @@ func TestAPKProGateAndInspect(t *testing.T) {
 		t.Fatalf("DeleteAPK without Pro: %v", err)
 	}
 
-	// With Pro enabled: InspectAPK parses offline and checks ABI.
 	sPro, _ := newMobileService(t, "active")
 	info, err := sPro.InspectAPK(ctx, apkFile)
 	if err != nil {
@@ -75,8 +73,6 @@ func TestAPKProGateAndInspect(t *testing.T) {
 		}
 	}
 
-	// Dedicated APK runner host is created separately from user Mobile profiles
-	// and stays hidden from ListMobileDevices.
 	if _, err := sPro.CreateMobileDevice(ctx, MobileInput{Name: "User Phone"}); err != nil {
 		t.Fatalf("CreateMobileDevice: %v", err)
 	}
@@ -96,7 +92,6 @@ func TestAPKProGateAndInspect(t *testing.T) {
 		t.Fatalf("hidden APK runner leaked into Mobile list: %+v", rows)
 	}
 
-	// UpdateAPK validates and persists custom name, proxy, orientation, and notes.
 	apkRec := store.MobileAPK{Package: "com.example.demo", Label: "Demo App", Orientation: "auto"}
 	if err := sPro.Store.UpsertMobileAPK(&apkRec); err != nil {
 		t.Fatal(err)
@@ -122,7 +117,6 @@ func TestAPKProGateAndInspect(t *testing.T) {
 	if updated.IdentityJSON == "" || updated.AndroidID == "" {
 		t.Fatalf("expected hardware identity and androidId, got %+v", updated)
 	}
-	// Rotating identity generates a new IMEI/Serial and Android ID.
 	rotated, err := sPro.UpdateAPK(ctx, APKUpdate{
 		Package:          "com.example.demo",
 		Label:            "Demo US",
@@ -234,7 +228,6 @@ func miniManifestAXML(pkg, label string) []byte {
 }
 
 func TestAPKStoreHelpersAndDownload(t *testing.T) {
-	// 1. Deep-link command generation
 	if cmd := storeDeepLinkCmd(""); cmd != "" {
 		t.Fatalf("empty query cmd = %q", cmd)
 	}
@@ -245,14 +238,12 @@ func TestAPKStoreHelpersAndDownload(t *testing.T) {
 		t.Fatalf("search deep-link not escaped: %q", cmd)
 	}
 
-	// 2. Third-party package filter excludes Aurora, Play Store, known catalog entries, and invalid names
 	raw := "package:com.aurora.store\npackage:com.android.vending\npackage:com.zhiliaoapp.musically\npackage:com.instagram.android\npackage:bad pkg!\n"
 	got := parseThirdPartyPackages(raw, map[string]bool{"com.instagram.android": true})
 	if len(got) != 1 || got[0] != "com.zhiliaoapp.musically" {
 		t.Fatalf("parseThirdPartyPackages = %v, want [com.zhiliaoapp.musically]", got)
 	}
 
-	// 3. Split APK packing produces an .apks bundle readable by InspectAPK
 	tmp := t.TempDir()
 	baseAPK := writeMiniAPK(t, tmp, "com.example.split", "Split App", "lib/arm64-v8a/liba.so")
 	cfgAPK := filepath.Join(tmp, "config.arm64_v8a.apk")
@@ -274,7 +265,6 @@ func TestAPKStoreHelpersAndDownload(t *testing.T) {
 		t.Fatalf("unexpected packed split inspect: %+v", info)
 	}
 
-	// 4. Pro gate on store/import/download methods
 	sFree, _ := newMobileService(t, "")
 	if err := sFree.OpenAPKStore(ctx, APKStoreRequest{Query: "TikTok"}); err == nil {
 		t.Fatal("OpenAPKStore must require Pro")
@@ -286,7 +276,6 @@ func TestAPKStoreHelpersAndDownload(t *testing.T) {
 		t.Fatal("DownloadAPKFromURL must require Pro")
 	}
 
-	// 5. DownloadAPKFromURL validates HTTPS, ZIP magic, and inspects valid APK
 	apkBytes, err := os.ReadFile(baseAPK)
 	if err != nil {
 		t.Fatal(err)
@@ -335,7 +324,6 @@ func TestSearchAPKStore(t *testing.T) {
 
 	sPro, _ := newMobileService(t, "active")
 
-	// Empty query returns popular catalog with real icon URLs and zero network traffic.
 	pop, err := sPro.SearchAPKStore(ctx, "", "")
 	if err != nil || len(pop) < 8 {
 		t.Fatalf("empty SearchAPKStore = %d, %v", len(pop), err)
@@ -352,7 +340,6 @@ func TestSearchAPKStore(t *testing.T) {
 		t.Fatalf("expected Zalo near top for VN popular apps, got %+v", vn[:4])
 	}
 
-	// Build a minimal Play Store ds:4 HTML payload with a list item.
 	item := make([]any, 16)
 	item[0] = []any{"com.shopee.vn", 7}
 	item[1] = []any{nil, 2, []any{512, 512}, []any{nil, nil, "https://play-lh.googleusercontent.com/abc123"}}
@@ -400,7 +387,6 @@ func TestSearchAPKStore(t *testing.T) {
 		t.Fatalf("expected default gl=US, got %q", seenGL)
 	}
 
-	// Region override from proxy country sends gl=<country> to Google Play.
 	if gotRegion := sPro.fetchPlayStoreApps(ctx, "shopee", "", "DE"); len(gotRegion) != 1 || seenGL != "DE" {
 		t.Fatalf("regional fetch = %d apps, gl=%q; want 1 app and gl=DE", len(gotRegion), seenGL)
 	}
@@ -414,7 +400,6 @@ func TestSearchAPKStore(t *testing.T) {
 		t.Fatalf("proxyRegion = %q, want DE", cc)
 	}
 
-	// Network error falls back cleanly without erroring.
 	fb, err := sPro.SearchAPKStore(ctx, "offline-test", "")
 	if err != nil {
 		t.Fatalf("fallback returned error: %v", err)
@@ -438,7 +423,6 @@ func TestDeleteAPKQueuesPendingUninstallWhenStopped(t *testing.T) {
 	if len(pending) != 1 || pending[0] != "org.fdroid.fdroid" {
 		t.Fatalf("pendingAPKUninstalls = %v, want [org.fdroid.fdroid]", pending)
 	}
-	// Re-adding or removing clears it cleanly.
 	s.removePendingAPKUninstall("org.fdroid.fdroid")
 	if got := s.pendingAPKUninstalls(); len(got) != 0 {
 		t.Fatalf("expected pending list cleared, got %v", got)
@@ -502,7 +486,6 @@ func TestResolveStoreAPKPartsAndFallback(t *testing.T) {
 
 	client := srv.Client()
 
-	// 1. Aptoide split app resolves base + matching ABI + density (drops incompatible arm32 on arm64 host).
 	parts, err := s.resolveStoreAPKParts(ctx, client, "com.example.split")
 	if err != nil {
 		t.Fatalf("resolveStoreAPKParts(split): %v", err)
@@ -520,12 +503,10 @@ func TestResolveStoreAPKPartsAndFallback(t *testing.T) {
 		t.Fatalf("expected arm64 split in %+v", parts)
 	}
 
-	// 2. Malware-flagged Aptoide entry is rejected and falls back to apk_store_fallback error.
 	if _, err := s.resolveStoreAPKParts(ctx, client, "com.example.bad"); err == nil || !strings.Contains(err.Error(), "direct download unavailable") {
 		t.Fatalf("expected malware entry to be rejected, got %v", err)
 	}
 
-	// 3. F-Droid fallback resolves open-source app when Aptoide returns 404.
 	fdParts, err := s.resolveStoreAPKParts(ctx, client, "org.example.foss")
 	if err != nil || len(fdParts) != 1 || fdParts[0].url != srvURL+"/fdroid/repo/org.example.foss_42.apk" {
 		t.Fatalf("F-Droid fallback = %+v, %v", fdParts, err)
@@ -538,7 +519,6 @@ func TestPruneAPKCacheCopiesAndIdleStopCancel(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(cacheDir, "icons"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Cached installers must be pruned while icons/ subdirectory is preserved.
 	if err := os.WriteFile(filepath.Join(cacheDir, "com.demo.game.xapk"), make([]byte, 4096), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +536,6 @@ func TestPruneAPKCacheCopiesAndIdleStopCancel(t *testing.T) {
 		t.Fatalf("expected icons/ to be preserved: %v", err)
 	}
 
-	// Idle-stop timer schedules and cancels cleanly without panicking.
 	s.apkIdleTimeout = 40 * time.Millisecond
 	s.scheduleAPKIdleStop("nonexistent-host")
 	s.cancelAPKIdleStop()
@@ -572,7 +551,6 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 	s, _ := newMobileService(t, "active")
 	ctx := context.Background()
 
-	// Seed a cached .xapk bundle and register the APK in the store.
 	cacheDir := s.apkCacheDir()
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -595,8 +573,6 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Add 1 free proxy while creating 2 accounts: account #1 gets the proxy,
-	// account #2 falls back gracefully to direct without failing.
 	p1 := store.Proxy{
 		ID: "px-farm-1", Label: "US-1", Scheme: "http", Host: "127.0.0.1", Port: 8080,
 		ExitIP: "198.51.100.1", Country: "US", Timezone: "America/New_York", CheckedAt: time.Now().UTC().Format(time.RFC3339),
@@ -622,7 +598,6 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 		t.Fatalf("expected landscape dimensions 1280x720, got %dx%d", devs[0].ScreenW, devs[0].ScreenH)
 	}
 
-	// Verify JSON .auto_install_apk marker has path, package, and autoLaunch.
 	raw, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(devs[0].ID), "inst", ".auto_install_apk"))
 	if err != nil {
 		t.Fatalf("read .auto_install_apk: %v", err)
@@ -631,8 +606,6 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 		t.Fatalf("unexpected .auto_install_apk payload: %s", raw)
 	}
 
-	// pruneAPKCacheCopies must delete com.old.unused.apk but keep com.farm.game.xapk
-	// because it is still referenced by pending .auto_install_apk markers.
 	freed := s.pruneAPKCacheCopies()
 	if freed != 1024 {
 		t.Fatalf("pruneAPKCacheCopies() = %d, want 1024", freed)

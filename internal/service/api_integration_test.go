@@ -31,7 +31,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// testBackend is the app's apiBackend (package main), rebuilt for the test.
 type testBackend struct{ s *Service }
 
 func (b testBackend) Profiles() ([]api.Profile, error) {
@@ -57,10 +56,6 @@ func (b testBackend) Pipe(id string) (agent.Conn, bool) {
 	return c, true
 }
 
-// A script opens a profile with DevTools through the API, drives it over
-// the WebSocket the API returns, and closes it; the port is gone after.
-// shortTemp keeps test data under /tmp on macOS: Chromium's SingletonSocket
-// path must stay under the 104-byte limit of a Unix socket name.
 func shortTemp() string {
 	if runtime.GOOS == "darwin" {
 		return "/tmp"
@@ -99,7 +94,7 @@ func TestAPIDrivesARealBrowser(t *testing.T) {
 	t.Cleanup(l.StopAll)
 	l.Capture = true
 	if os.Getenv("ANYPROFILE_TEST_HEADLESS") != "" {
-		l.TestArgs = []string{"--headless=new"} // no window on the screen
+		l.TestArgs = []string{"--headless=new"}
 	}
 	s := &Service{Dirs: dirs, Store: st, Secrets: sec, Log: log, Launcher: l,
 		Engines: map[string]engine.Engine{"anybrowser": eng}, Preferred: "anybrowser"}
@@ -165,7 +160,6 @@ func TestAPIDrivesARealBrowser(t *testing.T) {
 		conn.Close()
 		t.Fatalf("DevTools port %d still open after stop", int(dport))
 	}
-	// The DevTools port was for that launch only.
 	if p, _ := st.GetProfile("api1"); p.CDPNextLaunch {
 		t.Fatal("cdp_next_launch left on")
 	}

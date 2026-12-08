@@ -13,8 +13,6 @@ import (
 
 func (f *Fury) dir(version string) string { return f.dirs.Engine("fury", version) }
 
-// SetCatalog makes the engine use c, which holds the signed list as well as
-// the compiled-in releases.
 func (f *Fury) SetCatalog(c *engine.Catalog) { f.cat = c }
 
 func (f *Fury) Releases() []engine.Release { return f.cat.For("fury") }
@@ -37,8 +35,6 @@ func (f *Fury) Status(ctx context.Context, version string) engine.Status {
 	return engine.CheckInstalled(r, f.dir(version), nil)
 }
 
-// Install downloads a core release and verifies it (engine.InstallRelease),
-// then the Apple code signature and team, before anything is moved into place.
 func (f *Fury) Install(ctx context.Context, version string, progress engine.Progress) error {
 	r, err := f.release(version)
 	if err != nil {
@@ -54,8 +50,6 @@ func (f *Fury) Install(ctx context.Context, version string, progress engine.Prog
 	})
 }
 
-// Remove deletes an installed version. The caller makes sure no profile
-// uses it.
 func (f *Fury) Remove(version string) error {
 	if _, err := f.release(version); err != nil {
 		return err
@@ -65,9 +59,8 @@ func (f *Fury) Remove(version string) error {
 	return os.RemoveAll(f.dir(version))
 }
 
-// CleanStale removes what an interrupted Install left behind.
 func (f *Fury) CleanStale() error {
-	f.mu.Lock() // never while Install runs
+	f.mu.Lock()
 	defer f.mu.Unlock()
 	return engine.CleanStaging(filepath.Dir(f.dir(Version)))
 }

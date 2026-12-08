@@ -7,14 +7,13 @@ import (
 	"errors"
 )
 
-// Snapshot is one encrypted copy of a profile folder.
 type Snapshot struct {
 	ID        int64  `json:"id"`
 	ProfileID string `json:"profileId"`
 	CreatedAt string `json:"createdAt"`
-	Reason    string `json:"reason"` // close, manual, before-restore or before-import
+	Reason    string `json:"reason"`
 	Bytes     int64  `json:"bytes"`
-	File      string `json:"file"` // base name inside snapshots/<profile_id>/
+	File      string `json:"file"`
 }
 
 const snapshotCols = `id, profile_id, created_at, reason, bytes, file`
@@ -38,7 +37,6 @@ func (s *Store) AddSnapshot(x *Snapshot) error {
 	return err
 }
 
-// Snapshots lists the profile's snapshots, newest first.
 func (s *Store) Snapshots(profileID string) ([]Snapshot, error) {
 	return s.querySnapshots(`SELECT `+snapshotCols+` FROM snapshots WHERE profile_id = ? ORDER BY id DESC`, profileID)
 }
@@ -56,18 +54,15 @@ func (s *Store) DeleteSnapshot(id int64) error {
 	return affected(res, err)
 }
 
-// SnapshotsToPrune are the snapshots of one reason beyond the newest keep.
 func (s *Store) SnapshotsToPrune(profileID, reason string, keep int) ([]Snapshot, error) {
 	return s.querySnapshots(`SELECT `+snapshotCols+` FROM snapshots WHERE profile_id = ? AND reason = ?
 		ORDER BY id DESC LIMIT -1 OFFSET ?`, profileID, reason, keep)
 }
 
-// AllSnapshots lists every snapshot (for deleting them all).
 func (s *Store) AllSnapshots() ([]Snapshot, error) {
 	return s.querySnapshots(`SELECT ` + snapshotCols + ` FROM snapshots ORDER BY id`)
 }
 
-// SnapshotBytes is the size of every snapshot together.
 func (s *Store) SnapshotBytes() (int64, error) {
 	var n int64
 	err := s.db.QueryRow(`SELECT COALESCE(SUM(bytes), 0) FROM snapshots`).Scan(&n)

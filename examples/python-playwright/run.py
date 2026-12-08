@@ -50,17 +50,14 @@ def main():
     url = sys.argv[2] if len(sys.argv) > 2 else "https://www.youtube.com/"
     profile = find_profile(sys.argv[1])
     was_open = profile["state"] == "running"
-    # A profile open without DevTools is refused (api_running_without_devtools): close it first.
     opened = call("POST", f"/profiles/{profile['id']}/start", {"devtools": True})
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.connect_over_cdp(opened["webSocketDebuggerUrl"])
-            context = browser.contexts[0]  # the profile's own context, with its cookies
+            context = browser.contexts[0]
             page = context.pages[0] if context.pages else context.new_page()
-            # No set_viewport_size or emulation: a changed viewport no longer matches the fingerprint.
             print(json.dumps(task(page, url), ensure_ascii=False))
     finally:
-        # AnyProfile closes the browser itself, so the profile's session is saved properly.
         if not was_open:
             call("POST", f"/profiles/{profile['id']}/stop")
 

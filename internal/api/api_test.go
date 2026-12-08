@@ -24,7 +24,7 @@ type fake struct {
 	stopped  []string
 	startErr error
 	pipe     agent.Conn
-	adopted  bool // running browsers have no pipe
+	adopted  bool
 }
 
 func (f *fake) Profiles() ([]Profile, error) { return f.profiles, nil }
@@ -80,8 +80,6 @@ func errCode(out map[string]any) string {
 	return s
 }
 
-// A script retries only what says it may: the disposition travels with the
-// error, and an error that says nothing stays unretryable.
 func TestErrorDisposition(t *testing.T) {
 	for _, tc := range []struct {
 		err  error

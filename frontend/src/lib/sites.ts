@@ -3,7 +3,6 @@ import { site } from '../api'
 
 export type Site = site.Site
 
-/** Text color that stays readable on a brand background. */
 export function glyphColors(hex: string): { background: string; color: string } {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim())
   if (!m) return { background: hex, color: '#fff' }
@@ -15,8 +14,6 @@ export function glyphColors(hex: string): { background: string; color: string } 
   return { background: hex, color: lum > 0.6 ? '#111' : '#fff' }
 }
 
-/** The catalog entry whose domains best match a URL, or null. Longest wins:
- *  business.facebook.com is facebook-ads, not facebook. */
 export function guessSite(url: string, sites: Site[]): string | null {
   let host: string
   try {
@@ -37,7 +34,6 @@ export function guessSite(url: string, sites: Site[]): string | null {
   return best
 }
 
-/** The site with this id, falling back to other, then to a neutral badge. */
 export function siteById(sites: Site[], id: string): Site {
   for (const s of sites) if (s.id === id) return s
   for (const s of sites) if (s.id === 'other') return s
@@ -46,20 +42,14 @@ export function siteById(sites: Site[], id: string): Site {
   })
 }
 
-/** The platform's start page for a proxy exiting in country cc (TikTok Shop
- *  has one seller center per country); the default one otherwise. */
 export function startUrlFor(s: Site | undefined, cc: string): string {
   return s?.startUrls?.[cc.toUpperCase()] ?? s?.startUrl ?? ''
 }
 
-/** Whether u is one of the platform's start pages, for any country. */
 function isStartUrl(s: Site | undefined, u: string): boolean {
   return !!u && !!s && (u === s.startUrl || Object.values(s.startUrls ?? {}).includes(u))
 }
 
-/** Keeps the start pages in step with the platforms: a platform added brings
- *  its start page for country cc, one removed takes its own away (for any
- *  country). Lines the user typed stay as they are. */
 export function syncStartUrls(text: string, before: string[], after: string[], sites: Site[], cc = ''): string {
   const byId = (id: string) => sites.find((s) => s.id === id)
   const removed = before.filter((id) => !after.includes(id)).map(byId)
@@ -71,8 +61,6 @@ export function syncStartUrls(text: string, before: string[], after: string[], s
   return lines.join('\n')
 }
 
-/** Points each platform start page at country cc's version (TikTok Shop US
- *  for a US proxy); other lines stay. */
 export function regionStartUrls(text: string, ids: string[], sites: Site[], cc: string): string {
   const chosen = sites.filter((s) => ids.includes(s.id))
   const lines = text.split('\n').map((l) => {

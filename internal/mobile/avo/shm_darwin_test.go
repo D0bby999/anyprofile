@@ -14,7 +14,6 @@ func TestEncodeSHMFrameBGRAAndRotate90(t *testing.T) {
 	const w, h = 4, 8
 	stride := w * 4
 	raw := make([]byte, stride*h)
-	// Fill BGRA (format=0) with solid red: B=0, G=0, R=255, A=255.
 	for i := 0; i < len(raw); i += 4 {
 		raw[i], raw[i+1], raw[i+2], raw[i+3] = 0, 0, 255, 255
 	}
@@ -34,7 +33,6 @@ func TestEncodeSHMFrameBGRAAndRotate90(t *testing.T) {
 		t.Fatalf("expected red pixel after BGRA swap, got (%d,%d,%d)", r>>8, g>>8, b>>8)
 	}
 
-	// Landscape 90° CCW rotation swaps 4x8 -> 8x4.
 	jpgRot, rw, rh, err := encodeSHMFrame(raw, w, h, stride, 1, true)
 	if err != nil {
 		t.Fatalf("rotate90 encode: %v", err)
@@ -47,7 +45,6 @@ func TestEncodeSHMFrameBGRAAndRotate90(t *testing.T) {
 		t.Fatalf("rotate90 decoded bounds = %v err=%v", imgRot.Bounds(), err)
 	}
 
-	// Blank frame (R=G=B=0, A=255) must be detected so headless VMs fall back to adb screencap.
 	blank := make([]byte, stride*h)
 	for i := 3; i < len(blank); i += 4 {
 		blank[i] = 255

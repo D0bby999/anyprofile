@@ -7,7 +7,6 @@ import (
 )
 
 func TestCheckOriginAllowed(t *testing.T) {
-	// No origins set -> allow anything.
 	if err := checkOriginAllowed(nil, "https://anything.example.com/path"); err != nil {
 		t.Fatalf("empty origins should allow all: %v", err)
 	}

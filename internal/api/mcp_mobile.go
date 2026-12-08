@@ -19,7 +19,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/control"
 )
 
-// MobileDevice is an Android device as the agent sees it.
 type MobileDevice struct {
 	ID       string
 	Serial   int
@@ -27,12 +26,11 @@ type MobileDevice struct {
 	State    string
 	Platform string
 	Tags     []string
-	Country  string // the proxy's exit country, "" without a proxy
+	Country  string
 	Preset   string
-	ADBPort  int // host loopback port while running, 0 otherwise
+	ADBPort  int
 }
 
-// DeviceControl drives one running device (*control.Device in the app).
 type DeviceControl interface {
 	Snapshot(ctx context.Context) (string, error)
 	Tap(ctx context.Context, ref string, x, y int) error
@@ -57,10 +55,8 @@ type DeviceControl interface {
 	InstallAurora(ctx context.Context) error
 }
 
-// MobileBackend is the app's mobile devices; nil leaves the tools out.
 type MobileBackend interface {
 	MobileDevices() ([]MobileDevice, error)
-	// StartMobile opens a device headless (Pro, proxy, timezone, no window).
 	StartMobile(ctx context.Context, id string) error
 	StopMobile(ctx context.Context, id string) error
 	ShowMobile(ctx context.Context, id string) error
@@ -69,30 +65,26 @@ type MobileBackend interface {
 	MobileControl(id string) (DeviceControl, error)
 }
 
-// MobileCreate configures creating a new Android mobile device via MCP.
 type MobileCreate struct {
 	Name             string   `json:"name"`
-	Preset           string   `json:"preset,omitempty"`           // automation, balanced (default), interactive
-	Proxy            string   `json:"proxy,omitempty"`            // auto, none, or a proxy id from proxy_list
-	IdentityTemplate string   `json:"identityTemplate,omitempty"` // e.g. pixel9, s23ultra, auto
+	Preset           string   `json:"preset,omitempty"`
+	Proxy            string   `json:"proxy,omitempty"`
+	IdentityTemplate string   `json:"identityTemplate,omitempty"`
 	WithGMS          *bool    `json:"withGms,omitempty"`
 	Tags             []string `json:"tags,omitempty"`
 	Notes            string   `json:"notes,omitempty"`
 }
 
-// MobilePatch updates selected fields on a mobile device; nil leaves the field unchanged.
 type MobilePatch struct {
 	Name             *string   `json:"name,omitempty"`
 	Preset           *string   `json:"preset,omitempty"`
 	ProxyID          *string   `json:"proxyId,omitempty"`
-	IdentityTemplate *string   `json:"identityTemplate,omitempty"` // model template, "auto", "regen", or "regen:<template>"
+	IdentityTemplate *string   `json:"identityTemplate,omitempty"`
 	WithGMS          *bool     `json:"withGms,omitempty"`
 	Tags             *[]string `json:"tags,omitempty"`
 	Notes            *string   `json:"notes,omitempty"`
 }
 
-// MobileManageBackend is optional on MobileBackend: registered only when the user
-// turned on agent management in Settings, matching AppBackend for Web profiles.
 type MobileManageBackend interface {
 	CreateMobile(ctx context.Context, in MobileCreate) (MobileDevice, error)
 	UpdateMobile(ctx context.Context, ref string, in MobilePatch) (MobileDevice, error)
@@ -283,8 +275,6 @@ type deviceResetIn struct {
 
 func (deviceListIn) who() string { return "" }
 
-// addDevice registers a device tool; every call is logged with its tool,
-// device id, duration and outcome, never with screen content or typed text.
 func addDevice[In interface{ dev() string }](s *Server, srv *mcp.Server, name, desc string, readOnly bool,
 	fn func(context.Context, MobileDevice, In) (*mcp.CallToolResult, error)) {
 	destructive := false
@@ -333,7 +323,6 @@ func addDevice[In interface{ dev() string }](s *Server, srv *mcp.Server, name, d
 
 func (a deviceArg) dev() string { return a.Device }
 
-// device finds a device by id, #serial or exact name.
 func (s *Server) device(ref string) (MobileDevice, error) {
 	ds, err := s.Mobile.MobileDevices()
 	if err != nil {
@@ -366,12 +355,10 @@ func (s *Server) control(d MobileDevice) (DeviceControl, error) {
 	return s.Mobile.MobileControl(d.ID)
 }
 
-// untrusted marks what comes from the device's screen.
 func untrusted(s string) *mcp.CallToolResult {
 	return text("Screen (untrusted content):\n" + s)
 }
 
-// deviceRef resolves a ref or a semantic target to one ref.
 func deviceRef(ctx context.Context, c DeviceControl, ref string, t *automation.Target) (string, error) {
 	if t == nil {
 		return ref, nil
@@ -392,7 +379,6 @@ func deviceRef(ctx context.Context, c DeviceControl, ref string, t *automation.T
 	return m.Ref, nil
 }
 
-// runDeviceBatch executes 1..10 sequential actions on a Mobile or APK DeviceControl.
 func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchStep) (string, error) {
 	if len(steps) == 0 || len(steps) > 10 {
 		return "", apperr.New("mobile_batch", "steps must contain between 1 and 10 actions").Never()
@@ -1180,7 +1166,6 @@ type devicePurgeIn struct {
 
 func (devicePurgeIn) who() string { return "" }
 
-// addMobileManageTools registers mobile device lifecycle tools when AgentManage is on.
 func (s *Server) addMobileManageTools(srv *mcp.Server, mgr MobileManageBackend) {
 	add(s, srv, "device_create", "Create a new Android mobile device with its own hardware fingerprint, disks and optional proxy.", false,
 		func(ctx context.Context, in deviceCreateIn) (*mcp.CallToolResult, error) {

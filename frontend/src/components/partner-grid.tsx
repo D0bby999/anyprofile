@@ -6,7 +6,6 @@ import { partnerLink, partnerLogo, partnersOf, proxyTypes, type Partner, type Pr
 import { Dialog } from './dialog'
 import { Icon } from './icons'
 
-/** One tile per partner; a click opens its site in the default browser. */
 export function PartnerGrid({ items }: { items: Partner[] }) {
   return (
     <ul className="partnergrid">
@@ -43,7 +42,6 @@ export function PartnerGrid({ items }: { items: Partner[] }) {
   )
 }
 
-/** "Buy proxies" with its own dialog, for the places a user finds out they need a proxy. */
 export function BuyProxiesButton({ className = 'btn buy' }: { className?: string }) {
   const [open, setOpen] = useState(false)
   return (

@@ -11,8 +11,6 @@ import (
 	"testing"
 )
 
-// countingStore counts reads of the system store, which is what asks the
-// user on macOS.
 type countingStore struct {
 	*Memory
 	gets map[string]int
@@ -39,7 +37,6 @@ func (s *countingStore) reads() (n int) {
 func TestVaultOneSystemReadPerRun(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.vault")
 	store := newCounting()
-	// Saved before the vault, as their own items.
 	store.Memory.Set(ServiceSnapshotKey, "app", []byte("snap"))
 	store.Memory.Set(ServiceProxy, "p1", []byte("pw1"))
 
@@ -59,7 +56,6 @@ func TestVaultOneSystemReadPerRun(t *testing.T) {
 		t.Fatalf("proxy = %q", s)
 	}
 
-	// The next run (a new build): only the vault key comes from the store.
 	store.gets = map[string]int{}
 	v2 := NewVault(path, store)
 	for _, c := range []struct{ svc, acct, want string }{
@@ -73,14 +69,12 @@ func TestVaultOneSystemReadPerRun(t *testing.T) {
 		t.Fatalf("system store read %v, want the vault key once", store.gets)
 	}
 
-	// Nothing readable in the file without the key.
 	raw, _ := os.ReadFile(path)
 	for _, s := range []string{"snap", "pw1", "tok"} {
 		if bytes.Contains(raw, []byte(s)) {
 			t.Fatalf("file shows %q in the clear", s)
 		}
 	}
-	// Windows has no Unix modes: the file is the user's by its folder's ACL.
 	if fi, _ := os.Stat(path); runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("file mode %v", fi.Mode().Perm())
 	}
@@ -137,15 +131,12 @@ func TestVaultCopiesAreTheCallers(t *testing.T) {
 	v := NewVault(filepath.Join(t.TempDir(), "secrets.vault"), newCounting())
 	v.Set(ServiceCookieKey, "pr", []byte("key"))
 	s, _ := v.Get(ServiceCookieKey, "pr")
-	Wipe(s) // the launcher wipes the key after handing it over
+	Wipe(s)
 	if s, _ := v.Get(ServiceCookieKey, "pr"); string(s) != "key" {
 		t.Fatalf("wiping a copy changed the vault: %q", s)
 	}
 }
 
-// MoveIn asks for every legacy item at launch, then they are gone from the
-// system store: nothing is asked later (a profile closing reads the
-// snapshot key), and no old password is left behind.
 func TestVaultMoveIn(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "secrets.vault")
 	store := newCounting()
@@ -158,7 +149,6 @@ func TestVaultMoveIn(t *testing.T) {
 		store.Memory.Set(k[0], k[1], []byte(s))
 	}
 	v := NewVault(path, store)
-	// Already moved in on first use by the build before: only removed.
 	if s, _ := v.Get(ServiceProxy, "p2"); string(s) != "pw2" {
 		t.Fatalf("p2 = %q", s)
 	}
@@ -193,7 +183,6 @@ func TestVaultMoveIn(t *testing.T) {
 	}
 }
 
-// A store that cannot list (none today) leaves legacy items to first use.
 func TestVaultMoveInWithoutAList(t *testing.T) {
 	store := struct{ Store }{NewMemory()}
 	store.Set(ServiceProxy, "p1", []byte("pw1"))

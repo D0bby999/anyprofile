@@ -13,7 +13,6 @@ import (
 
 var procGlobalMemoryStatusEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
 
-// memoryStatusEx is MEMORYSTATUSEX.
 type memoryStatusEx struct {
 	Length               uint32
 	MemoryLoad           uint32
@@ -34,12 +33,6 @@ func hostMemBytes() uint64 {
 	return m.TotalPhys
 }
 
-// versionManifest is Chromium's version_assembly_manifest.template for a
-// release. chrome.exe names the assembly "155.0.8059.31" as a dependency, and
-// Windows refuses to start it ("side-by-side configuration is incorrect")
-// without this file beside it. AnyBrowser 0.5.1 does not ship it
-// (github.com/heretic-tech/apostate/issues/2); the workaround there is this
-// file. The release files themselves are not touched.
 func versionManifest(chromium string) []byte {
 	return []byte(`<?xml version='1.0' encoding='UTF-8' standalone='yes'?>
 <assembly xmlns='urn:schemas-microsoft-com:asm.v1' manifestVersion='1.0'>
@@ -52,7 +45,6 @@ func versionManifest(chromium string) []byte {
 `)
 }
 
-// completeApp writes the version assembly manifest the release lacks.
 func completeApp(app, chromium string) error {
 	want := versionManifest(chromium)
 	p := filepath.Join(app, chromium+".manifest")

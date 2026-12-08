@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package imgmark provides pure-Go Set-of-Mark (SoM) image annotation and
-// line-level snapshot diffing shared by Web, Mobile, and APK agent controllers.
 package imgmark
 
 import (
@@ -13,24 +11,20 @@ import (
 	"strings"
 )
 
-// Box is a labeled rectangle in image pixel coordinates.
 type Box struct {
 	Label          string
 	X1, Y1, X2, Y2 int
 }
 
 var palette = []color.RGBA{
-	{R: 220, G: 38, B: 38, A: 255},  // red
-	{R: 37, G: 99, B: 235, A: 255},  // blue
-	{R: 22, G: 163, B: 74, A: 255},  // green
-	{R: 147, G: 51, B: 234, A: 255}, // purple
-	{R: 217, G: 119, B: 6, A: 255},  // amber
-	{R: 13, G: 148, B: 136, A: 255}, // teal
+	{R: 220, G: 38, B: 38, A: 255},
+	{R: 37, G: 99, B: 235, A: 255},
+	{R: 22, G: 163, B: 74, A: 255},
+	{R: 147, G: 51, B: 234, A: 255},
+	{R: 217, G: 119, B: 6, A: 255},
+	{R: 13, G: 148, B: 136, A: 255},
 }
 
-// AnnotateJPEG decodes a JPEG image, draws crisp 2px bounding boxes with
-// high-contrast labels for each Box without touching any browser/app DOM,
-// and re-encodes as JPEG.
 func AnnotateJPEG(raw []byte, boxes []Box, quality int) ([]byte, error) {
 	if len(boxes) == 0 {
 		return raw, nil
@@ -130,7 +124,6 @@ func drawBadge(dst *image.RGBA, x, y int, label string, bg color.RGBA) {
 	}
 }
 
-// glyph5x7 returns a 7-row bitmap (5 LSBs per row) for uppercase ASCII labels.
 func glyph5x7(r rune) [7]byte {
 	switch r {
 	case '0':
@@ -164,11 +157,10 @@ func glyph5x7(r rune) [7]byte {
 	case '_':
 		return [7]byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F}
 	default:
-		// Compact fallback for any other letter (A-Z).
 		if g, ok := extraGlyphs[r]; ok {
 			return g
 		}
-		return [7]byte{0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04} // '?'
+		return [7]byte{0x0E, 0x11, 0x01, 0x06, 0x04, 0x00, 0x04}
 	}
 }
 

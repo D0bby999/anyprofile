@@ -2,7 +2,6 @@
 import { t } from '../i18n'
 import { Dialog } from './dialog'
 
-/** The list of keyboard shortcuts, opened with "?". */
 export function ShortcutSheet({ onClose }: { onClose: () => void }) {
   return (
     <Dialog title={t.keys.title} icon="settings" onClose={onClose} footer={<button type="button" className="btn" autoFocus onClick={onClose}>{t.common.close}</button>}>

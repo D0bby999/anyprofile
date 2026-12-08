@@ -10,9 +10,6 @@ import (
 	"strings"
 )
 
-// Identity is the hardware and build profile a mobile device presents to
-// Android apps so they see a consistent, realistic phone instead of a generic
-// LineageOS QEMU build.
 type Identity struct {
 	Template     string `json:"template"`
 	Model        string `json:"model"`
@@ -21,33 +18,30 @@ type Identity struct {
 	Device       string `json:"device"`
 	Product      string `json:"product"`
 	Board        string `json:"board"`
-	Platform     string `json:"platform"` // ro.board.platform (hides virtio/ranchu)
-	Hardware     string `json:"hardware"` // ro.hardware & ro.boot.hardware
-	Baseband     string `json:"baseband"` // ro.boot.baseband (hides unknown)
+	Platform     string `json:"platform"`
+	Hardware     string `json:"hardware"`
+	Baseband     string `json:"baseband"`
 	Fingerprint  string `json:"fingerprint"`
 	BuildID      string `json:"buildId"`
 	Incremental  string `json:"incremental"`
 	SecurityDate string `json:"securityDate"`
-	MIDR         string `json:"midr"`       // QEMU -cpu host,midr=<MIDR> (hides Apple Silicon 0x61)
-	Serial       string `json:"serial"`     // unique per device
-	IMEI         string `json:"imei"`       // Luhn-valid 15-digit IMEI
-	TAC          string `json:"tac"`        // 8-digit Type Allocation Code for the template
-	GLVendor     string `json:"glVendor"`   // Mesa driconf force_gl_vendor
-	GLRenderer   string `json:"glRenderer"` // Mesa driconf force_gl_renderer
+	MIDR         string `json:"midr"`
+	Serial       string `json:"serial"`
+	IMEI         string `json:"imei"`
+	TAC          string `json:"tac"`
+	GLVendor     string `json:"glVendor"`
+	GLRenderer   string `json:"glRenderer"`
 }
 
-// Carrier holds SIM/network operator properties matching a proxy's country.
 type Carrier struct {
 	Alpha        string
 	Numeric      string
 	ISO          string
 	CallingCode  string
 	MobilePrefix string
-	NSNLen       int // national significant number length (excluding calling code)
+	NSNLen       int
 }
 
-// SIMProfile holds a deterministic, realistic per-device SIM and modem identity
-// passed to anyprofile-vmm's modem simulator over control.sock.
 type SIMProfile struct {
 	PLMN     string
 	Operator string
@@ -57,7 +51,6 @@ type SIMProfile struct {
 	IMEI     string
 }
 
-// ControlCommand formats the `sim` control.sock command for anyprofile-vmm.
 func (s SIMProfile) ControlCommand() string {
 	return fmt.Sprintf("sim %s %s %s %s %s %s", s.PLMN, s.IMSI, s.ICCID, s.MSISDN, s.IMEI, s.Operator)
 }
@@ -76,7 +69,7 @@ var identityTemplates = []Identity{
 		BuildID:      "BP2A.250605.031.A2",
 		Incremental:  "13578691",
 		SecurityDate: "2025-06-05",
-		MIDR:         "0x411fd410", // ARM Cortex-A78
+		MIDR:         "0x411fd410",
 		TAC:          "35391811",
 		GLVendor:     "ARM",
 		GLRenderer:   "Mali-G715",
@@ -263,18 +256,8 @@ var countryCarriers = map[string]Carrier{
 	"BR": {Alpha: "Vivo", Numeric: "72410", ISO: "br", CallingCode: "55", MobilePrefix: "119", NSNLen: 11},
 }
 
-// PlayProtectClearScript wipes Google Services compliance state, the Checkin
-// Android ID token that survives `pm clear` under /data/misc_ce/0/checkin,
-// GSF/GMS/Play Store caches, and any stale com.google AccountManager rows
-// (which otherwise leave Play Store stuck on "Authentication is required")
-// while keeping non-Google accounts (Instagram, TikTok, etc.) untouched.
-// Note: must contain no single quotes because callers wrap it in `su 0 sh -c '...'`.
 const PlayProtectClearScript = `rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/data/com.google.android.gms/files/gmscompliance; pm clear com.google.android.gsf && pm clear com.google.android.gms && pm clear com.android.vending; if command -v sqlite3 >/dev/null 2>&1 && sqlite3 /data/system_ce/0/accounts_ce.db "SELECT 1 FROM accounts WHERE type=char(99,111,109,46,103,111,111,103,108,101) LIMIT 1;" 2>/dev/null | grep -q 1; then stop; sleep 2; for DB in /data/system_ce/0/accounts_ce.db /data/system_de/0/accounts_de.db; do [ -f "$DB" ] && sqlite3 "$DB" "DELETE FROM accounts WHERE type=char(99,111,109,46,103,111,111,103,108,101); DELETE FROM authtokens WHERE accounts_id NOT IN (SELECT _id FROM accounts); DELETE FROM extras WHERE accounts_id NOT IN (SELECT _id FROM accounts); DELETE FROM grants WHERE accounts_id NOT IN (SELECT _id FROM accounts); DELETE FROM visibility WHERE accounts_id NOT IN (SELECT _id FROM accounts); PRAGMA wal_checkpoint(TRUNCATE);" 2>/dev/null || true; done; sync; start; fi`
 
-// certifiedAVOProfiles lists AVO device templates whose bundled
-// ro.build.fingerprint matches a genuine global Google CTS-certified factory
-// build. Community templates with synthetic or China-only fingerprints fail
-// gmscompliance ("This device isn't Play Protect certified").
 var certifiedAVOProfiles = map[string]bool{
 	"google-pixel-7":           true,
 	"google-pixel-8-pro":       true,
@@ -290,13 +273,10 @@ var certifiedAVOProfiles = map[string]bool{
 	"poco-x6-pro":              true,
 }
 
-// CertifiedAVOProfile reports whether an AVO profile ID carries a verified
-// Google Play Protect CTS-certified build fingerprint.
 func CertifiedAVOProfile(id string) bool {
 	return certifiedAVOProfiles[strings.ToLower(strings.TrimSpace(id))]
 }
 
-// IdentityTemplates returns the built-in mobile hardware template IDs.
 func IdentityTemplates() []string {
 	out := make([]string, len(identityTemplates))
 	for i, tpl := range identityTemplates {
@@ -305,8 +285,6 @@ func IdentityTemplates() []string {
 	return out
 }
 
-// PickDistinctTemplate chooses a template from candidates deterministically
-// from seed while strongly preferring templates with the lowest count in used.
 func PickDistinctTemplate(seed string, candidates []string, used map[string]int) string {
 	if len(candidates) == 0 {
 		return ""
@@ -329,8 +307,6 @@ func PickDistinctTemplate(seed string, candidates []string, used map[string]int)
 	return pool[idx]
 }
 
-// IdentityFromProfile constructs a valid device Identity from an external
-// hardware profile (such as an AVO device JSON) with deterministic Serial/IMEI.
 func IdentityFromProfile(deviceID, templateID string, props map[string]string, board, platform, hardware, glVendor, glRenderer string) (Identity, bool) {
 	model := strings.TrimSpace(props["ro.product.model"])
 	brand := strings.TrimSpace(props["ro.product.brand"])
@@ -353,7 +329,6 @@ func IdentityFromProfile(deviceID, templateID string, props map[string]string, b
 	buildID := strings.TrimSpace(props["ro.build.id"])
 	inc := strings.TrimSpace(props["ro.build.version.incremental"])
 	if fp != "" && (buildID == "" || inc == "") {
-		// Format: brand/product/device:release/buildID/incremental:type/tags
 		if parts := strings.Split(fp, "/"); len(parts) >= 5 {
 			if buildID == "" {
 				buildID = parts[3]
@@ -434,8 +409,6 @@ func tacForBrand(brand string) string {
 	}
 }
 
-// IdentityFor returns a deterministic device identity for deviceID. If template
-// is empty or unknown, a template is chosen deterministically from deviceID.
 func IdentityFor(deviceID, template string) Identity {
 	h := sha256.Sum256([]byte("anyprofile-mobile-identity:" + deviceID))
 	var chosen Identity
@@ -448,7 +421,6 @@ func IdentityFor(deviceID, template string) Identity {
 	if chosen.Template == "" {
 		chosen = identityTemplates[int(h[0])%len(identityTemplates)]
 	}
-	// Realistic 14-char uppercase alphanumeric serial number.
 	chosen.Serial = strings.ToUpper(hex.EncodeToString(h[1:8]))
 	chosen.IMEI = luhnIMEI(chosen.TAC, h[8:14])
 	if chosen.Platform == "" {
@@ -468,7 +440,6 @@ func IdentityFor(deviceID, template string) Identity {
 	return chosen
 }
 
-// luhnIMEI builds a Luhn-valid 15-digit IMEI from an 8-digit TAC and 6 seed bytes.
 func luhnIMEI(tac string, seed []byte) string {
 	if len(tac) != 8 {
 		tac = "35391811"
@@ -500,7 +471,6 @@ func luhnIMEI(tac string, seed []byte) string {
 	return b.String()
 }
 
-// ValidIMEI checks that imei is 15 ASCII digits and passes the Luhn checksum.
 func ValidIMEI(imei string) bool {
 	if len(imei) != 15 {
 		return false
@@ -522,7 +492,6 @@ func ValidIMEI(imei string) bool {
 	return sum%10 == 0
 }
 
-// ParseIdentity decodes a stored IdentityJSON; an empty string returns zero and false.
 func ParseIdentity(raw string) (Identity, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -535,20 +504,16 @@ func ParseIdentity(raw string) (Identity, bool) {
 	return id, true
 }
 
-// MarshalIdentity serializes an Identity to JSON.
 func MarshalIdentity(id Identity) string {
 	b, _ := json.Marshal(id)
 	return string(b)
 }
 
-// CarrierFor returns a realistic carrier for an ISO-3166 alpha-2 country code.
 func CarrierFor(country string) (Carrier, bool) {
 	c, ok := countryCarriers[strings.ToUpper(strings.TrimSpace(country))]
 	return c, ok
 }
 
-// CountryOrTimezone returns country if known, otherwise infers a supported
-// country code from an IANA timezone name (falling back to "US").
 func CountryOrTimezone(country, tz string) string {
 	if _, ok := CarrierFor(country); ok {
 		return strings.ToUpper(strings.TrimSpace(country))
@@ -588,8 +553,6 @@ func CountryOrTimezone(country, tz string) string {
 	}
 }
 
-// SIMFor builds a deterministic, Luhn-valid SIMProfile for deviceID matching
-// country's carrier (falling back to US T-Mobile when country is unknown).
 func SIMFor(deviceID, country, imei string) SIMProfile {
 	c, ok := CarrierFor(country)
 	if !ok {
@@ -608,7 +571,6 @@ func SIMFor(deviceID, country, imei string) SIMProfile {
 		return b.String()
 	}
 	imsi := c.Numeric + digits(0, 15-len(c.Numeric))
-	// 20-digit Luhn-valid ICCID: "89" + calling code + MNC + device digits + check digit.
 	iccidBody := "89" + c.CallingCode + c.Numeric[3:]
 	iccidBody += digits(10, 19-len(iccidBody))
 	iccid := iccidBody + string(byte('0'+luhnCheckDigit(iccidBody)))
@@ -651,8 +613,6 @@ func validPropValue(v string) bool {
 	return true
 }
 
-// RenderIdentityScript renders the Magisk post-fs-data script that spoofs
-// Android system properties before app processes start.
 func RenderIdentityScript(id Identity) (string, error) {
 	props := [][2]string{
 		{"ro.product.model", id.Model},
@@ -713,15 +673,12 @@ func RenderIdentityScript(id Identity) (string, error) {
 		}
 		fmt.Fprintf(&b, "rp '%s' '%s'\n", kv[0], kv[1])
 	}
-	// Strip LineageOS-specific props so apps do not see a custom ROM signature.
 	b.WriteString("for p in $(getprop | sed -n 's/^\\[\\(ro\\.lineage\\.[^]]*\\)\\].*/\\1/p'); do\n")
 	b.WriteString("  rp --delete \"$p\"\n")
 	b.WriteString("done\n")
 	return b.String(), nil
 }
 
-// CarrierShellScript returns a root shell command applying carrier/SIM props
-// for the given ISO country code. Returns "" when country has no mapped carrier.
 func CarrierShellScript(country string) string {
 	c, ok := CarrierFor(country)
 	if !ok {
@@ -736,11 +693,8 @@ func CarrierShellScript(country string) string {
 	)
 }
 
-// BatteryShellScript returns an adb shell command that sets a realistic
-// unplugged battery level (58%–89%) derived from deviceID so apps do not see
-// a static 100% AC-plugged virtual battery.
 func BatteryShellScript(deviceID string) string {
 	h := sha256.Sum256([]byte("anyprofile-mobile-battery:" + deviceID))
-	level := 58 + int(h[0])%32 // 58..89
+	level := 58 + int(h[0])%32
 	return fmt.Sprintf("dumpsys battery unplug; dumpsys battery set level %d; dumpsys battery set status 3", level)
 }

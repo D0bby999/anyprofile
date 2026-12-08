@@ -11,8 +11,6 @@ import (
 	"strings"
 )
 
-// MobileDevice is one Android machine. Driver and Platform are fixed at
-// creation; DriverRef is how the driver finds it (a folder, an LDPlayer name).
 type MobileDevice struct {
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
@@ -40,7 +38,6 @@ type MobileDevice struct {
 	DeletedAt    string   `json:"deletedAt"`
 }
 
-// MobileLaunch records a running device. PIDStartTime guards against a recycled pid.
 type MobileLaunch struct {
 	DeviceID     string
 	PID          int
@@ -104,7 +101,6 @@ func (s *Store) GetMobileDevice(id string) (MobileDevice, error) {
 	return scanMobile(s.db.QueryRow(`SELECT `+mobileCols+` FROM mobile_devices WHERE id = ?`, id))
 }
 
-// UpdateMobileDevice saves the editable fields; driver and platform never change.
 func (s *Store) UpdateMobileDevice(d MobileDevice) error {
 	res, err := s.db.Exec(`UPDATE mobile_devices SET name=?, proxy_id=?, ram_mb=?, cpus=?, preset=?,
 		screen_w=?, screen_h=?, density=?, with_gms=?, identity_json=?, notes=?, tags=?, pinned=?, updated_at=? WHERE id=?`,
@@ -113,22 +109,18 @@ func (s *Store) UpdateMobileDevice(d MobileDevice) error {
 	return affected(res, err)
 }
 
-// SetMobileDriverState records what the driver made at creation.
 func (s *Store) SetMobileDriverState(id, ref, imageVersion string) error {
 	res, err := s.db.Exec(`UPDATE mobile_devices SET driver_ref=?, image_version=?, updated_at=? WHERE id=?`,
 		ref, imageVersion, now(), id)
 	return affected(res, err)
 }
 
-// SetMobileDriver updates a device's driver name when a platform migrates to a
-// new engine (such as macOS "vm" -> "avo").
 func (s *Store) SetMobileDriver(id, driver string) error {
 	res, err := s.db.Exec(`UPDATE mobile_devices SET driver=?, updated_at=? WHERE id=?`,
 		driver, now(), id)
 	return affected(res, err)
 }
 
-// ListMobileDevices lists live devices, or the trash, filtered like ListProfiles.
 func (s *Store) ListMobileDevices(f ProfileFilter) ([]MobileDevice, error) {
 	where := []string{"deleted_at IS NULL"}
 	if f.Trashed {
@@ -174,7 +166,6 @@ func (s *Store) setMobileDeleted(id string, at any) error {
 	return affected(res, err)
 }
 
-// PurgeMobileDevice removes the row; the caller removes the device itself first.
 func (s *Store) PurgeMobileDevice(id string) error {
 	res, err := s.db.Exec(`DELETE FROM mobile_devices WHERE id = ?`, id)
 	return affected(res, err)

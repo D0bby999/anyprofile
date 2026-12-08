@@ -38,8 +38,6 @@ describe('ProfileTable', () => {
     expect(screen.getByText('Mac M4 Pro · 1728×1117')).toBeTruthy()
     expect(screen.getByText('Fury')).toBeTruthy()
     expect(screen.getByText('67.84.146.69')).toBeTruthy()
-    // The country shows twice: in the proxy column, and as the narrow-window chip
-    // that keeps the proxy beside the name when that column is dropped.
     expect(screen.getAllByText('US')).toHaveLength(2)
     expect(screen.getAllByText(/u@gw:10001/).length).toBeGreaterThan(0)
     expect(screen.getByText(t.health.new)).toBeTruthy()
@@ -69,12 +67,10 @@ describe('ProfileTable', () => {
   it('keeps the row controls one size whatever the state', () => {
     const { container } = render(<ProfileTable {...props([row({ id: 'a' }), row({ id: 'b', state: 'running' }), row({ id: 'c', state: 'starting' })])} />)
     const cells = [...container.querySelectorAll('td.col-actions')]
-    // Same controls in every row: a closed one only hides its Focus slot.
     expect(cells.map((td) => td.querySelectorAll('button').length)).toEqual([3, 3, 3])
     const slot = cells[0].querySelector('button.slot') as HTMLButtonElement
     expect(slot.disabled && slot.tabIndex === -1 && slot.getAttribute('aria-hidden') === 'true').toBe(true)
     expect(cells[1].querySelector('button.slot')).toBeNull()
-    // Open and Close are both laid out so the button is as wide as the longer; only one is shown.
     for (const td of cells) expect(td.querySelectorAll('.actlabel > span').length).toBe(2)
     expect(screen.getAllByRole('button', { name: t.profiles.open })).toHaveLength(1)
     expect(screen.getByRole('button', { name: t.profiles.stop })).toBeTruthy()
@@ -85,27 +81,23 @@ describe('ProfileTable', () => {
     const onReorder = vi.fn()
     const rows = [row({ id: 'p', name: 'P', pinned: true }), row({ id: 'a', name: 'A' }), row({ id: 'b', name: 'B' }), row({ id: 'c', name: 'C' })]
     const { container } = render(<ProfileTable {...props(rows)} onReorder={onReorder} />)
-    // Rows 54 px tall, in their order in the DOM.
     const place = (el: HTMLElement) => [...container.querySelectorAll('tr[data-id]')].indexOf(el)
     vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) { return place(this) * 54 })
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => 54)
     const tr = (id: string) => container.querySelector<HTMLElement>(`tr[data-id="${id}"]`)!
-    const name = container.querySelectorAll('td.cellname b')[3] as HTMLElement // C's name: not a control
-    // A press that moves sideways is selecting text, not dragging.
+    const name = container.querySelectorAll('td.cellname b')[3] as HTMLElement
     fireEvent.pointerDown(name, { button: 0, clientX: 10, clientY: 180 })
     fireEvent.pointerMove(window, { clientX: 60, clientY: 182 })
     expect(container.querySelector('tr.dragging')).toBeNull()
     fireEvent.pointerUp(window)
-    // Up from C's name, past A and B and beyond P: it stops below P.
     fireEvent.pointerDown(name, { button: 0, clientX: 10, clientY: 180 })
     fireEvent.pointerMove(window, { clientX: 10, clientY: 170 })
     expect(tr('c').className).toContain('dragging')
     fireEvent.pointerMove(window, { clientX: 10, clientY: 0 })
-    expect(tr('c').style.transform).toBe('translateY(-108px)') // held at the top of its group
+    expect(tr('c').style.transform).toBe('translateY(-108px)')
     expect([tr('a').style.transform, tr('b').style.transform, tr('p').style.transform]).toEqual(['translateY(54px)', 'translateY(54px)', ''])
     fireEvent.pointerUp(window)
     expect(onReorder).toHaveBeenCalledWith(['p', 'c', 'a', 'b'])
-    // Escape while dragging slides it back and keeps the order.
     onReorder.mockClear()
     fireEvent.pointerDown(screen.getByRole('button', { name: t.profiles.dragRow('A') }), { button: 0, clientX: 10, clientY: 70 })
     fireEvent.pointerMove(window, { clientX: 10, clientY: 200 })
@@ -115,12 +107,11 @@ describe('ProfileTable', () => {
     expect(onReorder).not.toHaveBeenCalled()
     expect(tr('a').style.transform).toBe('')
     vi.restoreAllMocks()
-    await new Promise((r) => setTimeout(r)) // the drop's click guard lifts
+    await new Promise((r) => setTimeout(r))
   })
 
   it('marks the profiles an AI agent is driving', () => {
     render(<ProfileTable {...props([row({ id: 'a', state: 'running' }), row({ id: 'b', name: 'Kênh B' })])} agents={new Set(['a'])} />)
-    // The row is tinted and titled; no chip joins the status cell.
     const rows = screen.getAllByTitle(t.agent.title)
     expect(rows).toHaveLength(1)
     expect(rows[0].tagName).toBe('TR')

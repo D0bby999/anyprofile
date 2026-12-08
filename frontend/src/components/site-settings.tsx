@@ -14,7 +14,6 @@ type Form = { id: string; name: string; domains: string; startUrl: string; color
 
 const emptyForm: Form = { id: '', name: '', domains: '', startUrl: '', color: '#6B7280' }
 
-/** Manage the user's own platforms: list, add, edit and delete. */
 export function SiteSettings({ sites, reload }: Props) {
   const custom = sites.filter((s) => s.custom)
   const [form, setForm] = useState<Form | null>(null)

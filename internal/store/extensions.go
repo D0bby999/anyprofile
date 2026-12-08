@@ -2,14 +2,12 @@
 
 package store
 
-// Extension is one unpacked extension in the library.
 type Extension struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Version   string `json:"version"`
 	CreatedAt string `json:"createdAt"`
-	// Profiles counts the profiles that load it.
-	Profiles int `json:"profiles"`
+	Profiles  int    `json:"profiles"`
 }
 
 func (s *Store) CreateExtension(e *Extension) error {
@@ -39,13 +37,11 @@ func (s *Store) ListExtensions() ([]Extension, error) {
 	return out, rows.Err()
 }
 
-// DeleteExtension removes the extension and every profile's use of it.
 func (s *Store) DeleteExtension(id string) error {
 	res, err := s.db.Exec(`DELETE FROM extensions WHERE id = ?`, id)
 	return affected(res, err)
 }
 
-// SetProfileExtension turns one extension on or off for one profile.
 func (s *Store) SetProfileExtension(profileID, extID string, on bool) error {
 	var err error
 	if on {
@@ -56,7 +52,6 @@ func (s *Store) SetProfileExtension(profileID, extID string, on bool) error {
 	return err
 }
 
-// extensionsByProfile maps profile ids to the extension ids they load.
 func (s *Store) extensionsByProfile(id string) (map[string][]string, error) {
 	q := `SELECT profile_id, extension_id FROM profile_extensions`
 	var args []any

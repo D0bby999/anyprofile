@@ -14,16 +14,13 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// Upload is one file an agent may put into a page.
 type Upload struct {
-	Name string `json:"name"` // relative to the uploads folder, with /
+	Name string `json:"name"`
 	Size int64  `json:"size"`
 }
 
 const maxUploadsListed = 500
 
-// ListUploads lists the regular files under dir, hidden ones and symlinks left
-// out, at most 500.
 func ListUploads(dir string) ([]Upload, error) {
 	if dir == "" {
 		return nil, apperr.New("agent_upload", "there is no uploads folder")
@@ -53,9 +50,6 @@ func ListUploads(dir string) ([]Upload, error) {
 	return out, err
 }
 
-// ResolveUploads turns names into paths of regular files inside dir. Absolute
-// paths, .. and symlinks that lead out of dir are refused: a page could talk
-// an agent into uploading a private file, and this folder is the fence.
 func ResolveUploads(dir string, names []string) ([]string, error) {
 	if len(names) == 0 {
 		return nil, apperr.New("agent_upload", "name at least one file from list_uploads")
@@ -90,8 +84,6 @@ func ResolveUploads(dir string, names []string) ([]string, error) {
 	return out, nil
 }
 
-// DeleteUploads removes files or subfolders inside dir, refusing anything that
-// escapes dir (including symlinks). Empty parent folders under dir are pruned.
 func DeleteUploads(dir string, names []string) (int64, error) {
 	if len(names) == 0 {
 		return 0, apperr.New("agent_upload", "name at least one file or folder from list_uploads")
@@ -148,9 +140,6 @@ func DeleteUploads(dir string, names []string) (int64, error) {
 	return freed, nil
 }
 
-// UploadFile puts files (already resolved by ResolveUploads) into the file
-// input ref, or into the one that opens when ref is clicked, like the
-// "Select files" button of an upload dialog.
 func (b *Browser) UploadFile(ctx context.Context, id, ref string, files []string) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -172,13 +161,10 @@ func (b *Browser) UploadFile(ctx context.Context, id, ref string, files []string
 	if err := b.call(ctx, sessionOf(t, f), "DOM.setFileInputFiles", map[string]any{"files": files, "backendNodeId": node}, nil); err != nil {
 		return Tab{}, err
 	}
-	pause(500*time.Millisecond, 900*time.Millisecond) // let the page take the files
+	pause(500*time.Millisecond, 900*time.Millisecond)
 	return b.describe(ctx, t), nil
 }
 
-// chooserInput clicks ref with the file chooser intercepted and returns the
-// input the page opened it for. The chooser event needs the Page domain,
-// which attach turns on.
 func (b *Browser) chooserInput(ctx context.Context, t *tab, ref string, count int) (int64, error) {
 	events, cancel := b.conn.Subscribe(64)
 	defer cancel()

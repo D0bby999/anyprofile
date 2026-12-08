@@ -14,7 +14,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// nameSeries names n new profiles: "base" alone, or "base 1" .. "base n".
 func nameSeries(base string, n int) []string {
 	if n == 1 {
 		return []string{base}
@@ -26,25 +25,23 @@ func nameSeries(base string, n int) []string {
 	return out
 }
 
-// BulkCreate is the "create several" form.
 type BulkCreate struct {
-	Engine   string   `json:"engine"` // "" means the default engine
+	Engine   string   `json:"engine"`
 	BaseName string   `json:"baseName"`
-	Count    int      `json:"count"` // 1..100
-	Proxy    string   `json:"proxy"` // "auto" (one free proxy each) or "none"
+	Count    int      `json:"count"`
+	Proxy    string   `json:"proxy"`
 	Sites    []string `json:"sites"`
 	StartURL string   `json:"startUrl"`
 	Notes    string   `json:"notes"`
 	Tags     []string `json:"tags"`
 }
 
-// DuplicateInput copies a profile's settings, never its identity or account.
 type DuplicateInput struct {
-	Engine   string `json:"engine"` // "" means the default engine, never the source's
+	Engine   string `json:"engine"`
 	SourceID string `json:"sourceId"`
-	BaseName string `json:"baseName"` // "" means "<source name> copy"
-	Count    int    `json:"count"`    // 1..50
-	Proxy    string `json:"proxy"`    // "auto" or "none"
+	BaseName string `json:"baseName"`
+	Count    int    `json:"count"`
+	Proxy    string `json:"proxy"`
 }
 
 func (s *Service) freeProxyCount() (int, error) {
@@ -68,7 +65,6 @@ func checkProxyMode(mode string) error {
 	return nil
 }
 
-// CreateProfiles makes count profiles, each with its own free proxy or none.
 func (s *Service) CreateProfiles(ctx context.Context, in BulkCreate) ([]store.Profile, error) {
 	if in.Count < 1 || in.Count > 100 {
 		return nil, apperr.New("bad_count", "between 1 and 100 profiles")
@@ -111,10 +107,6 @@ func (s *Service) CreateProfiles(ctx context.Context, in BulkCreate) ([]store.Pr
 	return out, nil
 }
 
-// DuplicateProfile copies a profile's platform, start pages, tags and notes
-// into count new profiles with fresh identities. Accounts and cookies are
-// never copied, nor is the engine: a copy is how an account moves to another
-// engine.
 func (s *Service) DuplicateProfile(ctx context.Context, in DuplicateInput) ([]store.Profile, error) {
 	src, err := s.Store.GetProfile(in.SourceID)
 	if err != nil {
@@ -147,9 +139,6 @@ func (s *Service) DuplicateProfile(ctx context.Context, in DuplicateInput) ([]st
 	return out, err
 }
 
-// SetSitesMany gives several profiles the same platforms. Each profile's
-// start pages follow, as in the profile form: a platform added brings its
-// start page, one removed takes its own away, typed lines stay.
 func (s *Service) SetSitesMany(ids []string, siteIDs []string) error {
 	if err := s.checkSites(siteIDs); err != nil {
 		return err
@@ -158,7 +147,7 @@ func (s *Service) SetSitesMany(ids []string, siteIDs []string) error {
 	if err != nil {
 		return err
 	}
-	defer s.notify("profiles") // also after a partial failure: earlier rows did change
+	defer s.notify("profiles")
 	for _, id := range ids {
 		p, err := s.Store.GetProfile(id)
 		if err != nil {
@@ -175,10 +164,8 @@ func (s *Service) SetSitesMany(ids []string, siteIDs []string) error {
 	return nil
 }
 
-// AddTagMany adds one tag to several profiles, without duplicating it.
-// SetPinnedMany pins profiles to the top of the list, or unpins them.
 func (s *Service) SetPinnedMany(ids []string, pinned bool) error {
-	defer s.notify("profiles") // also after a partial failure: earlier rows did change
+	defer s.notify("profiles")
 	for _, id := range ids {
 		p, err := s.Store.GetProfile(id)
 		if err != nil {
@@ -200,7 +187,7 @@ func (s *Service) AddTagMany(ids []string, tag string) error {
 	if tag == "" {
 		return apperr.New("tag_empty", "type a tag")
 	}
-	defer s.notify("profiles") // also after a partial failure: earlier rows did change
+	defer s.notify("profiles")
 	for _, id := range ids {
 		p, err := s.Store.GetProfile(id)
 		if err != nil {
@@ -223,8 +210,6 @@ func (s *Service) AddTagMany(ids []string, tag string) error {
 	return nil
 }
 
-// AssignProxiesMany assigns a proxy to each profile (sequentially, so the
-// auto picker sees each previous assignment) and reports per-profile errors.
 func (s *Service) AssignProxiesMany(ctx context.Context, ids []string, mode string) map[string]string {
 	out := map[string]string{}
 	if err := checkProxyMode(mode); err != nil {
@@ -271,9 +256,6 @@ func (s *Service) AssignProxiesMany(ctx context.Context, ids []string, mode stri
 	return out
 }
 
-// syncStartURLs keeps start pages in step with the platforms: a platform
-// added brings its start page for country cc, one removed takes away its own
-// (for any country), typed lines stay.
 func syncStartURLs(text string, before, after []string, sites []site.Site, cc string) string {
 	byID := map[string]site.Site{}
 	for _, x := range sites {
@@ -301,8 +283,6 @@ func syncStartURLs(text string, before, after []string, sites []site.Site, cc st
 	return strings.Join(lines, "\n")
 }
 
-// regionStartURLs points each platform start page at country cc's version
-// (TikTok Shop US for a US proxy); other lines stay.
 func regionStartURLs(text string, siteIDs []string, sites []site.Site, cc string) string {
 	var out []string
 	for _, l := range strings.Split(text, "\n") {

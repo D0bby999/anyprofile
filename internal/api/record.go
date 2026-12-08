@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 )
 
-// mcpAction maps a tool name to the flow action it becomes. Observation tools
-// are absent on purpose: the MCP wrapper only records non-read-only calls.
 var mcpAction = map[string]string{
 	"navigate": "navigate", "click": "click", "click_text": "click_text", "type": "type", "press_key": "press",
 	"scroll": "scroll", "select_option": "select", "upload_file": "upload",
@@ -19,8 +17,6 @@ var mcpAction = map[string]string{
 	"device_pull_file": "pull",
 }
 
-// recordMCP appends a successful MCP action to the recording lease owned by
-// this MCP session. Unknown tools and open/close are skipped.
 func (in mcpRecordIn) who() string {
 	if in.Profile != "" {
 		return in.Profile
@@ -50,7 +46,6 @@ func (s *Server) recordMCP(ctx context.Context, tool string, in any) {
 	(&s.leases).appendForOwner("mcp:"+sid, step)
 }
 
-// mcpRecordIn is the surface to record.
 type mcpRecordIn struct {
 	Profile string `json:"profile,omitempty" jsonschema:"profile to record"`
 	Device  string `json:"device,omitempty" jsonschema:"device to record instead of a profile"`

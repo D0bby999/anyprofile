@@ -79,7 +79,6 @@ describe('EngineSettings', () => {
     const apostate = main.EngineInfo.createFrom({ engine: 'apostate', version: '0.5.1', chromium: '155.0.8059.31', installed: true, problem: '', default: false })
     const anybrowser = main.EngineInfo.createFrom({ engine: 'anybrowser', version: '0.5.1', chromium: '155.0.8059.31', installed: true, problem: '', default: true })
     render(<ToastProvider><EngineSettings engines={[anybrowser, apostate]} counts={{ anybrowser: 3 }} defaults={defaults} onChanged={vi.fn()} /></ToastProvider>)
-    // The rule is on the page, not only in the tooltip of the profile's engine row.
     expect(screen.getByText(t.engines.defaultHint)).toBeTruthy()
     const block = screen.getByText('Apostate').closest('.engine') as HTMLElement
     fireEvent.click(within(block).getByRole('radio'))
@@ -114,7 +113,6 @@ describe('EngineSettings', () => {
   it('offers a newer version and lists every version', async () => {
     const onChanged = vi.fn()
     render(<ConfirmProvider><EngineSettings engines={engines} counts={{}} defaults={defaults} onChanged={onChanged} /></ConfirmProvider>)
-    // Fury has 0.3.5 installed and 0.4.5 not yet: offered. AnyBrowser has none installed: no banner.
     expect(await screen.findByText(t.engines.newer('0.4.5'))).toBeTruthy()
     expect(screen.queryByText(t.engines.newer('0.5.1'))).toBeNull()
     expect(screen.getByText(t.engines.versions(2))).toBeTruthy()
@@ -123,7 +121,6 @@ describe('EngineSettings', () => {
     fireEvent.click(screen.getAllByRole('button', { name: t.engines.download })[0])
     await waitFor(() => expect(installVersion).toHaveBeenCalledWith('fury', '0.4.5'))
 
-    // Remove asks first; its profiles are named in the question.
     fireEvent.click(screen.getByRole('button', { name: t.engines.remove }))
     expect(await screen.findByText(t.engines.removeBody(2))).toBeTruthy()
     fireEvent.click(screen.getAllByRole('button', { name: t.engines.remove }).at(-1)!)

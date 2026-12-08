@@ -11,8 +11,6 @@ import (
 	"time"
 )
 
-// traceLine is one MCP tool call. It never carries page content or typed text,
-// only what the tool was asked to do and how it ended.
 type traceLine struct {
 	TS   string `json:"ts"`
 	Tool string `json:"tool"`
@@ -23,8 +21,6 @@ type traceLine struct {
 	Shot string `json:"shot,omitempty"`
 }
 
-// trace appends one line to Traces/<date>.jsonl. Tracing must never fail a
-// tool call: a missing folder or a full disk is ignored.
 func (s *Server) trace(tool, who string, ms int64, err error, shot string) {
 	if s.Traces == "" {
 		return
@@ -54,8 +50,6 @@ func (s *Server) trace(tool, who string, ms int64, err error, shot string) {
 	_ = f.Close()
 }
 
-// traceShot saves the surface as a JPEG on a failed tool call. A screenshot
-// that cannot be taken is not an error: the trace line simply has no shot.
 func (s *Server) traceShot(tool, who string, browser bool) string {
 	if s.Traces == "" || who == "" {
 		return ""

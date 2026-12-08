@@ -21,7 +21,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/control"
 )
 
-// fakeMobile is the app's devices: "Phone" runs, "Spare" does not.
 type fakeMobile struct {
 	mu      sync.Mutex
 	devices []MobileDevice
@@ -207,7 +206,6 @@ func TestMCPMobileTools(t *testing.T) {
 	if out, isErr = call(t, cs, "open_device", map[string]any{"device": "Spare"}); isErr || !slices.Equal(fm.started, []string{"d2"}) {
 		t.Fatalf("open_device = %q, started %v", out, fm.started)
 	}
-	// Lease check and recording on mobile devices:
 	two, err := connect(t, srv, rewrite{token: token})
 	if err != nil {
 		t.Fatal(err)
@@ -313,7 +311,6 @@ func TestMCPMobileManageTools(t *testing.T) {
 	fm := &fakeMobileManage{fakeMobile: &fakeMobile{ctl: &fakeControl{}, devices: []MobileDevice{
 		{ID: "d2", Serial: 2, Name: "Spare", State: "stopped"},
 	}}}
-	// Gate off: management tools must not be registered.
 	_, sOff, srvOff := mcpSetupWith(t, fm)
 	sOff.AgentManage = false
 	csOff, err := connect(t, srvOff, rewrite{token: token})
@@ -327,7 +324,6 @@ func TestMCPMobileManageTools(t *testing.T) {
 		}
 	}
 
-	// Gate on: create, update, proxy assign, trash/restore/purge with confirmations.
 	f := &fake{pipe: &pipe{done: make(chan struct{})}}
 	sOn := New(f, slog.New(slog.NewTextHandler(&logBuf, nil)), port, token)
 	sOn.Agent = agent.NewHub(time.Minute)

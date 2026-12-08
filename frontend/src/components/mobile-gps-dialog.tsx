@@ -26,7 +26,6 @@ type Props = {
   onToast: (msg: string) => void
 }
 
-/** Virtual GPS dialog with city presets and one-click proxy geolocation sync. */
 export function MobileGpsDialog({ row, onClose, onToast }: Props) {
   const [lat, setLat] = useState('10.7769')
   const [lon, setLon] = useState('106.7009')

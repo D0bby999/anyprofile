@@ -21,34 +21,16 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// seedDraws bounds how many seeds a new profile tries before falling back to
-// the host's own machine. On an 8-core host only the chips that shipped with 8
-// cores are servable, so a few draws are expected; 24 leaves the odds of a
-// false fallback well under one percent.
 const seedDraws = 24
 
-// errEngineMissing means the binary itself is not there, which is the only case
-// where profile creation keeps the old host-machine fallback. Any other failure
-// is refused: silently pinning the host machine is what produced impossible
-// machines in the first place.
 var errEngineMissing = errors.New("engine binary is not installed")
 
-// canvasNoiseForNewProfiles is the policy switch for the profile-seeded canvas
-// readback noise. On since 2026-11-02: patch 0163 moves a pixel only where the
-// window around it holds an edge and leaves a pixel-aligned fill exact, and the
-// packaged build then measured "consistent, no masking" on Pixelscan with the
-// noise on, IPhey 100, one hash on all seven readback routes and two seeds
-// rendering different canvases. Two profiles on one machine otherwise share a
-// canvas hash, which lets a site link them. Profiles created before this date
-// keep their stored value, so their pixels do not move.
 const canvasNoiseForNewProfiles = true
 
-// Composition is the part of --fingerprint-explain that decides whether this
-// host can serve a seed.
 type Composition struct {
 	Servable bool
-	Cores    int // 0 when the engine composed none
-	MemGiB   int // 0 when the engine composed none
+	Cores    int
+	MemGiB   int
 }
 
 var (
@@ -58,14 +40,6 @@ var (
 	compositionGiB   = regexp.MustCompile(`gib-(\d+)`)
 )
 
-// ParseComposition reads the cpu (and memory) rows of --fingerprint-explain.
-//
-//	"cpu  dispersion  catalogue-value  cores-8"        -> servable, 8 cores
-//	"cpu  host-inherited  host-inherited  (inherited)" -> not servable
-//
-// The engine leaves a surface "inherited" when no catalogue option fits this
-// host; for cpu that means the claimed chip needs more cores than the machine
-// has, and launching would produce a machine that cannot exist.
 func ParseComposition(out string) (Composition, error) {
 	cpu := compositionCPU.FindStringSubmatch(out)
 	if cpu == nil {
@@ -94,15 +68,8 @@ func ParseComposition(out string) (Composition, error) {
 	return c, nil
 }
 
-// Complete reports whether the machine was composed in full: a servable chip
-// and a memory this host can serve. A chip left with only inherited memory
-// would still be pinned to the host's memory, which can describe a machine that
-// never shipped in that configuration (an M1 Pro with 8 GiB, say).
 func (c Composition) Complete() bool { return c.Servable && c.MemGiB > 0 }
 
-// drawServable draws seeds until compose reports one this host can serve. It
-// stops at attempts, or at the first compose error (the engine is not
-// installed, so nothing can be checked), and reports whether it found one.
 func drawServable(draw func() string, compose func(seed string) (Composition, error), attempts int) (string, Composition, bool, error) {
 	for i := 0; i < attempts; i++ {
 		seed := draw()
@@ -120,11 +87,6 @@ func drawServable(draw func() string, compose func(seed string) (Composition, er
 	return "", Composition{}, false, nil
 }
 
-// ComposeIdentity draws a seed the installed release can serve in full and
-// pins the machine it composes. A seed whose chip needs more cores than this
-// host has would otherwise come back with the host's core count and describe a
-// machine that never existed (an M4 with 8 cores, say). When the engine cannot
-// be run — not installed yet — the host's own machine is used, as before.
 func (a *AnyBrowser) ComposeIdentity(ctx context.Context, version string, roll uint64) (engine.Identity, error) {
 	cores, mem := a.hostInfo()
 	host := store.EngineMeta{HWC: cores, MemGiB: mem, CanvasNoise: canvasNoiseForNewProfiles}
@@ -161,9 +123,6 @@ func (a *AnyBrowser) ComposeIdentity(ctx context.Context, version string, roll u
 	return engine.Identity{PersonaID: a.persona, Platform: platform, Meta: meta, SeedHex: seed}, nil
 }
 
-// compose runs the release's own explain mode on a throwaway profile. It never
-// opens a window: the binary prints the composition and exits, and --disable-gpu
-// keeps it away from the host's GPU and from a crash-restore state.
 func (a *AnyBrowser) compose(ctx context.Context, version, seed string) (Composition, error) {
 	r, err := a.release(version)
 	if err != nil {
@@ -202,7 +161,6 @@ func (a *AnyBrowser) compose(ctx context.Context, version, seed string) (Composi
 	return ParseComposition(string(out))
 }
 
-// randomSeed is the 16-hex-digit seed a profile is composed from.
 func randomSeed() string {
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {

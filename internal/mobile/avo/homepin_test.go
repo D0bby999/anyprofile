@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// The watcher moves a newly installed app from screen 1 to the first free cell
-// on screen 0, and leaves older items (user drags) alone.
 func TestHomePinWatcherMovesNewAppToFirstScreen(t *testing.T) {
 	if _, err := exec.LookPath("sqlite3"); err != nil {
 		t.Skip("sqlite3 not installed")
@@ -37,7 +35,6 @@ INSERT INTO favorites VALUES (1,-100,0,0,0,1,1,0),(2,-100,0,1,0,1,1,0),(3,-100,1
 	if err := os.WriteFile(state, []byte("3\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Play Store installs a new app; Launcher3 drops it on screen 1.
 	sql(`INSERT INTO favorites VALUES (4,-100,1,0,0,1,1,0);`)
 
 	cmd := exec.Command("sh", script, "once")

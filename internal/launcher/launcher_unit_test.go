@@ -33,19 +33,16 @@ func TestCookieKeyLifecycle(t *testing.T) {
 		t.Fatal("key must be stable across launches")
 	}
 
-	// A different key in the Keychain than the profile was sealed with: refuse.
 	sec.Set(secrets.ServiceCookieKey, "p", bytes.Repeat([]byte{1}, 32))
 	if _, err := cookieKey(sec, "p", udd); err == nil {
 		t.Fatal("mismatched key accepted")
 	}
 
-	// Key gone but the profile has a fingerprint: refuse, never regenerate silently.
 	sec.Delete(secrets.ServiceCookieKey, "p")
 	if _, err := cookieKey(sec, "p", udd); !errors.Is(err, ErrCookieKeyLost) {
 		t.Fatalf("lost key err = %v", err)
 	}
 
-	// Key present, fingerprint missing (older profile): adopt the key and record it.
 	udd2 := t.TempDir()
 	sec.Set(secrets.ServiceCookieKey, "q", k1)
 	if k, err := cookieKey(sec, "q", udd2); err != nil || !bytes.Equal(k, k1) {
@@ -75,7 +72,6 @@ func TestSingletonPID(t *testing.T) {
 	}
 }
 
-// stubEngine stops every launch at BuildLaunch, after the cookie-key step.
 type stubEngine struct {
 	engine.Engine
 	cookieKey bool
@@ -149,8 +145,6 @@ func TestLeaveBrowserWhenHidden(t *testing.T) {
 	wasCanLeave := canLeaveToSelf
 	defer func() { canLeaveToSelf = wasCanLeave }()
 
-	// When AnyProfile is running in the background (hidden or no window on screen),
-	// leaveBrowser must return true immediately without activating AnyProfile.
 	canLeaveToSelf = func() bool { return false }
 	if !leaveBrowser(99999) {
 		t.Fatal("leaveBrowser must return true when AnyProfile is not visible")
@@ -191,7 +185,6 @@ func TestStartHeadlessClampsStartURLsAndSkipsBehind(t *testing.T) {
 	if len(eng.gotRT.StartURLs) != 1 || eng.gotRT.StartURLs[0] != "https://a.example" {
 		t.Fatalf("headless StartURLs = %v, want single URL", eng.gotRT.StartURLs)
 	}
-	// Normal Start keeps every start URL.
 	if err := l.Start(context.Background(), "p1"); err == nil || err.Error() != "stop here" {
 		t.Fatalf("Start err = %v", err)
 	}
@@ -212,12 +205,10 @@ func TestApplyHeadlessArgsSetsWindowSizeAndMacRetinaDPR(t *testing.T) {
 	if runtime.GOOS == "darwin" && !slices.Contains(args, "--force-device-scale-factor=2") {
 		t.Fatalf("missing macOS Retina scale factor in %v", args)
 	}
-	// Smaller profile screen clamps window-size so headless never exceeds it.
 	small := applyHeadlessArgs(nil, largeMonitor, Rect{W: 1024, H: 768})
 	if !slices.Contains(small, "--window-size=1024,768") {
 		t.Fatalf("expected 1024,768 clamped to profile screen in %v", small)
 	}
-	// Unknown or corrupted (400x300) baseline uses safe 1280x720 desktop size.
 	fallback := applyHeadlessArgs([]string{"--headless=new"}, largeMonitor, Rect{})
 	if !slices.Contains(fallback, "--window-size=1280,720") {
 		t.Fatalf("missing safe fallback --window-size=1280,720 in %v", fallback)

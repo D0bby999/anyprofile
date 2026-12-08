@@ -8,9 +8,6 @@ import (
 	"github.com/keybase/go-keychain"
 )
 
-// Keychain stores secrets as generic passwords in the user's login keychain
-// through the Security framework (no /usr/bin/security subprocess, so a secret
-// never appears in a process listing). Items are never synchronizable.
 type Keychain struct{}
 
 func (Keychain) Get(service, account string) ([]byte, error) {
@@ -47,8 +44,6 @@ func (Keychain) Set(service, account string, data []byte) error {
 	return keychain.UpdateItem(q, upd)
 }
 
-// Accounts lists the accounts stored under service. Only names are read, so
-// macOS does not ask for access.
 func (Keychain) Accounts(service string) ([]string, error) {
 	accts, err := keychain.GetGenericPasswordAccounts(service)
 	if errors.Is(err, keychain.ErrorItemNotFound) {

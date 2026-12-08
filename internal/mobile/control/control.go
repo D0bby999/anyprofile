@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package control drives a running Android device for an AI agent, over the
-// adb that AnyProfile holds: the screen as an outline with refs, taps,
-// swipes, typing, keys, screenshots, apps and files. It works the same on a
-// macOS VM and an LDPlayer instance. Nothing an agent sends reaches the
-// shell as code: text goes base64 through ADBKeyBoard, package names and
-// keys are checked, files come from the uploads folder only.
 package control
 
 import (
@@ -36,12 +30,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
 )
 
-// ADBKeyBoard (github.com/senzhk/ADBKeyBoard, GPL-2.0) is an input method
-// that types what it receives in a broadcast, base64 encoded: Vietnamese,
-// emoji, anything. It is installed on first use and set only while typing.
-// Aurora Store (gitlab.com/AuroraOSS/AuroraStore, GPL-3.0, F-Droid build) is
-// downloaded on demand when the user asks to install it.
-// Updating the pins: docs/mobile-maintenance.md.
 const (
 	keyboardIME    = "com.android.adbkeyboard/.AdbIME"
 	keyboardPkg    = "com.android.adbkeyboard"
@@ -58,16 +46,10 @@ const (
 	cmdTimout = 30 * time.Second
 )
 
-// Device is one running device. Its refs live until the next Snapshot.
 type Device struct {
-	ADB adb.Client
-	// Runtime is where downloaded helper apps are kept.
-	Runtime string
-	// Locale is the BCP-47 language tag (e.g. "vi-VN") applied to newly installed apps.
-	Locale string
-	// FastScreenshot, when set by the VM driver (e.g. Darwin AVO POSIX SHM),
-	// returns a JPEG directly from the shared-memory framebuffer (~10 ms)
-	// before falling back to `adb exec-out screencap -p`.
+	ADB            adb.Client
+	Runtime        string
+	Locale         string
 	FastScreenshot func(ctx context.Context) ([]byte, int, int, error)
 
 	mu          sync.Mutex
@@ -91,7 +73,6 @@ func (d *Device) note(start time.Time) {
 	d.metrics.LastActionMS = time.Since(start).Milliseconds()
 }
 
-// Metrics reports this control handle's action timings.
 func (d *Device) Metrics() mobile.Metrics {
 	d.metricsMu.Lock()
 	defer d.metricsMu.Unlock()
@@ -100,12 +81,6 @@ func (d *Device) Metrics() mobile.Metrics {
 
 var errNoRef = apperr.New("mobile_ref", "that ref is not on the screen any more; take a new device_snapshot")
 
-// wake turns the screen on before an action that needs it. A headless device's
-// screen turns off after 15 s (the VM driver sets that); a sleeping Android
-// still answers adb, but a screenshot would be black and a tap could land on
-// the lock screen. The 10 s window keeps a burst of taps or the 400 ms preview
-// loop from paying the keyevent every time; the screen timeout is 15 s, so the
-// next burst after a pause wakes it again.
 func (d *Device) wake(ctx context.Context) {
 	d.wakeMu.Lock()
 	if time.Since(d.wokeAt) < 10*time.Second {
@@ -138,7 +113,6 @@ func (d *Device) shell(ctx context.Context, line string) (string, error) {
 	return d.ADB.Shell(ctx, line)
 }
 
-// Close releases the persistent shell; the next action opens a new one.
 func (d *Device) Close() {
 	d.shMu.Lock()
 	defer d.shMu.Unlock()
@@ -148,8 +122,6 @@ func (d *Device) Close() {
 	}
 }
 
-// Snapshot is the screen as an outline. A screen that never settles (a video
-// feed) cannot be dumped; the error says to use a screenshot instead.
 func (d *Device) Snapshot(ctx context.Context) (string, error) {
 	d.wake(ctx)
 	start := time.Now()
@@ -159,8 +131,6 @@ func (d *Device) Snapshot(ctx context.Context) (string, error) {
 		d.metrics.SnapshotMS = time.Since(start).Milliseconds()
 		d.metricsMu.Unlock()
 	}()
-	// Fast path: opt-in Accessibility Portal (~30-80ms in-memory RAM read) with
-	// automatic fallback to `uiautomator dump` when Portal is disabled or unavailable.
 	if outline, refs, perr := d.portalSnapshot(ctx); perr == nil {
 		d.mu.Lock()
 		d.refs = refs
@@ -174,8 +144,6 @@ func (d *Device) Snapshot(ctx context.Context) (string, error) {
 	dumpCmd := "uiautomator dump " + dumpPath + " >/dev/null 2>&1 && cat " + dumpPath + "; rm -f " + dumpPath
 	out, err := d.shell(ctx, dumpCmd)
 	if err != nil || !strings.Contains(out, "<hierarchy") {
-		// Headless devices often wake from Doze or finish dismissing keyguard on first dump;
-		// wake + dismiss keyguard and retry once before reporting a moving screen.
 		_, _ = d.shell(ctx, "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard >/dev/null 2>&1 || true")
 		select {
 		case <-ctx.Done():
@@ -201,9 +169,6 @@ func (d *Device) Snapshot(ctx context.Context) (string, error) {
 	return outline, nil
 }
 
-// SnapshotMode returns Snapshot filtered by mode: ""/"full", "interactive"
-// (only lines with [ref=mN]), or "diff" (line diff against the previous
-// snapshot, falling back to full on first call or major screen change).
 func (d *Device) SnapshotMode(ctx context.Context, mode string) (string, error) {
 	if mode == "" || mode == "full" {
 		return d.Snapshot(ctx)
@@ -249,7 +214,6 @@ func (d *Device) rect(ref string) (Rect, error) {
 	return r, nil
 }
 
-// pointIn is a point near the middle of r, a few pixels off like a finger.
 func pointIn(r Rect) (int, int) {
 	x, y := r.Center()
 	jx, jy := (r.X2-r.X1)/6, (r.Y2-r.Y1)/6
@@ -262,7 +226,6 @@ func pointIn(r Rect) (int, int) {
 	return x, y
 }
 
-// Tap touches ref, or x and y when ref is "". A touch lasts 80-140 ms.
 func (d *Device) Tap(ctx context.Context, ref string, x, y int) error {
 	d.wake(ctx)
 	start := time.Now()
@@ -282,13 +245,11 @@ func (d *Device) Tap(ctx context.Context, ref string, x, y int) error {
 	return err
 }
 
-// screen is the display size, as wm reports it.
 func (d *Device) screen(ctx context.Context) (int, int, error) {
 	out, err := d.shell(ctx, "wm size")
 	if err != nil {
 		return 0, 0, err
 	}
-	// "Physical size: 1080x2400", maybe followed by "Override size: …".
 	line := out
 	if i := strings.LastIndex(out, "size: "); i >= 0 {
 		line = out[i+6:]
@@ -305,8 +266,6 @@ func (d *Device) screen(ctx context.Context) (int, int, error) {
 	return wi, hi, nil
 }
 
-// Swipe moves a finger in a direction (up scrolls the content up, as on a
-// feed) or between two points, in 250-600 ms.
 func (d *Device) Swipe(ctx context.Context, direction string, x1, y1, x2, y2 int) error {
 	d.wake(ctx)
 	start := time.Now()
@@ -330,7 +289,6 @@ func (d *Device) Swipe(ctx context.Context, direction string, x1, y1, x2, y2 int
 			return apperr.New("mobile_direction", "direction is up, down, left or right")
 		}
 	} else {
-		// Subtle finger jitter on explicit coordinate swipes.
 		x1 += rand.IntN(7) - 3
 		y1 += rand.IntN(7) - 3
 		x2 += rand.IntN(7) - 3
@@ -356,7 +314,6 @@ func (d *Device) Swipe(ctx context.Context, direction string, x1, y1, x2, y2 int
 var keycodes = map[string]int{"back": 4, "home": 3, "recents": 187, "enter": 66, "delete": 67, "tab": 61,
 	"search": 84, "menu": 82, "volume_up": 24, "volume_down": 25}
 
-// PressKey presses one of keycodes' keys.
 func (d *Device) PressKey(ctx context.Context, key string) error {
 	d.wake(ctx)
 	start := time.Now()
@@ -369,15 +326,10 @@ func (d *Device) PressKey(ctx context.Context, key string) error {
 	return err
 }
 
-// Type taps ref first (when given), then types text with ADBKeyBoard, which
-// takes it base64 encoded: no character can reach the shell. The input method
-// the user had comes back afterwards.
 func (d *Device) Type(ctx context.Context, ref, text string, submit bool) error {
 	return d.TypeText(ctx, ref, text, false, submit)
 }
 
-// TypeText is Type with optional clear=true to erase existing field content
-// before typing (via ADBKeyBoard's ADB_CLEAR_TEXT broadcast).
 func (d *Device) TypeText(ctx context.Context, ref, text string, clear, submit bool) error {
 	d.wake(ctx)
 	start := time.Now()
@@ -400,8 +352,6 @@ func (d *Device) TypeText(ctx context.Context, ref, text string, clear, submit b
 			d.shell(context.Background(), "ime set "+prev)
 		}
 	}()
-	// A broadcast sent before the keyboard is bound reaches no one and its text is lost:
-	// the first switch after installing it takes over 300 ms.
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		if out, _ := d.shell(ctx, "dumpsys input_method"); keyboardBound(out) {
 			break
@@ -411,7 +361,6 @@ func (d *Device) TypeText(ctx context.Context, ref, text string, clear, submit b
 		_, _ = d.shell(ctx, "am broadcast -a ADB_CLEAR_TEXT >/dev/null")
 		time.Sleep(100 * time.Millisecond)
 	}
-	// One chunk at a time, as a person types in bursts; base64 is [A-Za-z0-9+/=].
 	runes := []rune(text)
 	for i := 0; i < len(runes); {
 		n := 4 + rand.IntN(9)
@@ -431,8 +380,6 @@ func (d *Device) TypeText(ctx context.Context, ref, text string, clear, submit b
 	return nil
 }
 
-// keyboardBound reads dumpsys input_method: ADBKeyBoard is the current input
-// method and the system has bound to it.
 func keyboardBound(dump string) bool {
 	return strings.Contains(dump, "mCurId="+keyboardIME) && strings.Contains(dump, "mBoundToMethod=true")
 }
@@ -451,15 +398,11 @@ func (d *Device) ensureKeyboard(ctx context.Context) error {
 	return err
 }
 
-// Screenshot is the screen as a JPEG.
 func (d *Device) Screenshot(ctx context.Context) ([]byte, error) {
 	img, _, _, err := d.ScreenshotWithMeta(ctx, false)
 	return img, err
 }
 
-// ScreenshotWithMeta captures a JPEG screenshot along with its pixel dimensions
-// (w, h). When annotate is true, cached UI refs [mN] are drawn onto the JPEG
-// purely in Go (auto-running Snapshot first if refs are empty).
 func (d *Device) ScreenshotWithMeta(ctx context.Context, annotate bool) ([]byte, int, int, error) {
 	d.wake(ctx)
 	var (
@@ -521,7 +464,6 @@ func (d *Device) ScreenshotWithMeta(ctx context.Context, annotate bool) ([]byte,
 	return jpg, w, h, nil
 }
 
-// Apps lists the apps the user installed.
 func (d *Device) Apps(ctx context.Context) ([]string, error) {
 	out, err := d.shell(ctx, "pm list packages -3")
 	if err != nil {
@@ -536,7 +478,6 @@ func (d *Device) Apps(ctx context.Context) ([]string, error) {
 	return pkgs, nil
 }
 
-// Launch opens an app's main screen.
 func (d *Device) Launch(ctx context.Context, pkg string) error {
 	d.wake(ctx)
 	if !mobile.ValidPackage(pkg) {
@@ -549,9 +490,6 @@ func (d *Device) Launch(ctx context.Context, pkg string) error {
 	return nil
 }
 
-// OpenURL opens an http(s) address in the device's default browser. The
-// address goes to the shell in single quotes, so it may hold none, nor
-// control characters.
 func (d *Device) OpenURL(ctx context.Context, raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
@@ -563,8 +501,6 @@ func (d *Device) OpenURL(ctx context.Context, raw string) error {
 	return err
 }
 
-// Push copies a file from this computer into the device's photos folder
-// (DCIM/AnyProfile), where gallery and upload pickers find it.
 func (d *Device) Push(ctx context.Context, local string) (string, error) {
 	name := filepath.Base(local)
 	if strings.ContainsAny(name, "'\"$`\\;|&<>\n") {
@@ -585,14 +521,11 @@ func (d *Device) Push(ctx context.Context, local string) (string, error) {
 	return remote, nil
 }
 
-// scan tells the media store about a new file, so pickers list it.
 func (d *Device) scan(ctx context.Context, remote string) error {
 	_, err := d.shell(ctx, "content call --uri content://media --method scan_volume --arg external_primary >/dev/null 2>&1 || am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://"+remote+"' >/dev/null")
 	return err
 }
 
-// IsAppPackage reports whether path has an Android app extension (.apk or a
-// split bundle: .apks, .xapk, .apkm).
 func IsAppPackage(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".apk", ".apks", ".xapk", ".apkm":
@@ -601,7 +534,6 @@ func IsAppPackage(path string) bool {
 	return false
 }
 
-// Install installs an .apk or split bundle (.apks, .xapk, .apkm) from this computer.
 func (d *Device) Install(ctx context.Context, pkgPath string) error {
 	if !IsAppPackage(pkgPath) {
 		return apperr.New("mobile_apk", "only .apk, .apks, .xapk and .apkm files install")
@@ -652,8 +584,6 @@ func (d *Device) Install(ctx context.Context, pkgPath string) error {
 	return nil
 }
 
-// formatADBInstallError turns verbose adb/PackageManager Java stacktraces into
-// concise, actionable user-facing errors.
 func formatADBInstallError(pkgName, raw string) error {
 	switch {
 	case strings.Contains(raw, "not enough space") || strings.Contains(raw, "INSTALL_FAILED_INSUFFICIENT_STORAGE"):
@@ -678,8 +608,6 @@ func formatADBInstallError(pkgName, raw string) error {
 	return errors.New(msg)
 }
 
-// apkNativeABIs scans ZIP Central Directories for lib/<abi>/*.so without reading
-// file payloads, returning sorted unique ABIs (empty for universal/Java-only APKs).
 func apkNativeABIs(apkPaths []string) []string {
 	seen := map[string]struct{}{}
 	for _, p := range apkPaths {
@@ -754,18 +682,15 @@ func (d *Device) syncAppLocales(ctx context.Context) {
 	}
 }
 
-// FetchAurora downloads Aurora Store from F-Droid into cacheDir and verifies its SHA-256.
 func FetchAurora(ctx context.Context, cacheDir string) (string, error) {
 	return adb.FetchAPK(ctx, cacheDir, auroraFile, auroraURL, auroraSHA256)
 }
 
-// AuroraGrantScript grants the appops/runtime permissions Aurora Store needs to install APKs cleanly.
 const AuroraGrantScript = "appops set " + auroraPkg + " REQUEST_INSTALL_PACKAGES allow; " +
 	"appops set " + auroraPkg + " MANAGE_EXTERNAL_STORAGE allow; " +
 	"appops set " + auroraPkg + " SYSTEM_ALERT_WINDOW allow; " +
 	"pm grant " + auroraPkg + " android.permission.POST_NOTIFICATIONS"
 
-// EnsureAurora installs Aurora Store silently with permissions if it is not already present.
 func (d *Device) EnsureAurora(ctx context.Context) error {
 	if out, err := d.shell(ctx, "pm path "+auroraPkg); err == nil && strings.Contains(out, "package:") {
 		return nil
@@ -781,8 +706,6 @@ func (d *Device) EnsureAurora(ctx context.Context) error {
 	return nil
 }
 
-// InstallAurora downloads Aurora Store from F-Droid (cached in Runtime and
-// checked by SHA-256) and installs and opens it on the device.
 func (d *Device) InstallAurora(ctx context.Context) error {
 	apk, err := FetchAurora(ctx, d.Runtime)
 	if err != nil {
@@ -802,8 +725,6 @@ type extractedOBB struct {
 	localPath string
 }
 
-// parseOBBEntry extracts the target Android package and safe filename from a
-// bundle entry like "Android/obb/com.foo.bar/main.123.com.foo.bar.obb".
 func parseOBBEntry(zipName string) (pkg, base string, ok bool) {
 	cleaned := strings.TrimPrefix(filepath.ToSlash(zipName), "./")
 	parts := strings.Split(cleaned, "/")
@@ -834,7 +755,7 @@ func extractBundle(bundlePath, dir string) ([]string, []extractedOBB, error) {
 	defer zr.Close()
 	const maxSplits = 64
 	const maxOBBs = 8
-	var rem int64 = 6 << 30 // 6 GiB cap across extracted splits + OBBs (heavy 3D games)
+	var rem int64 = 6 << 30
 	var out []string
 	var obbs []extractedOBB
 	for _, f := range zr.File {
@@ -904,16 +825,14 @@ func extractZipFile(f *zip.File, dst string, rem int64) (int64, error) {
 	return n, nil
 }
 
-// AppState describes the device's foreground app and screen geometry.
 type AppState struct {
 	Package     string
 	Activity    string
 	Width       int
 	Height      int
-	Orientation string // "portrait" or "landscape"
+	Orientation string
 }
 
-// CurrentApp returns the foreground package/activity and screen geometry.
 func (d *Device) CurrentApp(ctx context.Context) (AppState, error) {
 	out, err := d.shell(ctx, "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4; echo ---ROT---; settings get system user_rotation 2>/dev/null")
 	if err != nil && out == "" {
@@ -954,7 +873,6 @@ func parseFocusApp(dump string) AppState {
 	return st
 }
 
-// StopApp force-stops a single app package without resetting the device.
 func (d *Device) StopApp(ctx context.Context, pkg string) error {
 	if !mobile.ValidPackage(pkg) {
 		return apperr.New("mobile_package", "that is not an app package name; see device_list_apps")
@@ -963,7 +881,6 @@ func (d *Device) StopApp(ctx context.Context, pkg string) error {
 	return err
 }
 
-// ClearApp clears a single app's data and cache without wiping other apps.
 func (d *Device) ClearApp(ctx context.Context, pkg string) error {
 	if !mobile.ValidPackage(pkg) {
 		return apperr.New("mobile_package", "that is not an app package name; see device_list_apps")
@@ -972,13 +889,10 @@ func (d *Device) ClearApp(ctx context.Context, pkg string) error {
 	return err
 }
 
-// WaitFor waits until text shows on the screen (or is gone), at most seconds.
 func (d *Device) WaitFor(ctx context.Context, text string, gone bool, seconds int) (bool, error) {
 	return d.WaitForEx(ctx, text, gone, "", seconds)
 }
 
-// WaitForEx waits until text appears/disappears and/or foreground package
-// matches pkg, up to seconds.
 func (d *Device) WaitForEx(ctx context.Context, text string, gone bool, pkg string, seconds int) (bool, error) {
 	if seconds <= 0 {
 		seconds = 10

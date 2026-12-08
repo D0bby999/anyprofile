@@ -15,7 +15,6 @@ export const API_GUIDE = DOCS + 'local-api.md'
 export const MCP_GUIDE = DOCS + 'mcp.md'
 export const MOBILE_APPS_GUIDE = DOCS + 'mobile-apps.md'
 
-/** The local API: off by default, loopback only, one token kept in Go. */
 export function APISettings() {
   const [st, setSt] = useState<main.APIStatus | null>(null)
   const [port, setPort] = useState('')
@@ -83,7 +82,7 @@ export function APISettings() {
       <div className="field">
         <span className="label">{t.api.mcpTitle}</span>
         <code className="mono selectable">http://127.0.0.1:{st.port}/mcp</code>
-        {/* Each agent is connected its own way: a command, or lines for its config file. */}
+        { }
         <span className="row">
           <select className="select" value={client} onChange={(e) => pick(e.target.value as MCPClient)} aria-label={t.api.mcpClient} style={{ maxWidth: 200 }}>
             {MCP_CLIENTS.map((c) => <option key={c} value={c}>{t.api.clients[c].name}</option>)}

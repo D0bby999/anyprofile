@@ -1,16 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Enforce the paired-control detector gate: the candidate must not be worse
-// than stock Chrome run in the same session, and a failure is classified before
-// it can block a release. Reads the page dumps detect-sites wrote (site-<name>.txt)
-// through detector-verdicts, which never turns a missing field into PASS.
-//
-//   node tools/bench/paired-verdicts.mjs \
-//     --control run/stock-r1,run/stock-r2,run/stock-r3 \
-//     --candidate run/cand-r1,run/cand-r2,run/cand-r3 \
-//     [--sites iphey,fingerprint] [--out paired.json]
-//
-// Exit 0 only when every site passes; 1 otherwise. ENVIRONMENT and VENDOR_NOISE
-// are printed with the classification so they are not mistaken for an engine bug.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,9 +8,6 @@ const RANK = { PASS: 0, WARN: 1, FAIL: 2, INCONCLUSIVE: 3, NOT_RUN: 4 };
 const scoreOf = verdict => (typeof verdict.score === 'number' ? verdict.score
   : typeof verdict.suspectScore === 'number' ? verdict.suspectScore : null);
 
-// compareSite takes the per-round verdicts for one site on each lane and returns
-// rows plus one classification. ENVIRONMENT wins when the control itself fails
-// in most rounds: nothing about the candidate can be concluded from that window.
 export function compareSite(control, candidate) {
   const rounds = Math.max(control.length, candidate.length);
   const rows = [];

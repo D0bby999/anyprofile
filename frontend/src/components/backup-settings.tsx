@@ -7,7 +7,6 @@ import { Icon } from './icons'
 
 const MIN_PASSWORD = 8
 
-/** Backup of everything to one password-protected file, and its restore. */
 export function BackupSettings() {
   return (
     <>
@@ -75,7 +74,6 @@ function BackupExport() {
   )
 }
 
-/** Restore: pick the file, type its password. Also offered on the first-run page. */
 export function BackupRestore({ titled, onRestored }: { titled?: boolean; onRestored?: (res: service.BackupResult) => void }) {
   const [file, setFile] = useState('')
   const [pw, setPw] = useState('')

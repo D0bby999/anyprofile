@@ -15,10 +15,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// A browser that signs in to itself logs the profile out of Google on the
-// next launch: its token request fails (no real OAuth client), and the
-// account reconcilor then clears the web sign-in to match. So the browser
-// must never take part in Google sign-in; the web sign-in is all there is.
 func TestAnyBrowserStaysOutOfChromeSignIn(t *testing.T) {
 	r := newAnyBrowserRig(t)
 	const id = "si1"
@@ -38,7 +34,7 @@ func TestFuryStaysOutOfChromeSignIn(t *testing.T) {
 func checkOutOfChromeSignIn(t *testing.T, r *rig, id string) {
 	t.Helper()
 	l := r.launcher(t)
-	l.Capture = true // the browser pipe
+	l.Capture = true
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := l.StartBehind(ctx, id); err != nil {

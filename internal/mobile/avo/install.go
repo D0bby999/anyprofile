@@ -21,23 +21,16 @@ import (
 )
 
 const (
-	// RuntimeEngine is the Pro server runtime name for AnyMobile Metal (avo).
 	RuntimeEngine = "anymobile-avo"
-	// ImageEngine is the progress/status component name for the Cuttlefish AOSP image.
-	ImageEngine = "anymobile-avo-image"
+	ImageEngine   = "anymobile-avo-image"
 
-	// Pinned AOSP Cuttlefish arm64 Android 16 image (ANGLE 8d8796935e4f, ES 3.2 capable).
-	// Downloaded directly from Google's public Android Build API v4; never redistributed
-	// by AnyProfile. Verified against the pinned SHA-256 before unpacking.
-	CuttlefishBuild    = "16968706"
-	CuttlefishTarget   = "aosp_cf_arm64_only_phone-userdebug"
-	CuttlefishArtifact = "aosp_cf_arm64_only_phone-img-16968706.zip"
-	CuttlefishSHA256   = "0226a4f49ad4f080ae1f9c10d6c8e28fc3d0995fc9b2b9515958dd2ba57406ca"
-	// Public AOSP build API key shipped by google/android-cuttlefish (android_build_api_key.cc).
+	CuttlefishBuild        = "16968706"
+	CuttlefishTarget       = "aosp_cf_arm64_only_phone-userdebug"
+	CuttlefishArtifact     = "aosp_cf_arm64_only_phone-img-16968706.zip"
+	CuttlefishSHA256       = "0226a4f49ad4f080ae1f9c10d6c8e28fc3d0995fc9b2b9515958dd2ba57406ca"
 	cuttlefishPublicAPIKey = "AIzaSyBIelMvbjtNkpa5O96eqbm_IuSUA5WsO14"
 )
 
-// Overridable in tests.
 var (
 	cuttlefishAPIBase = "https://androidbuild-pa.googleapis.com/v4"
 	cuttlefishSHA256  = CuttlefishSHA256
@@ -45,12 +38,10 @@ var (
 
 var errNoRelease = apperr.New("anymobile_runtime_unavailable", "the Mobile Metal runtime is not published for this computer yet")
 
-// OfferRuntime stores the signed runtime releases offered by the Pro license server.
 func (d *Driver) OfferRuntime(rs []engine.Release) error {
 	return d.offered.SetListed(rs)
 }
 
-// HasOffer reports whether the Pro server currently offers an anymobile-avo runtime.
 func (d *Driver) HasOffer() bool {
 	return len(d.offered.For(RuntimeEngine)) > 0
 }
@@ -63,7 +54,6 @@ func (d *Driver) installedVersion() string {
 	return strings.TrimSpace(string(b))
 }
 
-// InstallStatus reports installed and latest versions of the Metal runtime and Cuttlefish image.
 func (d *Driver) InstallStatus() mobile.InstallStatus {
 	st := mobile.InstallStatus{
 		Runtime: mobile.Component{Engine: RuntimeEngine},
@@ -88,13 +78,10 @@ func (d *Driver) InstallStatus() mobile.InstallStatus {
 	return st
 }
 
-// hasLegacyQEMU reports whether an older QEMU runtime or image still sits on disk.
 func (d *Driver) hasLegacyQEMU() bool {
 	return exists(filepath.Join(d.qemuRuntime, "qemu")) || exists(filepath.Join(d.qemuRuntime, "image"))
 }
 
-// UpdateInstallers opts existing Metal and legacy QEMU installations into
-// automatic background updates while leaving fresh installs manual.
 func (d *Driver) UpdateInstallers() []mobile.Installer {
 	if d.InstallStatus().Runtime.Installed != "" || d.hasLegacyQEMU() {
 		return []mobile.Installer{d}
@@ -102,8 +89,6 @@ func (d *Driver) UpdateInstallers() []mobile.Installer {
 	return nil
 }
 
-// Install downloads and verifies the Metal runtime (from Pro) and Cuttlefish AOSP image
-// (directly from Google Android Build API v4) if missing or outdated.
 func (d *Driver) Install(ctx context.Context, progress func(engine string, done, total int64)) error {
 	report := func(eng string, done, total int64) {
 		if progress != nil {
@@ -111,7 +96,6 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 		}
 	}
 	st := d.InstallStatus()
-	// Official releases live in engine/, so replacing a dev runtime leaves its files untouched.
 	if st.Runtime.Installed == "" || st.Runtime.NeedsRuntime(true) {
 		rs := d.offered.For(RuntimeEngine)
 		if len(rs) == 0 {
@@ -142,7 +126,6 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 			return err
 		}
 	}
-	// Reclaim legacy QEMU runtime/image files once Metal is ready.
 	_ = os.RemoveAll(filepath.Join(d.qemuRuntime, "qemu"))
 	_ = os.RemoveAll(filepath.Join(d.qemuRuntime, "image"))
 	return nil

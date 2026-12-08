@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Every user-facing string lives in en.ts and vi.ts. English is the default.
 import { en, type Messages } from './en'
 import { vi } from './vi'
 

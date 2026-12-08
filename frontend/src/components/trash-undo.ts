@@ -3,11 +3,6 @@ import { Api } from '../api'
 import { t } from '../i18n'
 import type { ToastApi } from './toast'
 
-/**
- * Moves profiles to the trash without asking (the trash gives them back)
- * and says so, with Undo. The ones moved before a failure are still
- * reported; the failure is thrown on.
- */
 export async function trashWithUndo(ids: string[], toast: ToastApi, name: string, after?: () => void) {
   const done: string[] = []
   try {

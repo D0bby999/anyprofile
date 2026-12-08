@@ -17,7 +17,6 @@ import (
 	"strings"
 )
 
-// ShortcutSpec describes an OS launcher shortcut for an Android app inside AnyProfile.
 type ShortcutSpec struct {
 	Package     string
 	Label       string
@@ -53,8 +52,6 @@ func defaultShortcutDir() string {
 	}
 }
 
-// CreateShortcut writes a native OS shortcut (.app / .lnk / .desktop) that
-// invokes AnyProfile to open the specified Android package.
 func CreateShortcut(spec ShortcutSpec) (string, error) {
 	if !ValidPackageName(spec.Package) {
 		return "", fmt.Errorf("invalid package name: %q", spec.Package)

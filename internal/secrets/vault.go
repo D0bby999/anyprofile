@@ -14,62 +14,41 @@ import (
 	"sync"
 )
 
-// Vault keeps every secret in one encrypted file; only the file's key is in
-// the system store (Keychain, Credential Manager).
-//
-// macOS remembers "Always Allow" per Keychain item and, for an app signed
-// without an Apple Team ID, per build. With one item per secret (API token,
-// snapshot key, each proxy password, each cookie key), every new build asked
-// again for each of them, one at a time, often when a profile was closed.
-// With the vault there is one item, read when the app starts: at most one
-// question per build, at launch.
-//
-// Secrets stored as their own items before the vault existed (legacy) are
-// moved in by MoveIn at launch, or on first use where the system store
-// cannot list its items.
 type Vault struct {
-	store Store // holds the vault key, and the legacy items
+	store Store
 	path  string
 
 	mu     sync.Mutex
 	aead   cipher.AEAD
 	items  map[string][]byte
-	gone   map[string]bool // deleted here: a legacy copy must not come back
+	gone   map[string]bool
 	loaded bool
 }
 
-// ErrVaultKeyLost: the file is there but its key is not. A new key would
-// make every saved secret unreadable, so the vault refuses to start over.
 var ErrVaultKeyLost = errors.New("the key of the secrets file is missing from the system keychain")
 
 const vaultAAD = "anyprofile-vault-v1"
 
 func NewVault(path string, store Store) *Vault { return &Vault{store: store, path: path} }
 
-// legacyServices were stored one item per secret before the vault.
 var legacyServices = []string{ServiceAPIToken, ServiceSnapshotKey, ServiceProxy,
 	ServiceCookieKey, ServiceAccountPassword, ServiceTOTP}
 
-// lister is a system store that can list its items by name.
 type lister interface {
 	Accounts(service string) ([]string, error)
 }
 
-// MoveIn moves every legacy item into the vault and removes it from the
-// system store. macOS asks about each one now, at launch, once; after that
-// the vault key is the only item. An answer cancelled stops here, and the
-// rest is tried again at the next launch.
 func (v *Vault) MoveIn() error {
 	ls, ok := v.store.(lister)
 	if !ok {
-		return nil // moved on first use instead
+		return nil
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if err := v.unlock(); err != nil {
 		return err
 	}
-	var left error // items moved in but not removed; the vault wins anyway
+	var left error
 	for _, svc := range legacyServices {
 		accts, err := ls.Accounts(svc)
 		if err != nil {
@@ -104,9 +83,6 @@ type vaultFile struct {
 	Gone  []string          `json:"gone,omitempty"`
 }
 
-// Unlock reads the key and the file. The app calls it at start, so the one
-// Keychain question comes then; every other call unlocks on demand. A failed
-// unlock (the question cancelled) is tried again on the next call.
 func (v *Vault) Unlock() error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -211,8 +187,6 @@ func (v *Vault) Get(service, account string) ([]byte, error) {
 	if v.gone[k] {
 		return nil, ErrNotFound
 	}
-	// Saved before the vault: move it in, so it is read from the system
-	// store this one time only. The old item stays; the vault wins.
 	s, err := v.store.Get(service, account)
 	if err != nil {
 		return nil, err
@@ -256,7 +230,7 @@ func (v *Vault) Delete(service, account string) error {
 	if err := v.unlock(); err != nil {
 		return err
 	}
-	v.store.Delete(service, account) // a legacy copy, if MoveIn has not run
+	v.store.Delete(service, account)
 	k := vaultKey(service, account)
 	old, had := v.items[k]
 	wasGone := v.gone[k]

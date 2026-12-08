@@ -2,8 +2,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Api, onDataChanged, onLaunchChanged, service, store } from '../api'
 
-/** Live (not trashed) profiles, kept current by launch events. One source for
- *  the sidebar counts and the table. */
 export function useProfiles() {
   const [rows, setRows] = useState<service.ProfileRow[]>([])
   const [loaded, setLoaded] = useState(false)

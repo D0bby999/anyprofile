@@ -33,7 +33,6 @@ type resPackage struct {
 	types map[uint8][]*resTypeChunk
 }
 
-// ResTable is a minimal offline reader for Android resources.arsc tables.
 type ResTable struct {
 	globalStrings []string
 	packages      []resPackage
@@ -68,7 +67,6 @@ func scoreConfig(cfg resConfig, prefer string) float64 {
 	var s float64
 	if prefer == "file" {
 		if cfg.density == 0xfffe {
-			// anydpi often points to XML adaptive icons; prefer concrete bitmaps if available.
 			s -= 500
 		} else {
 			s += float64(cfg.density)
@@ -97,8 +95,6 @@ func scoreConfig(cfg resConfig, prefer string) float64 {
 	return s
 }
 
-// ParseARSC decodes a resources.arsc buffer sufficient to resolve @0x7f string
-// labels and drawable file paths.
 func ParseARSC(buf []byte) (*ResTable, error) {
 	if len(buf) < 12 || binary.LittleEndian.Uint16(buf[0:]) != resTableType {
 		return nil, errors.New("not a valid resources.arsc table")
@@ -187,7 +183,7 @@ func parseResType(buf []byte, start, size int) *resTypeChunk {
 		}
 		entrySize := int(binary.LittleEndian.Uint16(buf[at:]))
 		entryFlags := binary.LittleEndian.Uint16(buf[at+2:])
-		if entryFlags&0x0001 != 0 { // FLAG_COMPLEX (bag/map)
+		if entryFlags&0x0001 != 0 {
 			return resValue{}, false
 		}
 		valAt := at + entrySize
@@ -201,7 +197,7 @@ func parseResType(buf []byte, start, size int) *resTypeChunk {
 	}
 
 	switch {
-	case flags&0x01 != 0: // FLAG_SPARSE
+	case flags&0x01 != 0:
 		for i := 0; i < entryCount && offsetsBase+i*4+4 <= end; i++ {
 			idx := binary.LittleEndian.Uint16(buf[offsetsBase+i*4:])
 			off := int(binary.LittleEndian.Uint16(buf[offsetsBase+i*4+2:])) * 4
@@ -209,7 +205,7 @@ func parseResType(buf []byte, start, size int) *resTypeChunk {
 				entries[idx] = v
 			}
 		}
-	case flags&0x02 != 0: // FLAG_OFFSET16
+	case flags&0x02 != 0:
 		for i := 0; i < entryCount && offsetsBase+i*2+2 <= end; i++ {
 			off := binary.LittleEndian.Uint16(buf[offsetsBase+i*2:])
 			if off == 0xffff {
@@ -233,8 +229,6 @@ func parseResType(buf []byte, start, size int) *resTypeChunk {
 	return &resTypeChunk{id: id, config: cfg, entries: entries}
 }
 
-// ResolveString resolves a @0xPPTTEEEE resource ID into a string value.
-// prefer is "string" (for labels) or "file" (for drawables/icons).
 func (rt *ResTable) ResolveString(ref uint32, prefer string) string {
 	return rt.resolve(ref, prefer, 0)
 }

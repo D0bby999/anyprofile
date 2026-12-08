@@ -10,8 +10,6 @@ import (
 	"testing"
 )
 
-// Swaps a copy of the real build (make build) for a zipped copy of itself,
-// and refuses a bundle whose signature was broken.
 func TestSwapRealBundle(t *testing.T) {
 	built, _ := filepath.Abs("../../build/bin/AnyProfile.app")
 	if _, err := os.Stat(built); err != nil {
@@ -24,7 +22,7 @@ func TestSwapRealBundle(t *testing.T) {
 		t.Fatalf("copy: %s", out)
 	}
 	marker := filepath.Join(app, "Contents", "old-marker")
-	os.WriteFile(marker, nil, 0o600) // breaks the old copy's seal, which is fine: only the new one is checked
+	os.WriteFile(marker, nil, 0o600)
 	pkg := filepath.Join(root, "AnyProfile-macos-arm64.zip")
 	if out, err := exec.Command("/usr/bin/ditto", "-c", "-k", "--keepParent", built, pkg).CombinedOutput(); err != nil {
 		t.Fatalf("zip: %s", out)
@@ -54,7 +52,6 @@ func TestSwapRealBundle(t *testing.T) {
 		t.Fatal("CleanStale left the old app")
 	}
 
-	// A tampered bundle is refused and the installed app stays.
 	bad := filepath.Join(root, "bad")
 	exec.Command("/usr/bin/ditto", built, filepath.Join(bad, bundleName)).Run()
 	os.WriteFile(filepath.Join(bad, bundleName, "Contents", "MacOS", "AnyProfile"), []byte("evil"), 0o700)

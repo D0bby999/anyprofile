@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package cdppipe speaks the DevTools protocol over the pipe pair that
-// --remote-debugging-pipe gives Chromium: NUL-terminated JSON messages.
 package cdppipe
 
 import (
@@ -14,7 +12,6 @@ import (
 	"sync"
 )
 
-// Event is a protocol event (no id).
 type Event struct {
 	Method    string
 	SessionID string
@@ -30,22 +27,17 @@ type wireMsg struct {
 	Error     json.RawMessage `json:"error,omitempty"`
 }
 
-// Conn owns the app's ends of the command and reply pipes. The browser keeps
-// its own copies (fds 7 and 8), so closing Conn never kills the browser.
 type Conn struct {
-	w *os.File
-	// wmu keeps each command whole on the pipe. os.File already holds its
-	// own lock for a whole Write; this states the need instead of relying on it.
+	w      *os.File
 	wmu    sync.Mutex
 	mu     sync.Mutex
 	next   int
 	wait   map[int]chan wireMsg
 	subs   map[chan Event]struct{}
-	gone   bool // the browser side went away; guarded by mu
+	gone   bool
 	closed chan struct{}
 }
 
-// New starts reading r in the background. w carries commands to the browser.
 func New(w, r *os.File) *Conn {
 	c := &Conn{w: w, wait: map[int]chan wireMsg{}, subs: map[chan Event]struct{}{}, closed: make(chan struct{})}
 	go c.readLoop(r)
@@ -82,8 +74,6 @@ func (c *Conn) readLoop(r *os.File) {
 			}
 			continue
 		}
-		// The reader must never block, or the reply pipe could fill up. Drop
-		// events for a subscriber that is slow rather than blocking here.
 		ev := Event{Method: m.Method, SessionID: m.SessionID, Params: m.Params}
 		c.mu.Lock()
 		for ch := range c.subs {
@@ -96,8 +86,6 @@ func (c *Conn) readLoop(r *os.File) {
 	}
 }
 
-// Call sends one command (session "" means the browser) and waits for its
-// reply or ctx. A protocol error becomes a Go error carrying the method name.
 func (c *Conn) Call(ctx context.Context, session, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.next++
@@ -126,9 +114,6 @@ func (c *Conn) Call(ctx context.Context, session, method string, params any) (js
 	}
 }
 
-// Subscribe delivers every protocol event from now on to a channel of its own,
-// buffered to size events; a full channel misses events. The channel is closed
-// by cancel, or when the browser side goes away.
 func (c *Conn) Subscribe(size int) (events <-chan Event, cancel func()) {
 	ch := make(chan Event, size)
 	c.mu.Lock()
@@ -148,8 +133,6 @@ func (c *Conn) Subscribe(size int) (events <-chan Event, cancel func()) {
 	}
 }
 
-// Done is closed when the browser side goes away.
 func (c *Conn) Done() <-chan struct{} { return c.closed }
 
-// Close closes the app's ends. The browser keeps its own copies (fds 7 and 8).
 func (c *Conn) Close() error { return c.w.Close() }

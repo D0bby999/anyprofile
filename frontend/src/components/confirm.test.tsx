@@ -15,7 +15,7 @@ const open = async (o = opts) => {
   render(<ConfirmProvider><Grab /></ConfirmProvider>)
   let answer!: Promise<boolean>
   await act(async () => { answer = ask(o) })
-  return { answer } // wrapped: an async function would otherwise wait for the answer
+  return { answer }
 }
 
 describe('confirm', () => {

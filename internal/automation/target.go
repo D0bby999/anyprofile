@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package automation holds the target model shared by the browser and mobile
-// surfaces. A target names an element the way a person would (text, role and
-// name, label, test id) so a flow survives a re-render; a ref stays the fast
-// path when one is already known.
 package automation
 
 import (
@@ -11,8 +7,6 @@ import (
 	"strings"
 )
 
-// Target is what to act on. All fields are optional, but at least one must be
-// set. Resolution order: Ref, TestID, Label/Desc, Role+Name, Text, Point.
 type Target struct {
 	Ref    string `json:"ref,omitempty" jsonschema:"ref e.g. e12/m12"`
 	Text   string `json:"text,omitempty" jsonschema:"visible text"`
@@ -29,7 +23,6 @@ type Point struct {
 	Y int `json:"y"`
 }
 
-// Match is one candidate a surface found.
 type Match struct {
 	Ref     string `json:"ref"`
 	Role    string `json:"role"`
@@ -42,17 +35,14 @@ type Match struct {
 	Y2      int    `json:"y2,omitempty"`
 }
 
-// Empty reports a target that asks for nothing.
 func (t Target) Empty() bool {
 	return t.Ref == "" && t.Text == "" && t.Role == "" && t.Name == "" &&
 		t.TestID == "" && t.Label == "" && t.Desc == "" && t.Point == nil
 }
 
-// Match scores an element against the target. A higher score is a better
-// match; 0 means no match. The shared scoring keeps web and mobile consistent.
 func (t Target) Match(role, name, text, desc, testID string) int {
 	if t.Ref != "" {
-		return 0 // refs are resolved by the surface, not by matching
+		return 0
 	}
 	if t.TestID != "" {
 		if testID == "" || !strings.EqualFold(testID, t.TestID) {
@@ -61,7 +51,7 @@ func (t Target) Match(role, name, text, desc, testID string) int {
 		return 100
 	}
 	if t.Point != nil {
-		return 50 // resolved by the surface
+		return 50
 	}
 	role = strings.ToLower(role)
 	name = strings.TrimSpace(name)
@@ -114,7 +104,6 @@ func (t Target) Match(role, name, text, desc, testID string) int {
 	return 0
 }
 
-// String makes errors read like "text \"Lưu\"".
 func (t Target) String() string {
 	switch {
 	case t.Text != "":

@@ -6,7 +6,6 @@ describe('profile order', () => {
   it('ranks placed rows first, then the rest by serial', () => {
     const rows = [{ id: 'a', serial: 1 }, { id: 'b', serial: 2, position: 2 }, { id: 'c', serial: 3, position: 1 }, { id: 'd', serial: 4 }]
     expect([...rows].sort((x, y) => rank(x, null) - rank(y, null)).map((r) => r.id)).toEqual(['c', 'b', 'a', 'd'])
-    // An order just dragged wins over the positions the list was loaded with.
     const order = new Map([['a', 0], ['d', 1]])
     expect([...rows].sort((x, y) => rank(x, order) - rank(y, order)).map((r) => r.id)).toEqual(['a', 'd', 'b', 'c'])
   })

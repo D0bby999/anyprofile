@@ -9,5 +9,4 @@ func hostMemBytes() uint64 {
 	return mem
 }
 
-// completeApp has nothing to add to the macOS release.
 func completeApp(app, chromium string) error { return nil }

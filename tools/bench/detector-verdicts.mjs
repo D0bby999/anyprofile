@@ -1,17 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Strictly read a detector's verdict from the page text detect-sites saved.
-// Marketing copy on the landing page is ignored: the Fingerprint.com fields are
-// taken only from a JSON object that carries suspect_score, and the IPhey score
-// only from the row above "MX SCORE". A missing field is INCONCLUSIVE, never
-// false and never PASS.
-//
-//   node tools/bench/detector-verdicts.mjs --iphey site-iphey.txt --fingerprint site-fingerprint.txt
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// JSON objects embedded in a text dump; the demo prints one pretty-printed
-// block. Brace matching keeps strings and escapes intact.
 export function jsonBlocks(text) {
   const out = [];
   for (let start = text.indexOf('{'); start !== -1; start = text.indexOf('{', start + 1)) {
@@ -25,7 +16,7 @@ export function jsonBlocks(text) {
       } else if (c === '"') quoted = true;
       else if (c === '{') depth++;
       else if (c === '}' && --depth === 0) {
-        try { out.push(JSON.parse(text.slice(start, i + 1))); } catch { /* not JSON */ }
+        try { out.push(JSON.parse(text.slice(start, i + 1))); } catch {   }
         break;
       }
     }
@@ -38,9 +29,6 @@ export function parseIPhey(text) {
   let score = null;
   const mx = lines.findIndex(line => /MX\s*S(C)?ORE/i.test(line));
   if (mx >= 0) {
-    // The score sits on the row immediately above the heading. A looser window
-    // picked up an unrelated "0" on a page that had not finished scoring and
-    // reported PASS 0; a score that is not 1..100 is no score at all.
     const above = lines[mx - 1];
     if (above && /^\d{1,3}$/.test(above) && Number(above) >= 1 && Number(above) <= 100) {
       score = Number(above);
@@ -64,9 +52,6 @@ export function parseIPhey(text) {
 
 const asBool = value => (typeof value === 'boolean' ? value : undefined);
 
-// Pixelscan prints one verdict line per group; masking or an inconsistent
-// fingerprint is a failure, a detected proxy is only a warning (it says nothing
-// about the engine), and a missing verdict is INCONCLUSIVE.
 export function parsePixelscan(text) {
   const lines = String(text).split('\n').map(line => line.trim().toLowerCase()).filter(Boolean);
   const line = phrase => lines.includes(phrase);
@@ -74,7 +59,6 @@ export function parsePixelscan(text) {
   if (!fingerprint) return { site: 'pixelscan', status: 'INCONCLUSIVE', reason: 'no fingerprint verdict line' };
   const masking = line('masking detected'), noMasking = line('no masking detected');
   const automated = line('automated behavior detected'), noAutomated = line('no automated behavior detected');
-  // A missing masking/bot verdict means the page did not finish: never a pass.
   if (!masking && !noMasking) return { site: 'pixelscan', status: 'INCONCLUSIVE', reason: 'no masking verdict line' };
   if (!automated && !noAutomated) return { site: 'pixelscan', status: 'INCONCLUSIVE', reason: 'no automation verdict line' };
   const proxy = line('proxy detected');
@@ -104,7 +88,6 @@ export function parseFingerprint(text) {
   if (botType) warnings.push('bot:' + botType);
   if (typeof data.proxy === 'boolean' && data.proxy) warnings.push('proxy');
   if (data.suspect_score > 0) warnings.push('suspect-score');
-  // The visitor id itself is a tracking identifier: record that one exists, never the value.
   const visitorIdPresent = typeof data.visitor_id === 'string' && data.visitor_id.length > 0;
   const status = tampering || antiDetect || botType ? 'FAIL' : (warnings.length ? 'WARN' : 'PASS');
   return { site: 'fingerprint', status, suspectScore: data.suspect_score, tampering, antiDetect,

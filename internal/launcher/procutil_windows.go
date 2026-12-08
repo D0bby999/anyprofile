@@ -28,17 +28,14 @@ var (
 )
 
 const (
-	stillActive    = 259         // GetExitCodeProcess of a running process
-	hwndMessage    = ^uintptr(2) // HWND_MESSAGE, (HWND)-3
-	wmClose        = 0x0010
-	swRestore      = 9
-	spiGetWorkArea = 0x30
-	// Chromium's browser windows; its hidden message windows use other classes.
+	stillActive        = 259
+	hwndMessage        = ^uintptr(2)
+	wmClose            = 0x0010
+	swRestore          = 9
+	spiGetWorkArea     = 0x30
 	browserWindowClass = "Chrome_WidgetWin_1"
 )
 
-// pidStartTime is the process creation time, as a string to store. It
-// distinguishes a surviving browser from a recycled pid after a reboot.
 func pidStartTime(pid int) (string, error) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {
@@ -62,9 +59,6 @@ func alive(pid int) bool {
 	return windows.GetExitCodeProcess(h, &code) == nil && code == stillActive
 }
 
-// singletonPID finds the browser that owns userDataDir: Chromium on Windows
-// keeps a message-only window of class Chrome_MessageWindow titled with the
-// user data dir (process_singleton_win.cc). 0 when there is none.
 func singletonPID(userDataDir string) int {
 	cls, _ := windows.UTF16PtrFromString("Chrome_MessageWindow")
 	title, err := windows.UTF16PtrFromString(filepath.Clean(userDataDir))
@@ -78,7 +72,6 @@ func singletonPID(userDataDir string) int {
 	return windowPID(hwnd)
 }
 
-// sameProcess is true when pid is alive and is the process recorded earlier.
 func sameProcess(pid int, startTime string) bool {
 	if !alive(pid) {
 		return false
@@ -87,10 +80,6 @@ func sameProcess(pid int, startTime string) bool {
 	return err == nil && st == startTime
 }
 
-// askQuit asks the browser to quit the way closing it from its menu does,
-// saving its session and cookie jar. Windows has no SIGHUP: with a DevTools
-// pipe the browser gets Browser.close, otherwise (adopted after the app
-// restarted) each of its windows gets WM_CLOSE.
 func askQuit(pid int, cdp *cdppipe.Conn) {
 	if closeOverPipe(cdp) {
 		return
@@ -100,14 +89,12 @@ func askQuit(pid int, cdp *cdppipe.Conn) {
 	}
 }
 
-// killTree ends the browser and every process it started; unsaved data is lost.
 func killTree(pid int) {
 	for _, id := range processTree(pid) {
 		terminate(id)
 	}
 }
 
-// processTree is pid followed by every process descended from it.
 func processTree(pid int) []uint32 {
 	tree := []uint32{uint32(pid)}
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
@@ -142,7 +129,6 @@ func windowPID(hwnd uintptr) int {
 	return int(pid)
 }
 
-// browserWindows lists pid's visible top-level browser windows.
 func browserWindows(pid int) []uintptr {
 	var out []uintptr
 	cb := windows.NewCallback(func(hwnd, _ uintptr) uintptr {

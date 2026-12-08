@@ -5,7 +5,6 @@ import { Dialog } from './dialog'
 import { PartnerGrid } from './partner-grid'
 import { partnersOf, toolGroups } from '../lib/partners'
 
-/** onOpenPro goes to Settings → Pro, where the Pro pack is bought and managed. */
 export function ToolsDialog({ onClose, onOpenPro }: { onClose: () => void; onOpenPro?: () => void }) {
   const tools = partnersOf('tool')
   return (

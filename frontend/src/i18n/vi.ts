@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The Vietnamese catalog, typed against en.ts: a missing or extra key fails
-// the typecheck.
 
 import type { Messages } from './en'
 import { isWindows, modLabel as M } from '../lib/platform'
 
-// Nơi cất bí mật và thứ mã hoá ổ đĩa, theo máy đang chạy app.
 const vault = isWindows ? 'Windows Credential Manager' : 'Keychain của macOS'
 const vaultShort = isWindows ? 'Windows Credential Manager' : 'Keychain'
 const disk = isWindows ? 'BitLocker' : 'FileVault'

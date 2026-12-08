@@ -15,15 +15,11 @@ import (
 	"github.com/D0bby999/anyprofile/internal/recipe"
 )
 
-// promptSet remembers which recipes are offered as prompts, so one removed
-// from the folder is withdrawn.
 type promptSet struct {
 	mu    sync.Mutex
 	names map[string]bool
 }
 
-// recipes are the user's recipes and the Pro pack's, the user's winning a
-// shared name, sorted by name.
 func (s *Server) recipes() ([]recipe.Recipe, []error) {
 	rs, errs := recipe.Load(s.Recipes)
 	if s.ProRecipes == "" {
@@ -44,9 +40,6 @@ func (s *Server) recipes() ([]recipe.Recipe, []error) {
 	return rs, append(errs, perrs...)
 }
 
-// syncPrompts offers every recipe in the folder as an MCP prompt; Claude Code
-// shows them as /mcp__anyprofile__<name>. It runs on every request, so a file
-// dropped in the folder is there on the next one.
 func (s *Server) syncPrompts(srv *mcp.Server) {
 	rs, _ := s.recipes()
 	s.prompts.mu.Lock()
@@ -76,7 +69,6 @@ func (s *Server) syncPrompts(srv *mcp.Server) {
 	s.prompts.names = now
 }
 
-// renderPrompt reads the recipe again, so the prompt is what the file says now.
 func (s *Server) renderPrompt(name string, args map[string]string) (*mcp.GetPromptResult, error) {
 	rs, _ := s.recipes()
 	for _, r := range rs {

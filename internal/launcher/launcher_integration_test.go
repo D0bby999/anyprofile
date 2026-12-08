@@ -4,15 +4,6 @@
 
 package launcher
 
-// Runs the real Fury core and AnyBrowser. Needs:
-//   ANYPROFILE_TEST_FURY_APP      path to an extracted, verified Fury.app (fury.Version)
-//   tools/fury-config built       (make fury-config)
-//   ANYPROFILE_TEST_ANYBROWSER_APP  path to the candidate app on macOS, or
-//                                  the folder holding chrome.exe on Windows
-//   ANYPROFILE_TEST_ANYBROWSER_RELEASE  path to its test-only release descriptor,
-//                                      including independently recorded file hashes
-// Fury runs on macOS only; its tests skip without ANYPROFILE_TEST_FURY_APP.
-
 import (
 	"context"
 	"database/sql"
@@ -54,7 +45,6 @@ func newRig(t *testing.T) *rig {
 		t.Skip("ANYPROFILE_TEST_FURY_APP not set")
 	}
 	cfgBin, _ := filepath.Abs("../../tools/fury-config/target/release/fury-config")
-	// Short root: Chromium's SingletonSocket path must fit in sun_path.
 	root, err := os.MkdirTemp(shortTemp(), "apit")
 	if err != nil {
 		t.Fatal(err)
@@ -83,8 +73,6 @@ func (r *rig) launcher(t *testing.T) *Launcher {
 	return l
 }
 
-// headlessArgs runs the browsers without a window when
-// ANYPROFILE_TEST_HEADLESS is set: tests then leave the screen alone.
 func headlessArgs() []string {
 	if os.Getenv("ANYPROFILE_TEST_HEADLESS") == "" {
 		return nil
@@ -135,7 +123,6 @@ func TestLifecycleFiveProfiles(t *testing.T) {
 		t.Fatalf("running = %d", len(infos))
 	}
 
-	// Second Start on an open profile must not spawn another browser.
 	pid0 := infos[0].PID
 	if err := l.StartBehind(context.Background(), infos[0].ProfileID); err != nil {
 		t.Fatal(err)
@@ -156,7 +143,6 @@ func TestLifecycleFiveProfiles(t *testing.T) {
 		}
 	}
 
-	// Simulated crash: a fresh launcher on the same store adopts all five.
 	l2 := r.launcher(t)
 	l2.SetMaxRunning(2)
 	l2.Adopt()
@@ -209,7 +195,6 @@ func TestFingerprintCheck(t *testing.T) {
 		t.Fatalf("verdict never became %q: %+v", want, p)
 	}
 
-	// Launch 1: baseline, no TCP listeners.
 	if err := l.StartBehind(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +210,6 @@ func TestFingerprintCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Launch 2: match.
 	if err := l.StartBehind(context.Background(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +218,6 @@ func TestFingerprintCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Change the seed: the next launch must drift.
 	db, err := sql.Open("sqlite", "file:"+r.dirs.DB())
 	if err != nil {
 		t.Fatal(err)
@@ -261,9 +244,6 @@ func TestFingerprintCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Launch 4: the browser survives the app closing its pipe ends.
-	// fp_checked_at has one-second resolution, so clear it rather than wait
-	// for it to change: launches 3 and 4 can be measured within one second.
 	db, err = sql.Open("sqlite", "file:"+r.dirs.DB())
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +304,6 @@ func TestCookieKeyAndDiagnostics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Key lost from the Keychain: refuse instead of discarding the cookie jar.
 	r.sec.Delete(secrets.ServiceCookieKey, id)
 	if err := l.StartBehind(context.Background(), id); err != ErrCookieKeyLost {
 		t.Fatalf("lost key err = %v", err)
@@ -386,7 +365,7 @@ func newAnyBrowserRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	eng.MockKeychain = true // a test must never raise a Keychain dialog
+	eng.MockKeychain = true
 	return &rig{dirs: dirs, st: st, sec: secrets.NewMemory(), eng: eng}
 }
 
@@ -420,7 +399,6 @@ func TestAnyBrowserLifecycle(t *testing.T) {
 		return l.procs[id], l.procs[id].info.PID
 	}
 
-	// Launch 1: baseline with the pinned values, no TCP listener.
 	if err := l.StartBehind(ctx, id); err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +416,6 @@ func TestAnyBrowserLifecycle(t *testing.T) {
 	if err := json.Unmarshal([]byte(last), &s); err != nil {
 		t.Fatal(err)
 	}
-	// HWC is pinned at 4 and clamped to the host's cores, as the app does.
 	if s.HWC != min(4, runtime.NumCPU()) || s.TZ != "Asia/Taipei" || !fingerprint.LangsMatch(s.Langs, "zh-TW,zh,en", true) ||
 		s.Platform != fingerprint.NavPlatform(anybrowser.HostPlatform) || !strings.Contains(s.UA, "Chrome/"+strings.Split(anybrowser.Chromium, ".")[0]+".") {
 		t.Fatalf("sample = %+v", s)
@@ -463,8 +440,6 @@ func TestAnyBrowserLifecycle(t *testing.T) {
 		t.Fatalf("session not closed after stop: %+v", ss)
 	}
 
-	// Launch 2: same fingerprint, cookie kept, and a configured position passes
-	// the geolocation consistency check as granted.
 	prof, err := r.st.GetProfile(id)
 	if err != nil {
 		t.Fatal(err)
@@ -488,8 +463,6 @@ func TestAnyBrowserLifecycle(t *testing.T) {
 		t.Fatalf("cookie lost after restart: %.300s", raw)
 	}
 
-	// The browser survives the app closing its pipe ends (keep-alive copies
-	// sit on fds 5 and 6: AnyBrowser has no data pipes).
 	p2.cdp.Close()
 	time.Sleep(3 * time.Second)
 	if !alive(pid) {
@@ -504,8 +477,6 @@ func TestAnyBrowserLifecycle(t *testing.T) {
 	}
 }
 
-// requireChecksPass fails the test with every check that did not pass on the
-// profile's newest session.
 func requireChecksPass(t *testing.T, st *store.Store, id string) {
 	t.Helper()
 	ss, err := st.Sessions(id, 1)

@@ -37,7 +37,6 @@ func (fakeEngine) Status(_ context.Context, v string) engine.Status {
 	return engine.Status{Version: engine.Version{Engine: "fury", Version: v}, Installed: v == "9.9.9"}
 }
 
-// fakeEngine2 stands in for a second engine that pins hardware values.
 type fakeEngine2 struct{ engine.Engine }
 
 func (fakeEngine2) ID() string { return "anybrowser" }
@@ -122,7 +121,7 @@ func TestImportAndQuickCreate(t *testing.T) {
 	if b.Timezone != "Asia/Ho_Chi_Minh" || b.Languages != "vi-VN,vi" || b.Lat == nil || b.ProxyID == a.ProxyID {
 		t.Fatalf("second profile = %+v", b)
 	}
-	c, err := s.QuickCreate(ctx, "Kenh C") // only the rotating proxy is left: go direct
+	c, err := s.QuickCreate(ctx, "Kenh C")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +132,6 @@ func TestImportAndQuickCreate(t *testing.T) {
 		t.Fatalf("seeds must be unique 16-hex: %q %q", a.SeedHex, b.SeedHex)
 	}
 
-	// Assigning the rotating proxy by hand is refused.
 	var rotID string
 	for _, r := range rows {
 		if r.Port == 823 {
@@ -226,7 +224,6 @@ func TestProfileSites(t *testing.T) {
 	if _, err := s.CreateProfile(ctx, NewProfile{Name: "Many", Sites: many}); err == nil || !strings.Contains(err.Error(), "too_many_sites") {
 		t.Fatalf("11 platforms err = %v", err)
 	}
-	// A cookie file from any of the profile's platforms is not a mismatch.
 	doms := s.siteDomains(p.Sites)
 	if siteMismatch("youtube.com", doms) != "" || siteMismatch("tiktok.com", doms) != "" || siteMismatch("etsy.com", doms) != "etsy.com" {
 		t.Fatalf("domains of tiktok+youtube = %v", doms)
@@ -594,8 +591,6 @@ func TestProxyCheckErrorHasCode(t *testing.T) {
 	}
 }
 
-// A failed check is recorded and keeps the proxy from being handed out;
-// the next good check clears it. The exit of the last good check stays.
 func TestProxyFailureIsRecorded(t *testing.T) {
 	s, _ := newService(t)
 	ctx := context.Background()
@@ -603,7 +598,6 @@ func TestProxyFailureIsRecorded(t *testing.T) {
 	down := func(context.Context, netproxy.Upstream) (netproxy.Exit, error) {
 		return netproxy.Exit{}, errors.New("connection refused")
 	}
-	// The dead one is added first, as in the first-run wizard.
 	s.CheckProxy = down
 	if _, err := s.ImportProxies(ctx, "gw.example:20001:u:pw", ""); err != nil {
 		t.Fatal(err)
@@ -632,7 +626,6 @@ func TestProxyFailureIsRecorded(t *testing.T) {
 		t.Fatalf("next free = %s, want the unexpired one %s", id, rows[2].ID)
 	}
 
-	// A proxy that worked and then died keeps its exit but is marked.
 	s.CheckProxy = down
 	if n, err := s.CheckAllProxies(ctx); err != nil || n != 3 {
 		t.Fatalf("check all = %d %v, want 3 failed", n, err)

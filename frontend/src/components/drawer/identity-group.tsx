@@ -7,7 +7,6 @@ import { useConfirm } from '../confirm'
 import { HealthPill } from '../health-pill'
 import { useToast } from '../toast'
 
-/** What was fixed at creation, and the last fingerprint measurement. */
 export function IdentityGroup({ row }: { row: service.ProfileRow }) {
   const confirm = useConfirm()
   const toast = useToast()

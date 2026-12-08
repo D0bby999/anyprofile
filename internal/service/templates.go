@@ -13,12 +13,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// Built-in templates ship with the app. They are code, not rows: the
-// user can copy one into an editable template of their own, but the
-// presets themselves never change and cannot be deleted. Languages are
-// home-market defaults, not a claim that every proxy exits in that market.
-// Explicit template languages are applied at creation; launch checks report
-// inconsistencies but do not silently rewrite a user's language choice.
 var builtinTemplates = []store.Template{
 	{
 		ID: "builtin-tiktok", Name: "TikTok", Site: "tiktok",
@@ -47,8 +41,6 @@ var builtinTemplates = []store.Template{
 	},
 }
 
-// ListTemplates returns the built-in presets followed by the user's own
-// templates.
 func (s *Service) ListTemplates() ([]store.Template, error) {
 	user, err := s.Store.ListTemplates()
 	if err != nil {
@@ -60,7 +52,6 @@ func (s *Service) ListTemplates() ([]store.Template, error) {
 	return out, nil
 }
 
-// templateByID resolves a built-in or user template id.
 func (s *Service) templateByID(id string) (store.Template, error) {
 	for _, t := range builtinTemplates {
 		if t.ID == id {
@@ -70,8 +61,6 @@ func (s *Service) templateByID(id string) (store.Template, error) {
 	return s.Store.GetTemplate(id)
 }
 
-// CreateTemplate stores a new user template. Copying a built-in is just
-// creating a user template with its fields.
 func (s *Service) CreateTemplate(t store.Template) (store.Template, error) {
 	t.ID = randomHex(8)
 	t.Builtin = false
@@ -85,7 +74,6 @@ func (s *Service) CreateTemplate(t store.Template) (store.Template, error) {
 	return t, nil
 }
 
-// UpdateTemplate edits a user template; built-ins are read-only.
 func (s *Service) UpdateTemplate(t store.Template) error {
 	if strings.HasPrefix(t.ID, "builtin-") || t.Builtin {
 		return apperr.New("builtin_template", "built-in templates are read-only; duplicate it to edit a copy")
@@ -100,7 +88,6 @@ func (s *Service) UpdateTemplate(t store.Template) error {
 	return nil
 }
 
-// DeleteTemplate removes a user template; built-ins cannot be deleted.
 func (s *Service) DeleteTemplate(id string) error {
 	for _, t := range builtinTemplates {
 		if t.ID == id {
@@ -114,8 +101,6 @@ func (s *Service) DeleteTemplate(id string) error {
 	return nil
 }
 
-// DuplicateTemplate copies any template (built-in or user) into a new
-// user template.
 func (s *Service) DuplicateTemplate(id string) (store.Template, error) {
 	src, err := s.templateByID(id)
 	if err != nil {
@@ -165,8 +150,6 @@ func (s *Service) validateTemplate(t *store.Template) error {
 	return nil
 }
 
-// language.Parse also accepts locale syntax such as en_US; templates promise
-// BCP 47 tags, so reject non-tag characters before parsing.
 func validTemplateLanguage(s string) bool {
 	if s == "" {
 		return false
@@ -180,11 +163,6 @@ func validTemplateLanguage(s string) bool {
 	return err == nil
 }
 
-// CreateProfileFromTemplate creates a profile with the template's
-// defaults: its sites, start page, notes, tags, engine and folder. The
-// template's language becomes the profile's language; the proxy is the
-// caller's choice (AutoProxy, a proxy id, or ""), because a template
-// only recommends a proxy kind, it never carries one.
 func (s *Service) CreateProfileFromTemplate(ctx context.Context, templateID, name, proxyID string) (store.Profile, error) {
 	t, err := s.templateByID(templateID)
 	if err != nil {

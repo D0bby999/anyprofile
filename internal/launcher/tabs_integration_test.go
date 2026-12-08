@@ -18,8 +18,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// The bug this guards: closing the window before Stop left Chromium with an
-// empty session, so the next launch showed only a new tab.
 func TestAnyBrowserReopensTabsAfterWindowClosed(t *testing.T) {
 	r := newAnyBrowserRig(t)
 	l := r.launcher(t)
@@ -33,7 +31,6 @@ func TestAnyBrowserReopensTabsAfterWindowClosed(t *testing.T) {
 		StartURL: srv.URL + "/start"}); err != nil {
 		t.Fatal(err)
 	}
-	// Reopening last tabs is the opt-in mode; start pages are the default.
 	if err := r.st.SetSetting(store.SettingOnOpen, "restore"); err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +48,6 @@ func TestAnyBrowserReopensTabsAfterWindowClosed(t *testing.T) {
 		}
 		return c
 	}
-	// waitTabs polls until the web tabs, sorted, equal want.
 	waitTabs := func(c *cdppipe.Conn, want ...string) {
 		t.Helper()
 		var got []string
@@ -69,25 +65,21 @@ func TestAnyBrowserReopensTabsAfterWindowClosed(t *testing.T) {
 		t.Fatalf("tabs = %v, want %v", got, want)
 	}
 
-	// Launch 1: the start page, plus a tab the user opens.
 	c := launch()
 	waitTabs(c, srv.URL+"/start")
 	if _, err := c.Call(ctx, "", "Target.createTarget", map[string]any{"url": srv.URL + "/two"}); err != nil {
 		t.Fatal(err)
 	}
 	waitTabs(c, srv.URL+"/start", srv.URL+"/two")
-	time.Sleep(tabsEvery + time.Second) // let the list be saved
-	// Close every tab, as closing the window does, then Stop.
+	time.Sleep(tabsEvery + time.Second)
 	ts, _ := pageTargets(ctx, c)
 	for _, tg := range ts {
 		if !strings.HasSuffix(tg.URL, ".invalid/") {
 			c.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": tg.TargetID})
 		}
 	}
-	// The last window gone, the browser quits by itself, saving its session.
 	waitStopped(t, l, id)
 
-	// Launch 2: both tabs come back, and no empty new tab is left.
 	c = launch()
 	waitTabs(c, srv.URL+"/start", srv.URL+"/two")
 	time.Sleep(time.Second)
@@ -101,7 +93,6 @@ func TestAnyBrowserReopensTabsAfterWindowClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The default (nothing chosen): only the start page, whatever was open before.
 	if err := r.st.SetSetting(store.SettingOnOpen, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +103,6 @@ func TestAnyBrowserReopensTabsAfterWindowClosed(t *testing.T) {
 	}
 }
 
-// waitStopped waits for a profile's browser to quit on its own.
 func waitStopped(t *testing.T, l *Launcher, id string) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {

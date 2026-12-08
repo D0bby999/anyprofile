@@ -40,7 +40,6 @@ func TestFoldersMigrationLeavesOldProfilesUnfiled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Insert using the old schema, before folder_id exists.
 	if _, err := s.db.Exec(`INSERT INTO profiles (id,name,engine,engine_version,persona_id,seed_hex,platform,timezone,languages,ui_locale,created_at,updated_at,serial) VALUES ('old1','Old','anybrowser','0.5.1','macos','0123456789abcdef','macos','UTC','en-US','en-US','2026-01-01','2026-01-01',1)`); err != nil {
 		t.Fatal(err)
 	}
@@ -94,8 +93,6 @@ func TestDeleteFolderMovesProfilesAndKeepsTrashFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Trash keeps the folder: delete the folder while p3 is trashed and
-	// the restore must land in the move target, not nowhere.
 	if err := s.SoftDelete("p3"); err != nil {
 		t.Fatal(err)
 	}

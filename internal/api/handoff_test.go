@@ -48,7 +48,6 @@ func TestHandoffLocksMutationsAndResumes(t *testing.T) {
 		t.Fatalf("expected OnHandoff callback")
 	}
 
-	// Mutating tool must be blocked while human has control.
 	clickRes, err := c.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "click",
 		Arguments: map[string]any{"profile": "Kênh", "ref": "e1"},
@@ -57,7 +56,6 @@ func TestHandoffLocksMutationsAndResumes(t *testing.T) {
 		t.Fatalf("expected click to be blocked during human handoff, got %+v", clickRes)
 	}
 
-	// Read-only tool stays allowed.
 	tabsRes, err := c.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "list_tabs",
 		Arguments: map[string]any{"profile": "Kênh"},
@@ -66,7 +64,6 @@ func TestHandoffLocksMutationsAndResumes(t *testing.T) {
 		t.Fatalf("list_tabs should succeed during handoff: err=%v res=%+v", err, tabsRes)
 	}
 
-	// Resuming releases the lock.
 	resumeRes, err := c.CallTool(ctx, &mcp.CallToolParams{
 		Name:      "resume_from_human",
 		Arguments: map[string]any{"profile": "Kênh"},
@@ -94,7 +91,6 @@ func TestHandoffBlockingWaitAndResolve(t *testing.T) {
 		t.Fatalf("open_profile: %v", err)
 	}
 
-	// Resolve from the UI side shortly after request_human starts waiting.
 	go func() {
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {

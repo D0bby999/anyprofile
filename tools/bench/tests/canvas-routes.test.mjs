@@ -4,9 +4,6 @@ import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
 import { decodePng, routeVerdict, sha8 } from '../canvas-routes.mjs';
 
-// crc32 and encodePng are the test's own encoder: a decoder tested only against
-// its own output proves nothing about the PNGs a browser writes, so the bytes
-// here are written independently (zlib deflate, filter 0, RGBA8).
 function crc32(buf) {
   let c = 0xffffffff;
   for (const byte of buf) {

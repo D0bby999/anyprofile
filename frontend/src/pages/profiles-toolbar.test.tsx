@@ -48,7 +48,6 @@ describe('profiles toolbar', () => {
     page('all', vi.fn(), two)
     fireEvent.click(screen.getByRole('checkbox', { name: 'Kênh A' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Kênh B' }))
-    // The bulk bar's Open, not a row's own Open button.
     fireEvent.click(screen.getAllByRole('button', { name: t.profiles.openSelected })[0])
     expect(startProfiles).toHaveBeenCalledWith(['a', 'b'])
     expect(await screen.findByText(t.profiles.opened(2))).toBeTruthy()
@@ -74,10 +73,7 @@ describe('profiles toolbar', () => {
     expect(names()).toEqual(['a', 'b', 'c'])
     fireEvent.keyDown(screen.getByRole('button', { name: t.profiles.dragRow('c') }), { key: 'ArrowUp' })
     expect(names()).toEqual(['a', 'c', 'b'])
-    // h, hidden by the filter, keeps its place between a and the rest.
     expect(setProfileOrder).toHaveBeenLastCalledWith(['a', 'h', 'c', 'b'])
-    // Sorted by name, rows cannot be dragged: where they land would not stay.
-    // Trying says so, and offers the # order back.
     fireEvent.click(screen.getByRole('columnheader', { name: t.profiles.colName }))
     expect(screen.queryByRole('button', { name: t.profiles.dragRow('c') })).toBeNull()
     const cName = [...document.querySelectorAll<HTMLElement>('td.cellname b')].find((b) => b.textContent === 'c')!

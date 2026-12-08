@@ -9,10 +9,6 @@ import (
 	"strings"
 )
 
-// Template is a reusable set of profile-creation defaults for one
-// platform. ProxyNote is a recommendation shown to the user ("residential
-// VN, sticky"), never a proxy: templates hold no secrets, no concrete
-// proxies and no cookies, by construction — there is no field for them.
 type Template struct {
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
@@ -26,11 +22,9 @@ type Template struct {
 	Notes     string   `json:"notes"`
 	Tags      []string `json:"tags"`
 	FolderID  string   `json:"folderId"`
-	// Builtin marks the code-defined presets; they are not stored and
-	// cannot be deleted, only copied into a user template.
-	Builtin   bool   `json:"builtin"`
-	CreatedAt string `json:"createdAt"`
-	UpdatedAt string `json:"updatedAt"`
+	Builtin   bool     `json:"builtin"`
+	CreatedAt string   `json:"createdAt"`
+	UpdatedAt string   `json:"updatedAt"`
 }
 
 const templateCols = `id, name, site, sites, proxy_note, languages, ui_locale,
@@ -56,7 +50,6 @@ func scanTemplate(row interface{ Scan(...any) error }) (Template, error) {
 	return t, nil
 }
 
-// ListTemplates returns the user's templates in name order.
 func (s *Store) ListTemplates() ([]Template, error) {
 	rows, err := s.db.Query(`SELECT ` + templateCols + ` FROM templates ORDER BY name`)
 	if err != nil {
@@ -74,7 +67,6 @@ func (s *Store) ListTemplates() ([]Template, error) {
 	return out, rows.Err()
 }
 
-// GetTemplate returns one user template, or ErrNotFound.
 func (s *Store) GetTemplate(id string) (Template, error) {
 	t, err := scanTemplate(s.db.QueryRow(`SELECT `+templateCols+` FROM templates WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -83,7 +75,6 @@ func (s *Store) GetTemplate(id string) (Template, error) {
 	return t, err
 }
 
-// CreateTemplate stores a new user template.
 func (s *Store) CreateTemplate(t *Template) error {
 	t.Name = strings.TrimSpace(t.Name)
 	if t.ID == "" || t.Name == "" {
@@ -96,7 +87,6 @@ func (s *Store) CreateTemplate(t *Template) error {
 	return err
 }
 
-// UpdateTemplate replaces a user template's fields.
 func (s *Store) UpdateTemplate(t *Template) error {
 	t.Name = strings.TrimSpace(t.Name)
 	if t.Name == "" {
@@ -110,7 +100,6 @@ func (s *Store) UpdateTemplate(t *Template) error {
 	return affected(res, err)
 }
 
-// DeleteTemplate removes a user template.
 func (s *Store) DeleteTemplate(id string) error {
 	res, err := s.db.Exec(`DELETE FROM templates WHERE id = ?`, id)
 	return affected(res, err)

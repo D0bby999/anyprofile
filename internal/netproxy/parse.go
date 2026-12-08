@@ -10,31 +10,21 @@ import (
 	"strings"
 )
 
-// ParsedLine is one line of a pasted proxy list.
 type ParsedLine struct {
 	Line     int      `json:"line"`
 	Upstream Upstream `json:"-"`
 	Note     string   `json:"-"`
-	Display  string   `json:"display"` // redacted
+	Display  string   `json:"display"`
 	Err      string   `json:"err"`
-	// Code names the problem for the UI to put in words: not_url, scheme,
-	// host_port, format or port.
-	Code string `json:"code"`
+	Code     string   `json:"code"`
 }
 
-// parseError is a line that is not a proxy, with a code the UI translates.
 type parseError struct{ code, msg string }
 
 func (e parseError) Error() string { return e.msg }
 
 func errf(code, format string, a ...any) error { return parseError{code, fmt.Sprintf(format, a...)} }
 
-// ParseList accepts one proxy per line, in either form:
-//
-//	scheme://user:pass@host:port   (scheme http, https, socks5, socks5h)
-//	host:port[:user:pass]          (http assumed)
-//
-// Blank lines and lines starting with # are skipped.
 func ParseList(text string) []ParsedLine {
 	var out []ParsedLine
 	for i, raw := range strings.Split(text, "\n") {
@@ -61,7 +51,6 @@ func ParseList(text string) []ParsedLine {
 	return out
 }
 
-// NormalizeScheme returns the canonical proxy scheme ("http", "https", "socks5").
 func NormalizeScheme(s string) (string, bool) {
 	canon, ok := map[string]string{"http": "http", "https": "https", "socks5": "socks5", "socks5h": "socks5"}[strings.ToLower(strings.TrimSpace(s))]
 	return canon, ok
@@ -125,7 +114,6 @@ func parseOne(line string) (Upstream, error) {
 	}
 	up := Upstream{Scheme: scheme, Host: parts[0], Port: port}
 	if len(parts) >= 4 {
-		// A password may itself contain ':'.
 		up.Username, up.Password = parts[2], strings.Join(parts[3:], ":")
 	}
 	return check(up)
@@ -138,9 +126,6 @@ func check(up Upstream) (Upstream, error) {
 	return up, nil
 }
 
-// normalizeOxylabs fixes Oxylabs dashboard CSV exports, which write the
-// assigned exit IP instead of the gateway (disp/isp/ddc.oxylabs.io) and omit
-// the mandatory user-/customer- username prefix.
 func normalizeOxylabs(up Upstream) (Upstream, string) {
 	if up.Username == "" {
 		return up, ""

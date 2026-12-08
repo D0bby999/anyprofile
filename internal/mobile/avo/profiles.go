@@ -16,7 +16,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
-// HardwareTemplate describes one Avo device profile JSON from profiles/devices.
 type HardwareTemplate struct {
 	ID         string            `json:"id"`
 	Name       string            `json:"name"`
@@ -76,7 +75,6 @@ var legacyTemplateAlias = map[string]string{
 	"oppofindx6pro": "oppo-reno8-5g",
 }
 
-// LaunchSpec contains the identity property file content plus optional CPU/SoC flags.
 type LaunchSpec struct {
 	PropertiesText string
 	Fingerprint    string
@@ -84,7 +82,6 @@ type LaunchSpec struct {
 	CPUClusters    string
 }
 
-// ListTemplates returns available Avo device hardware profiles sorted by name.
 func ListTemplates(profilesDir string) []HardwareTemplate {
 	entries, err := os.ReadDir(profilesDir)
 	if err != nil {
@@ -129,10 +126,6 @@ func loadTemplateFile(path string) (HardwareTemplate, bool) {
 	return t, true
 }
 
-// BuildLaunchSpec converts AnyProfile's Device + optional hardware template
-// JSON into Cuttlefish early-init properties and avo-vmm --hardware / --cpu-clusters flags.
-// enableDebugLayers must be true only once the instance's /data/local/debug/{vulkan,gles}
-// contains the layer .so files, otherwise ANGLE fails vkCreateInstance (-6).
 func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) LaunchSpec {
 	props := make(map[string]string)
 	setProp := func(k, v string) {
@@ -177,8 +170,6 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		for k, v := range t.Properties {
 			setProp(k, v)
 		}
-		// Keep build.id and incremental consistent when the template overrides
-		// ro.build.fingerprint (e.g. legacy aliases like s23ultra -> s24-ultra).
 		if fp := strings.TrimSpace(t.Properties["ro.build.fingerprint"]); fp != "" {
 			if parts := strings.Split(fp, "/"); len(parts) >= 5 {
 				if t.Properties["ro.build.id"] == "" {
@@ -240,10 +231,6 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 			}
 		}
 	}
-	// Mirror final product props across partitions after template overrides so
-	// GMS Checkin never sees mismatched model/device between system and odm.
-	// Keep partition build fingerprints and security_patch intact so KeyMint
-	// unwraps FBE keys created during the shared GMS base image setup.
 	if hasID || props["ro.product.model"] != "" {
 		for _, pfx := range []string{"vendor.", "odm.", "product.", "system.", "system_ext."} {
 			setProp("ro.product."+pfx+"model", props["ro.product.model"])
@@ -252,8 +239,6 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 			setProp("ro.product."+pfx+"device", props["ro.product.device"])
 			setProp("ro.product."+pfx+"name", props["ro.product.name"])
 		}
-		// Present a release user build to apps and GMS Checkin (do not set
-		// ro.debuggable=0, which would break Cuttlefish adb root / su 0).
 		setProp("ro.build.tags", "release-keys")
 		setProp("ro.build.type", "user")
 		setProp("ro.build.product", props["ro.product.device"])
@@ -291,7 +276,6 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 	if enableDebugLayers && rt.LayersDir != "" {
 		if exists(filepath.Join(rt.LayersDir, "libVkLayer_avo_gfxstream_sync.so")) {
 			setProp("debug.vulkan.layer.9", "VK_LAYER_AVO_gfxstream_sync")
-			// Cuttlefish Android 16 ANGLE supports exposeES32ForTesting; unlock OpenGL ES 3.2 (0x30002).
 			setProp("debug.avo.gl.es32", "1")
 			setProp("ro.opengles.version", "196610")
 		}
@@ -372,7 +356,6 @@ func (c cpuCluster) presentedMIDR() uint32 {
 		r = uint32(*c.Revision & 0xf)
 	}
 	midr := uint32(c.Implementer&0xff)<<24 | v<<20 | 0xf<<16 | uint32(c.Part&0xfff)<<4 | r
-	// Avoid Cortex-A53 erratum traps (<r0p3) by presenting r0p4.
 	if c.Implementer == 0x41 && c.Part == 0xD03 && v == 0 && r < 3 {
 		return (midr &^ 0xf) | 4
 	}
@@ -380,7 +363,7 @@ func (c cpuCluster) presentedMIDR() uint32 {
 }
 
 func (c cpuCluster) trapsTimer() bool {
-	return c.Implementer == 0x41 && c.Part == 0xD09 // Cortex-A73 vDSO trap
+	return c.Implementer == 0x41 && c.Part == 0xD09
 }
 
 func engineClusters(clusters []cpuCluster, vcpus int) string {

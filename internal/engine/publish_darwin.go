@@ -8,7 +8,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Swap in place so an interrupted Mobile upgrade never removes the working runtime.
 func publishTree(tree, dir string) error {
 	if _, err := os.Lstat(dir); os.IsNotExist(err) {
 		return os.Rename(tree, dir)

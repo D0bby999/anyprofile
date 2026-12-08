@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// English is the source catalog: vi.ts is typed against it, so a missing or
-// extra key there fails the typecheck.
 
 import { isWindows, modLabel as M } from '../lib/platform'
 
-// Where secrets live and what encrypts the disk, on the computer the app runs on.
 const vault = isWindows ? 'Windows Credential Manager' : 'the macOS Keychain'
 const vaultShort = isWindows ? 'Windows Credential Manager' : 'the Keychain'
 const disk = isWindows ? 'BitLocker' : 'FileVault'

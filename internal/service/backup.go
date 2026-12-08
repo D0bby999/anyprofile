@@ -24,40 +24,22 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// A backup holds everything needed to carry AnyProfile to another computer:
-// the database, every profile folder (without caches, as in a snapshot), the
-// extensions and recipes, and the secrets (proxy passwords, cookie keys,
-// account passwords and 2FA). The secrets matter most: the Keychain keeps
-// them on this computer only, and a profile without its cookie key has lost
-// its logins.
-//
-// Mobile devices travel as database rows only: their disks (several GB per
-// VM, or an LDPlayer instance) stay out. A device's own backup is
-// BackupMobileDevice.
-//
-// Format: "APBACKUP1\n", a 16-byte salt, Argon2id time and memory (KiB) as
-// uint32 big endian and threads as one byte, then a snapshot stream keyed
-// with Argon2id(password, salt). Inside: manifest.json, anyprofile.db,
-// secrets.json (never written to disk), profiles/<id>/, extensions/<id>/,
-// recipes/.
 const (
 	backupMagic   = "APBACKUP1\n"
 	backupTime    = 3
-	backupMemory  = 64 << 10 // KiB
+	backupMemory  = 64 << 10
 	backupThreads = 4
 	minPassword   = 8
 )
 
-// BackupResult counts what a backup holds, or what a restore added.
 type BackupResult struct {
-	Profiles   int   `json:"profiles"`
-	Proxies    int   `json:"proxies"`
-	Accounts   int   `json:"accounts"`
-	Extensions int   `json:"extensions"`
-	Bytes      int64 `json:"bytes"` // the backup file
-	// Restore only: already on this computer, left as they are.
-	ProfilesHere int `json:"profilesHere"`
-	ProxiesHere  int `json:"proxiesHere"`
+	Profiles     int   `json:"profiles"`
+	Proxies      int   `json:"proxies"`
+	Accounts     int   `json:"accounts"`
+	Extensions   int   `json:"extensions"`
+	Bytes        int64 `json:"bytes"`
+	ProfilesHere int   `json:"profilesHere"`
+	ProxiesHere  int   `json:"proxiesHere"`
 }
 
 type backupSecret struct {
@@ -71,15 +53,12 @@ type backupManifest struct {
 	Created string `json:"created"`
 }
 
-// safeID is what a profile or extension id may be before it names a folder.
 var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 func backupKey(password string, salt []byte, t, m uint32, p uint8) []byte {
 	return argon2.IDKey([]byte(password), salt, t, m, p, 32)
 }
 
-// ExportBackup writes a password-protected backup of everything to path.
-// Open profiles must be closed first: a running browser rewrites its files.
 func (s *Service) ExportBackup(path, password string) (BackupResult, error) {
 	var res BackupResult
 	if len([]rune(password)) < minPassword {
@@ -109,7 +88,6 @@ func (s *Service) ExportBackup(path, password string) (BackupResult, error) {
 		return res, err
 	}
 
-	// Secrets first: when the Keychain refuses, nothing is written.
 	var sec []backupSecret
 	defer func() {
 		for _, x := range sec {
@@ -227,9 +205,8 @@ func (s *Service) writeBackup(w io.Writer, salt, key, db, secJSON []byte, profil
 	}
 	for _, p := range profiles {
 		if !fileExists(s.Dirs.Profile(p.ID)) {
-			continue // never opened
+			continue
 		}
-		// The same lock as a snapshot: a launch waits until the copy is done.
 		lock := s.lockFor(p.ID)
 		if !lock.acquire(busyWait) {
 			return 0, apperr.New("snapshot_busy", "a snapshot of this profile is in progress")
@@ -251,11 +228,6 @@ func (s *Service) writeBackup(w io.Writer, salt, key, db, secJSON []byte, profil
 	return n + int64(len(head)), err
 }
 
-// ImportBackup adds what a backup holds and this computer does not have:
-// profiles with their files, accounts and keys, proxies with their
-// passwords, extensions, custom platforms and recipes. Nothing here is
-// changed or removed, so restoring onto a computer in use is safe; a profile
-// already here stays as it is. Settings stay this computer's.
 func (s *Service) ImportBackup(ctx context.Context, path, password string) (BackupResult, error) {
 	var res BackupResult
 	f, err := os.Open(path)
@@ -280,7 +252,7 @@ func (s *Service) ImportBackup(ctx context.Context, path, password string) (Back
 
 	if old, _ := filepath.Glob(filepath.Join(s.Dirs.Root, ".import-*")); len(old) > 0 {
 		for _, o := range old {
-			os.RemoveAll(o) // left by an import that was cut short
+			os.RemoveAll(o)
 		}
 	}
 	staging := filepath.Join(s.Dirs.Root, ".import-"+randomHex(4))
@@ -307,7 +279,6 @@ func (s *Service) ImportBackup(ctx context.Context, path, password string) (Back
 		theirs[[2]string{x.Service, x.Account}] = x.Value
 	}
 
-	// Bring the backup's database to this version's schema, then merge.
 	dbPath := filepath.Join(staging, "anyprofile.db")
 	bak, err := store.Open(dbPath, staging)
 	if err != nil {
@@ -315,8 +286,8 @@ func (s *Service) ImportBackup(ctx context.Context, path, password string) (Back
 	}
 	bak.Close()
 
-	var moved [][2]string // from, to: put back if the merge fails
-	var set [][2]string   // secrets added here
+	var moved [][2]string
+	var set [][2]string
 	undo := func() {
 		for i := len(moved) - 1; i >= 0; i-- {
 			os.Rename(moved[i][1], moved[i][0])
@@ -331,7 +302,7 @@ func (s *Service) ImportBackup(ctx context.Context, path, password string) (Back
 			return nil
 		}
 		if _, err := s.Secrets.Get(service, account); err == nil {
-			return nil // never replace a secret this computer has
+			return nil
 		} else if !errors.Is(err, secrets.ErrNotFound) {
 			return err
 		}
@@ -438,7 +409,6 @@ func (s *Service) ImportBackup(ctx context.Context, path, password string) (Back
 	return res, nil
 }
 
-// importRecipes adds the backup's recipes this computer does not have.
 func (s *Service) importRecipes(from string) {
 	entries, err := os.ReadDir(from)
 	if err != nil {

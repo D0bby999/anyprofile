@@ -16,11 +16,6 @@ import (
 	"time"
 )
 
-// Real-proxy checks. Secrets come from the environment of the test process only:
-//
-//	ANYPROFILE_TEST_PROXY=$(security find-generic-password -s anyprofile-test-proxy -w) \
-//	ANYPROFILE_TEST_PROXY_ROTATING=$(security find-generic-password -s anyprofile-test-proxy-rotating -w) \
-//	go test -tags network -run Real -v ./internal/netproxy/
 func realUpstream(t *testing.T, env string) Upstream {
 	t.Helper()
 	raw := os.Getenv(env)
@@ -47,7 +42,6 @@ func TestRealStickyProxy(t *testing.T) {
 		t.Fatalf("sticky port should keep one IP and resolve geo: %+v", e)
 	}
 
-	// The browser only ever sees the credential-free loopback relay.
 	r, err := StartRelay(up, 0)
 	if err != nil {
 		t.Fatal(err)

@@ -12,7 +12,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// SiteInput is what the custom-platform form sends.
 type SiteInput struct {
 	Name     string   `json:"name"`
 	Domains  []string `json:"domains"`
@@ -25,7 +24,6 @@ var (
 	colorRe  = regexp.MustCompile(`^#[0-9A-Fa-f]{6}$`)
 )
 
-// Sites returns the built-in catalog followed by the user's custom platforms.
 func (s *Service) Sites() ([]site.Site, error) {
 	out := site.Builtin()
 	custom, err := s.Store.ListCustomSites()
@@ -41,8 +39,6 @@ func (s *Service) Sites() ([]site.Site, error) {
 	return out, nil
 }
 
-// checkSite accepts "" (the store defaults it to other), a known site id, and
-// nothing else.
 func (s *Service) checkSite(id string) error {
 	if id == "" {
 		return nil
@@ -59,12 +55,8 @@ func (s *Service) checkSite(id string) error {
 	return apperr.Newf("unknown_site", "unknown platform %q", id)
 }
 
-// maxSites caps a profile's platforms; each one usually adds a start page,
-// and a profile opens at most 10.
 const maxSites = 10
 
-// checkSites validates a profile's platforms; the store drops repeats and
-// "other" beside a real platform.
 func (s *Service) checkSites(ids []string) error {
 	if len(ids) > maxSites {
 		return apperr.Newf("too_many_sites", "at most %d platforms", maxSites)
@@ -77,7 +69,6 @@ func (s *Service) checkSites(ids []string) error {
 	return nil
 }
 
-// normalizeSite cleans and validates the custom-platform form.
 func normalizeSite(in SiteInput) (SiteInput, error) {
 	out := SiteInput{}
 	out.Name = strings.TrimSpace(in.Name)
@@ -117,7 +108,6 @@ func normalizeSite(in SiteInput) (SiteInput, error) {
 	return out, nil
 }
 
-// CreateSite adds a custom platform and returns it as a catalog entry.
 func (s *Service) CreateSite(in SiteInput) (site.Site, error) {
 	n, err := normalizeSite(in)
 	if err != nil {
@@ -133,7 +123,6 @@ func (s *Service) CreateSite(in SiteInput) (site.Site, error) {
 		StartURL: c.StartURL, Color: c.Color, Custom: true}, nil
 }
 
-// UpdateSite edits a custom platform; built-ins are read-only.
 func (s *Service) UpdateSite(id string, in SiteInput) error {
 	if !strings.HasPrefix(id, "custom-") {
 		return apperr.New("site_builtin", "built-in platforms cannot be changed")
@@ -150,7 +139,6 @@ func (s *Service) UpdateSite(id string, in SiteInput) error {
 	return nil
 }
 
-// DeleteSite removes a custom platform; its profiles move to other.
 func (s *Service) DeleteSite(id string) error {
 	if !strings.HasPrefix(id, "custom-") {
 		return apperr.New("site_builtin", "built-in platforms cannot be changed")

@@ -40,5 +40,5 @@ func TestTraceWritesOneLinePerCall(t *testing.T) {
 
 func TestTraceIsOptional(t *testing.T) {
 	s := &Server{}
-	s.trace("find", "p1", 1, nil, "") // must not panic or write anywhere
+	s.trace("find", "p1", 1, nil, "")
 }

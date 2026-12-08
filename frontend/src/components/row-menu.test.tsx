@@ -50,8 +50,6 @@ describe('RowMenu', () => {
   })
 
   it('renders the menu in a layer of its own, not inside the row', () => {
-    // Inside the row, the sticky action cells of the rows below would paint
-    // over it and the table's scroll box would cut it off.
     render(<RowMenu sites={[]} {...props()} />)
     fireEvent.click(screen.getByRole('button', { name: 'More' }))
     const menu = screen.getByRole('menu')

@@ -28,8 +28,7 @@ export function ProxiesPage({ onChanged }: { onChanged: () => void }) {
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<'all' | 'ok' | 'failed' | 'expiring'>('all')
   const [text, setText] = useState('')
-  const [busy, setBusy] = useState<string>('') // '' | 'import' | 'all' | proxy id
-  // Lines of the last import that could not be added; they stay next to the paste box.
+  const [busy, setBusy] = useState<string>('')
   const [failedLines, setFailedLines] = useState<string[]>([])
   const toast = useToast()
   const confirm = useConfirm()
@@ -70,7 +69,7 @@ export function ProxiesPage({ onChanged }: { onChanged: () => void }) {
       ...(res.failed ?? []).map(proxyLineError),
       ...(res.unreachable ?? []).map((label) => `${label}: ${rejected.has(label) ? t.errors.proxy_rejected : t.errors.proxy_unreachable}`),
     ])
-    setText('') // pasted passwords should not linger on screen
+    setText('')
     setExpiresOn('')
   })
 
@@ -182,7 +181,6 @@ export function ProxiesPage({ onChanged }: { onChanged: () => void }) {
 
             <div className="tablewrap">
               {rows.length === 0 ? (
-                // The paste box sits right above, so the empty state points to single add or buying.
                 <EmptyState icon="proxy" title={t.proxies.emptyTitle}>
                   <div className="row">
                     <BuyProxiesButton />
@@ -194,8 +192,6 @@ export function ProxiesPage({ onChanged }: { onChanged: () => void }) {
               ) : visibleRows.length === 0 ? (
                 <EmptyState icon="search" title={t.profiles.noMatchTitle} />
               ) : (
-                /* Fixed column widths: a long host, label or profile name is cut
-                   with an ellipsis instead of running into the next column. */
                 <table className="table proxies">
                   <thead>
                     <tr><th>{t.proxies.colLabel}</th><th>{t.proxies.colExit}</th>
@@ -235,8 +231,8 @@ export function ProxiesPage({ onChanged }: { onChanged: () => void }) {
                           {p.expiry === 'soon' && <span className="chip warn" title={t.proxies.expiringSoon}><span className="dot" /><span className="chiptext">{t.proxies.expiringSoon}</span></span>}
                           {p.expiry === 'expired' && <span className="chip danger" title={t.proxies.expired}><span className="dot" /><span className="chiptext">{t.proxies.expired}</span></span>}
                         </td>
-                        {/* Two names and a count: a long list wraps into the rows below
-                            otherwise, and every name is still in the tooltip. */}
+                        {
+}
                         <td className="col-usedby">{p.usedBy.length ? (
                           <span className="usedby" title={p.usedBy.join(', ')}>
                             <span className="chip accent"><span className="chiptext">{p.usedBy[0]}</span></span>

@@ -1,27 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Compare two field probes (detect-sites PROBE_OUT) and classify every
-// difference, so an E1 run produces a repeatable verdict instead of a JSON
-// read by eye.
-//
-//   node tools/bench/probe-diff.mjs --purpose control --control stock.json --candidate seed.json
-//   node tools/bench/probe-diff.mjs --purpose seeds --candidate a.json --control b.json
-//
-// purpose=control answers "does the candidate say anything the stock browser on
-// this host does not". purpose=seeds answers "are two profiles of the same
-// engine distinct where they must be" (canvas, audio, voices, fonts).
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-// Surfaces a profile is allowed to differ on: they are claimed machine
-// properties, not statements about the browser build.
 const PERSONA = [
   /^screen\./, /^window\.(outer|inner|chrome)/, /^webgl\.(unmasked|max|vendor|renderer)/,
   /^webgl2\./, /^webgpu\./, /^uaHigh\.platformVersion$/, /^battery\./,
   /^connection\./, /^hwc$/, /^mem$/, /^voices\./, /^geolocationPermission$/,
 ];
 
-// Values that move on their own between two launches of the same browser.
 const IGNORED = [
   /^href$/, /^errors$/, /^storage\.(usage|quota)$/, /^window\.(screenX|screenY)$/,
   /^battery\.(chargingTime|dischargingTime|level|charging)$/, /^isSecureContext$/,
@@ -46,7 +33,7 @@ function classify(field) {
   if (IGNORED.some(re => re.test(field))) return 'ignored';
   if (PERSONA.some(re => re.test(field))) return 'persona';
   if (CRITICAL.test(field)) return 'critical';
-  return 'critical'; // unknown surfaces are guilty until the policy names them
+  return 'critical';
 }
 
 function major(value) {
@@ -57,13 +44,11 @@ function major(value) {
         if (item.brand === 'Chromium' || item.brand === 'Google Chrome') return Number(String(item.version).split('.')[0]);
       }
     }
-  } catch { /* a plain version string, handled below */ }
+  } catch {   }
   const match = String(value).match(/(\d+)\./);
   return match ? Number(match[1]) : NaN;
 }
 
-// webdriver: a stock browser under CDP reports true and the candidate hides it;
-// that direction is the product's job. The candidate reporting true is a leak.
 function webdriverVerdict(control, candidate) {
   if (candidate === false) return { status: control === false ? 'match' : 'control-artifact' };
   return { status: 'critical', detail: 'candidate reports webdriver=true' };
@@ -106,8 +91,6 @@ export function compareProbes(controlProbe, candidateProbe, purpose = 'control')
   };
 }
 
-// Distinctness between two profiles of the same engine: identical canvas or
-// audio means the two profiles can be linked.
 const LINKABLE = ['canvas2d.hash', 'audio.sum', 'fonts.detected', 'voices.count'];
 
 export function compareSeeds(one, two) {
@@ -125,12 +108,9 @@ function load(file) {
   return record;
 }
 
-// Two records collected by different probe sources measured different fields.
-// Diffing them produces false criticals (a field present in one list and absent
-// from the other), so refuse before comparing.
 export function probeMismatch(control, candidate) {
   const a = control?.probeHash, b = candidate?.probeHash;
-  if (!a || !b) return null; // older records carry no hash; the caller is warned below
+  if (!a || !b) return null;
   if (a === b) return null;
   return `control and candidate were measured by different probes (${a} vs ${b}); recollect both lanes`;
 }

@@ -1,11 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Checks that Apostate keeps a persistent cookie across a restart when it uses
-// the real macOS Keychain ("Chromium Safe Storage"), and how long each start
-// takes. A Keychain dialog blocks the browser, which shows up as a timeout.
-//
-// Usage: node apostate-cookie-check.mjs <chromium-binary> [mock]
-//   mock: add --use-mock-keychain (self-test of this script, never the real check)
-// Prints one JSON line per launch, then a verdict line.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -49,7 +42,6 @@ function launch() {
 const expires = Math.floor(Date.now() / 1000) + 86400;
 let ok = false;
 try {
-  // Launch 1: write a persistent cookie, then close gracefully so it is flushed.
   let t0 = Date.now();
   let b = launch();
   await b.call('Browser.getVersion');
@@ -60,7 +52,6 @@ try {
   await Promise.race([b.exited, sleep(10000)]);
   console.log(JSON.stringify({ launch: 1, cookieSet: set, secs: Math.round((Date.now() - t0) / 1000) }));
 
-  // Launch 2: the cookie must still be there, so it was encrypted and decrypted with the same key.
   t0 = Date.now();
   b = launch();
   await b.call('Browser.getVersion');

@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-// Reproducible fixtures: one account and one extension per profile, separate
-// temporary databases. Run with -run '^$' -bench BenchmarkProfileList -benchmem.
 func BenchmarkProfileList(b *testing.B) {
 	for _, n := range []int{100, 300, 500} {
 		b.Run(fmt.Sprint(n), func(b *testing.B) {

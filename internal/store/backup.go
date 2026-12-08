@@ -10,11 +10,8 @@ import (
 	"time"
 )
 
-// keepDaily is how many daily database backups stay.
 const keepDaily = 7
 
-// BackupDaily copies the database to dir/daily-YYYYMMDD.db once per day and
-// keeps the newest seven. Migration backups in the same folder are left alone.
 func (s *Store) BackupDaily(dir string, now time.Time) error {
 	path := filepath.Join(dir, "daily-"+now.Format("20060102")+".db")
 	if _, err := os.Stat(path); err == nil {
@@ -30,7 +27,7 @@ func (s *Store) BackupDaily(dir string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	sort.Strings(all) // the date in the name sorts them oldest first
+	sort.Strings(all)
 	for len(all) > keepDaily {
 		if strings.HasPrefix(filepath.Base(all[0]), "daily-") {
 			if err := os.Remove(all[0]); err != nil {

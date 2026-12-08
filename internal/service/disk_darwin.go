@@ -17,8 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// fileDiskBytes returns the on-disk size for sparse files (such as 32 GiB
-// Android userdata.img images) and the exact byte length for normal files.
 func fileDiskBytes(info fs.FileInfo) int64 {
 	if st, ok := info.Sys().(*syscall.Stat_t); ok {
 		if allocated := st.Blocks * 512; allocated < info.Size() {
@@ -34,11 +32,8 @@ type physExtent struct {
 	end   int64
 }
 
-// uniqueDirSize returns the true physical bytes consumed across roots on APFS,
-// counting clonefile-shared extents of large disk images once instead of once
-// per clone. Falls back to fileDiskBytes for small files or non-APFS volumes.
 func uniqueDirSize(roots ...string) int64 {
-	const extentThreshold = 4 << 20 // only extent-scan files >= 4 MiB
+	const extentThreshold = 4 << 20
 	type largeFile struct {
 		path  string
 		dev   int32
@@ -127,8 +122,6 @@ func scanAPFSExtents(path string, dev int32) ([]physExtent, bool) {
 	fd := int(f.Fd())
 	var exts []physExtent
 	var off int64
-	// Darwin <sys/fcntl.h> struct log2phys uses #pragma pack(4):
-	// uint32 l2p_flags (0..4), int64 l2p_contigbytes (4..12), int64 l2p_devoffset (12..20).
 	var l2p [20]byte
 	for off < sz {
 		dataStart, err := unix.Seek(fd, off, unix.SEEK_DATA)
@@ -195,9 +188,6 @@ func mergeExtentBytes(exts []physExtent) int64 {
 	return total
 }
 
-// FileVaultOn reports whether the system volume is encrypted (FileVault on
-// macOS, BitLocker on Windows). Profile data other than cookies (history,
-// local storage) relies on it.
 func FileVaultOn() bool {
 	out, err := exec.Command("/usr/bin/fdesetup", "status").Output()
 	return err == nil && strings.Contains(string(out), "FileVault is On")

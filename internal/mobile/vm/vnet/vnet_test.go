@@ -34,8 +34,6 @@ import (
 
 const testMAC = "52:54:00:12:34:56"
 
-// guest is a second gVisor stack standing in for Android: it joins the
-// network over the unix socket with QEMU's framing (4-byte length, frame).
 type guest struct {
 	s  *stack.Stack
 	ch *channel.Endpoint
@@ -69,7 +67,6 @@ func newGuest(t *testing.T, socket string) *guest {
 	return g
 }
 
-// out sends the guest's frames to the network.
 func (g *guest) out() {
 	for {
 		pkt := g.ch.ReadContext(context.Background())
@@ -87,7 +84,6 @@ func (g *guest) out() {
 	}
 }
 
-// in delivers the network's frames to the guest.
 func (g *guest) in() {
 	r := bufio.NewReader(g.c)
 	for {
@@ -111,7 +107,6 @@ func (g *guest) dialTCP(ctx context.Context, addr string) (net.Conn, error) {
 	return gonet.DialContextTCP(ctx, g.s, tcpip.FullAddress{NIC: 1, Addr: addr4(host), Port: uint16(p)}, ipv4.ProtocolNumber)
 }
 
-// recorder is a Dialer that records targets and connects them to handler.
 type recorder struct {
 	mu      sync.Mutex
 	targets []string
@@ -229,12 +224,11 @@ func TestUDPHasNoWayOut(t *testing.T) {
 	}
 }
 
-// query is a DNS question for example.com A, id 0x1234.
 var query = []byte{0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1}
 
 func TestDNSOverDoH(t *testing.T) {
 	answer := append([]byte(nil), query...)
-	answer[2] = 0x81 // a response
+	answer[2] = 0x81
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q, _ := io.ReadAll(r.Body)
 		if r.Header.Get("Content-Type") != "application/dns-message" || string(q) != string(query) {
@@ -258,7 +252,6 @@ func TestDNSOverDoH(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer n.Close()
-	// The test server's certificate is not Cloudflare's.
 	n.dnsTLS(&tls.Config{InsecureSkipVerify: true})
 	g := newGuest(t, sock)
 	uc, err := gonet.DialUDP(g.s, nil, &tcpip.FullAddress{NIC: 1, Addr: addr4(GatewayIP), Port: 53}, ipv4.ProtocolNumber)

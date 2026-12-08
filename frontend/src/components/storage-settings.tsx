@@ -6,7 +6,6 @@ import { errorText, formatBytes } from '../lib/format'
 import { Icon } from './icons'
 import { useConfirm } from './confirm'
 
-/** Storage use of the profiles folder, with cache and orphan cleanup. */
 export function StorageSettings() {
   const [info, setInfo] = useState<service.StorageInfo | null>(null)
   const [error, setError] = useState('')

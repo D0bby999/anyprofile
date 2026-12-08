@@ -1,12 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Open one Chromium-family browser, visit fingerprint test sites, print the verdict lines.
-// Usage: node detect-sites.mjs <binary> <profile-dir> [fury-config.json]
-//
-// The window is placed on screen by default. An off-screen window makes
-// Pixelscan report "inconsistent" and "Masking detected" for every browser,
-// including real Chrome: measured 2026-11-02 at -4000,-4000 on both. Set
-// WINDOW_POS for an invisible run only when the site's consistency verdict is
-// not the thing being measured.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -24,7 +16,6 @@ const args = [`--user-data-dir=${dir}`, '--remote-debugging-port=0', '--remote-a
 const stdio = ['ignore', 'ignore', 'ignore'];
 if (cfg && cfg !== '-') { args.push('--fury-fp-fd=3'); stdio.push(fs.openSync(cfg, 'r')); }
 args.splice(args.length - 1, 0, ...extraArgs);
-// CDP_PORT attaches to a browser something else launched (e.g. AnyProfile's launcher).
 const proc = process.env.CDP_PORT ? null : spawn(bin, args, { stdio });
 if (proc) for (let k = 0; k < 150 && !fs.existsSync(`${dir}/DevToolsActivePort`); k++) await sleep(100);
 const port = process.env.CDP_PORT || fs.readFileSync(`${dir}/DevToolsActivePort`, 'utf8').split('\n')[0];
@@ -35,23 +26,15 @@ let id = 0; const pending = new Map();
 ws.onmessage = (e) => {
   const m = JSON.parse(e.data);
   if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); return; }
-  // A site dialog blocks the renderer's main thread, so Runtime.evaluate stops
-  // answering; dismiss it the way a user would so the page keeps going.
   if (m.method === 'Page.javascriptDialogOpening') ws.send(JSON.stringify({ id: ++id, method: 'Page.handleJavaScriptDialog', params: { accept: true } }));
 };
 const send = (method, params = {}, timeout = 30000) => new Promise((r) => { const n = ++id; pending.set(n, r); ws.send(JSON.stringify({ id: n, method, params })); setTimeout(() => r({ timeout: true }), timeout); });
 await send('Page.enable');
 const text = async (ms = 30000) => (await send('Runtime.evaluate', { expression: 'document.body ? document.body.innerText : ""', returnByValue: true }, ms)).result?.result?.value || '';
 
-// Field-level probe: one flat object of every web-visible surface a detector can
-// read, collected in the page. Run it on the start page before navigating so two
-// lanes can be diffed field by field instead of by detector score. Each section
-// is guarded: a blocked API records an error instead of failing the whole probe.
 async function collectProbe() {
   const errors = [], out = {};
   const sync = (key, fn) => { try { out[key] = fn(); } catch (e) { errors.push(`${key}: ${e.message}`); } };
-  // A blocked or slow API (WebGPU adapter, audio render, voice list) must not
-  // stall the whole probe: each section is raced against a short timer.
   const later = async (key, fn, ms = 2500) => {
     try {
       out[key] = await Promise.race([fn(), new Promise(resolve => setTimeout(() => resolve({ timedOut: true }), ms))]);
@@ -144,8 +127,6 @@ async function collectProbe() {
     ? await navigator.userAgentData.getHighEntropyValues(['architecture', 'bitness', 'model', 'platformVersion', 'fullVersionList', 'uaFullVersion', 'wow64'])
     : null);
   await later('webgpu', async () => {
-    // requestAdapter() can block for seconds or never settle on a window with
-    // no compositor; the format is the cheap, always-available GPU signal.
     if (!navigator.gpu) return null;
     const a = await navigator.gpu.requestAdapter();
     if (!a) return 'no-adapter';
@@ -190,9 +171,6 @@ async function collectProbe() {
 }
 
 if (process.env.PROBE_OUT) {
-  // Secure-context APIs (UA-CH high entropy, storage, media devices, local
-  // voices) are undefined on about:blank; PROBE_URL runs the same probe on a
-  // real https page so both lanes are comparable.
   if (process.env.PROBE_URL) {
     await send('Page.navigate', { url: process.env.PROBE_URL });
     for (let i = 0; i < 60; i++) {
@@ -202,15 +180,11 @@ if (process.env.PROBE_OUT) {
     }
     await sleep(500);
   }
-  // Page-level ceiling as well: a section that ignores its own timer (or a
-  // renderer stuck in a promise) must still return a partial record.
   const r = await send('Runtime.evaluate', {
     expression: `Promise.race([(${collectProbe.toString()})(), new Promise(resolve => setTimeout(() => resolve({ timedOut: true }), 20000))])`,
     returnByValue: true, awaitPromise: true,
   }, 25000);
   const record = { bin, argv: args, at: new Date().toISOString(), url: r.result?.result?.value?.href ?? null,
-    // The probe's own source is the version: two records with different hashes
-    // measured different field lists and must not be diffed against each other.
     probeHash: createHash('sha256').update(collectProbe.toString()).digest('hex').slice(0, 16),
     exception: r.result?.exceptionDetails ?? null, timeout: !!r.timeout, probe: r.result?.result?.value ?? null };
   fs.writeFileSync(process.env.PROBE_OUT, JSON.stringify(record, null, 2), { mode: 0o600 });
@@ -218,8 +192,6 @@ if (process.env.PROBE_OUT) {
 }
 
 const sites = [
-  // [name, url, wait ms, regex of lines worth keeping]
-  // [name, url, ready regex, regex of lines worth keeping]
   ['ipinfo', 'https://ipinfo.io/json', /"ip"/, /./],
   ['creepjs', 'https://abrahamjuliot.github.io/creepjs/', /% like headless[\s\S]*% stealth/, /(lies|trash|errors|headless|stealth|like headless|bot|crowd-blending|FP ID|Fuzzy)/i],
   ['browserscan', 'https://www.browserscan.net/', /Browser:\n(Chrome|Firefox)/, /(authenticity|bot|robot|Detect|fingerprint|%|WebDriver|CDP)/i],
@@ -243,7 +215,7 @@ try {
       if (t === '') { if (++misses >= 4) break; } else misses = 0;
       ok = readyRe.test(t);
     }
-    await sleep(8000); // let late checks finish scoring
+    await sleep(8000);
     console.log(`=== ${name} ready=${ok}`);
     const all = (await text()).split('\n').map((l) => l.trim()).filter(Boolean);
     if (process.env.DUMP) fs.writeFileSync(`${process.env.DUMP}-${name}.txt`, all.join("\n"));

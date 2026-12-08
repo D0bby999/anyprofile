@@ -1,15 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Headless diagnostic for the composed speech voices: does getVoices() list
-// them, and does speak() fire start/end instead of not-allowed? A page cannot
-// hear the audio, so this measures the observable events, not audibility. It is
-// NOT CH-24 acceptance: that needs a native headed run on a secure origin.
-//
-//   ANYBROWSER_BINARY=<Chromium> SEED=<16 hex> node tools/bench/voice-probe.mjs
-//   VOICE_LANGS=en-US,fr-FR,vi-VN  (default)
-//
-// Runtime.evaluate carries userGesture:true because Chrome's speech synthesis
-// is under the autoplay policy: without activation speak() fails not-allowed
-// even on a real machine, which says nothing about the engine.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,9 +7,6 @@ import { pathToFileURL } from 'node:url';
 
 const SPEAK_TIMEOUT = 8000;
 
-// speechVerdict turns one lang's observed events into a status. A start and an
-// end, in order and within the timeout, is the only pass; not-allowed means the
-// page had no activation, which is a harness problem, not a voice result.
 export function speechVerdict(result) {
   if (!result || result.missing) return { status: 'BLOCKED', reason: 'voice not listed' };
   if (result.error === 'not-allowed') return { status: 'BLOCKED', reason: 'speak needs user activation' };
@@ -60,8 +46,6 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function probe({ binary, seed, langs }) {
   const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'anyprofile-voice-'));
-  // The browser sandbox stays on for a normal run. Agent sandboxes that block
-  // seatbelt need ANYBROWSER_NO_SANDBOX=1; that is a diagnostic-only escape.
   const unsandboxed = process.env.ANYBROWSER_NO_SANDBOX === '1' ? ['--no-sandbox', '--disable-gpu-sandbox'] : [];
   const window = process.env.ANYBROWSER_HEADED === '1' ? ['--window-position=-4000,-4000', '--window-size=420,320'] : ['--headless=new'];
   const argv = [`--user-data-dir=${dir}`, ...window, ...unsandboxed,
@@ -106,10 +90,10 @@ async function probe({ binary, seed, langs }) {
     if (!reply.result?.result?.value) throw new Error('probe returned nothing (timed out or crashed)');
     return reply.result.result.value;
   } finally {
-    try { ws?.close(); } catch { /* already closed */ }
-    try { child.kill('SIGTERM'); } catch { /* already gone */ }
+    try { ws?.close(); } catch {   }
+    try { child.kill('SIGTERM'); } catch {   }
     await sleep(1500);
-    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    try { child.kill('SIGKILL'); } catch {   }
     await fs.promises.rm(dir, { recursive: true, force: true });
   }
 }

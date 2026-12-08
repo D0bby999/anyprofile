@@ -2,10 +2,6 @@
 
 //go:build darwin && avointegration
 
-// Run real end-to-end APK URL download, 32 GB APK Runner install, uncataloged
-// app detection, ImportInstalledAPK pull, and Aurora Store deep-link:
-//
-//	go test -tags avointegration -run TestAPKStoreLiveDownloadAndImport -v -timeout 10m ./internal/service/
 package service
 
 import (
@@ -47,7 +43,6 @@ func TestAPKStoreLiveDownloadAndImport(t *testing.T) {
 		}
 	})
 
-	// 1. Real HTTPS download of official Telegram APK + offline InspectAPK.
 	t.Log("step 1: downloading real Telegram APK from https://telegram.org/dl/android/apk")
 	dlInfo, err := s.DownloadAPKFromURL(ctx, "https://telegram.org/dl/android/apk", "")
 	if err != nil {
@@ -59,7 +54,6 @@ func TestAPKStoreLiveDownloadAndImport(t *testing.T) {
 		t.Fatalf("unexpected Telegram inspect: %+v", dlInfo)
 	}
 
-	// 2. Install onto real 32 GB APK Runner via AddAPK.
 	t.Log("step 2: installing downloaded APK onto 32 GB APK Runner")
 	rec, err := s.AddAPK(ctx, APKInput{
 		FilePath:       dlInfo.FilePath,
@@ -71,7 +65,6 @@ func TestAPKStoreLiveDownloadAndImport(t *testing.T) {
 	}
 	t.Logf("installed: pkg=%s label=%q cache=%s device=%s", rec.Package, rec.Label, rec.FilePath, rec.DeviceID)
 
-	// Verify /data on APK Runner is 32 GiB.
 	c, err := s.MobileControl(rec.DeviceID)
 	if err != nil {
 		t.Fatalf("MobileControl: %v", err)
@@ -85,7 +78,6 @@ func TestAPKStoreLiveDownloadAndImport(t *testing.T) {
 		t.Fatalf("expected 32G /data on APK Runner, got:\n%s", dfOut)
 	}
 
-	// 3. Remove catalog entry (leaving app installed on VM) and verify ListUncatalogedAPKs detects it.
 	if err := s.DeleteAPK(ctx, rec.Package, false); err != nil {
 		t.Fatalf("DeleteAPK(uninstall=false): %v", err)
 	}
@@ -105,7 +97,6 @@ func TestAPKStoreLiveDownloadAndImport(t *testing.T) {
 		t.Fatalf("expected %s in ListUncatalogedAPKs, got %+v", rec.Package, uncat)
 	}
 
-	// 4. ImportInstalledAPK pulls the real installed APK from VM, inspects it, and re-adds to catalog.
 	t.Log("step 4: pulling & importing installed APK via ImportInstalledAPK")
 	imported, err := s.ImportInstalledAPK(ctx, APKImportInput{
 		Package:        rec.Package,
@@ -120,7 +111,6 @@ func TestAPKStoreLiveDownloadAndImport(t *testing.T) {
 		t.Fatalf("unexpected imported record: %+v", imported)
 	}
 
-	// 5. OpenAPKStore deep-links Aurora Store to TikTok on the running APK Runner.
 	t.Log("step 5: opening Aurora Store deep-linked to TikTok")
 	if err := s.OpenAPKStore(ctx, APKStoreRequest{Query: "com.zhiliaoapp.musically"}); err != nil {
 		t.Fatalf("OpenAPKStore: %v", err)
@@ -154,7 +144,6 @@ func TestAPKDirectStoreInstallAndDeleteNoResurrect(t *testing.T) {
 		}
 	})
 
-	// 1. Direct download & install of an Aptoide split-APK bundle (Shopee VN: base + arm64 + density splits).
 	t.Log("step 1: InstallStoreAPK(com.shopee.vn) — real split-APK download & install")
 	shopee, err := s.InstallStoreAPK(ctx, APKStoreInstallInput{
 		Package:        "com.shopee.vn",
@@ -170,7 +159,6 @@ func TestAPKDirectStoreInstallAndDeleteNoResurrect(t *testing.T) {
 		t.Fatalf("expected store install without leftover cached bundle for shopee, got %+v", shopee)
 	}
 
-	// 2. Direct download & install of an F-Droid / Aptoide single APK (NewPipe).
 	t.Log("step 2: InstallStoreAPK(org.schabi.newpipe)")
 	newpipe, err := s.InstallStoreAPK(ctx, APKStoreInstallInput{
 		Package:        "org.schabi.newpipe",
@@ -183,7 +171,6 @@ func TestAPKDirectStoreInstallAndDeleteNoResurrect(t *testing.T) {
 	}
 	t.Logf("installed single APK: pkg=%s label=%q ver=%s", newpipe.Package, newpipe.Label, newpipe.VersionName)
 
-	// 3. Pause APK Runner, then delete NewPipe while PAUSED (verifies resume -> uninstall -> re-pause).
 	hostID, ok := s.apkHostID("")
 	if !ok {
 		t.Fatal("missing apkHostID")
@@ -199,7 +186,6 @@ func TestAPKDirectStoreInstallAndDeleteNoResurrect(t *testing.T) {
 		t.Fatalf("expected paused uninstall to succeed immediately, pending=%v", pending)
 	}
 
-	// 4. Stop APK Runner completely, then delete Shopee while STOPPED (queues pending uninstall).
 	t.Log("step 4: stopping APK Runner and DeleteAPK(com.shopee.vn, uninstall=true) while STOPPED")
 	if err := s.StopMobileDevice(ctx, hostID); err != nil {
 		t.Fatalf("StopMobileDevice: %v", err)
@@ -211,8 +197,6 @@ func TestAPKDirectStoreInstallAndDeleteNoResurrect(t *testing.T) {
 		t.Fatalf("expected com.shopee.vn queued for pending uninstall, got %v", pending)
 	}
 
-	// 5. Install a brand new app (Telegram) via InstallStoreAPK with LaunchAfter=false (headless launch via LaunchAPKHeadless)
-	//    and verify BOTH deleted apps are gone on the VM, never reappear in ListUncatalogedAPKs, and Telegram launches cleanly.
 	t.Log("step 5: InstallStoreAPK(org.telegram.messenger) + LaunchAPKHeadless")
 	tg, err := s.InstallStoreAPK(ctx, APKStoreInstallInput{
 		Package:        "org.telegram.messenger",
@@ -261,7 +245,6 @@ func TestAPKDirectStoreInstallAndDeleteNoResurrect(t *testing.T) {
 		t.Fatalf("expected only %s in catalog, got %+v", tg.Package, catalog)
 	}
 
-	// Verify Telegram actually launched to foreground.
 	time.Sleep(2 * time.Second)
 	focusOut, _ := c.ADB.Shell(ctx, "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'")
 	t.Logf("foreground window after LaunchAPKHeadless:\n%s", strings.TrimSpace(focusOut))
@@ -296,7 +279,6 @@ func TestAPKTikTokLiveAndAuroraFallback(t *testing.T) {
 		}
 	})
 
-	// 1. Direct download & install of TikTok (4-part split APK ~199 MB) + launch headless.
 	t0 := time.Now()
 	t.Log("step 1: InstallStoreAPK(com.zhiliaoapp.musically)")
 	tt, err := s.InstallStoreAPK(ctx, APKStoreInstallInput{
@@ -326,14 +308,12 @@ func TestAPKTikTokLiveAndAuroraFallback(t *testing.T) {
 		pidOut, _ := c.ADB.Shell(ctx, "logcat -d | grep -E 'FATAL EXCEPTION|Process: com.zhiliaoapp.musically|aoapp.musically|ClassLoader|DexPathList|dalvikvm|art.*musically|ziparchive' | tail -n 60")
 		t.Fatalf("TikTok did not stay in foreground:\n%s\nart/dex log:\n%s", focusOut, pidOut)
 	}
-	// Capture real screenshot of TikTok running on APK Runner.
 	if png, err := c.Screenshot(ctx); err == nil && len(png) > 0 {
 		outPath := "/Users/dobby/.gemini/antigravity/brain/7ca0e5b0-3741-4196-b823-4a04bc3dd94e/scratch/live_apk_tiktok.png"
 		_ = os.WriteFile(outPath, png, 0o644)
 		t.Logf("saved TikTok screenshot: %s (%d bytes)", outPath, len(png))
 	}
 
-	// 2. Verify Aurora Store fallback on fresh VM does NOT crash with HeaderProvider NPE.
 	t.Log("step 2: OpenAPKStore fallback on fresh VM (must open onboarding cleanly, 0 NPE)")
 	if err := s.OpenAPKStore(ctx, APKStoreRequest{Query: "com.ss.android.ugc.trill"}); err != nil {
 		t.Fatalf("OpenAPKStore: %v", err)

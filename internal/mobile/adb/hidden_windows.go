@@ -8,7 +8,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// hidden keeps a console window from flashing up for every adb call.
 func hidden() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }

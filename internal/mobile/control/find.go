@@ -14,13 +14,8 @@ import (
 	"github.com/D0bby999/anyprofile/internal/automation"
 )
 
-// findLine matches an outline line with a ref:
-//
-//   - Button "Lưu" #save [ref=m1] [checked]
 var findLine = regexp.MustCompile(`^ *- ([A-Za-z0-9_]+)(?: "((?:\\.|[^"\\])*)")?(?: \(([^)]*)\))?(?: #(\S+))?.*\[ref=(m\d+)\]`)
 
-// Find returns elements matching t, best first. It reads the same uiautomator
-// tree as Snapshot and registers the refs, so a returned ref works with Tap.
 func (d *Device) Find(ctx context.Context, t automation.Target, limit int) ([]automation.Match, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
@@ -53,8 +48,6 @@ func (d *Device) Find(ctx context.Context, t automation.Target, limit int) ([]au
 	return findMatches(outline, refs, t, limit), nil
 }
 
-// findMatches is the pure part of Find: it reads outline lines and the refs
-// map, so a test can feed a fixture instead of a device.
 func findMatches(outline string, refs map[string]Rect, t automation.Target, limit int) []automation.Match {
 	type scored struct {
 		m automation.Match
@@ -97,13 +90,10 @@ func findMatches(outline string, refs map[string]Rect, t automation.Target, limi
 	return res
 }
 
-// FindOne returns the single match within five seconds; an element that
-// appears after a transition is found without a sleep.
 func (d *Device) FindOne(ctx context.Context, t automation.Target) (automation.Match, error) {
 	return d.FindOneWait(ctx, t, 5*time.Second)
 }
 
-// FindOneWait is FindOne with an explicit budget.
 func (d *Device) FindOneWait(ctx context.Context, t automation.Target, wait time.Duration) (automation.Match, error) {
 	deadline := time.Now().Add(wait)
 	prev := ""
@@ -114,8 +104,6 @@ func (d *Device) FindOneWait(ctx context.Context, t automation.Target, wait time
 		}
 		switch len(ms) {
 		case 1:
-			// Two finds with the same ref mean the element stopped moving
-			// (a transition, a keyboard opening, a list settling).
 			if prev == ms[0].Ref {
 				return ms[0], nil
 			}

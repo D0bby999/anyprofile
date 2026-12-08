@@ -13,7 +13,6 @@ type Props = {
   onToast: (msg: string) => void
 }
 
-/** MuMu-style Operation Recorder: record touch/swipe/key sequences and replay with loops & speed. */
 export function MobileMacroPanel({ running, onClose, onToast }: Props) {
   const [macros, setMacros] = useState<MacroScript[]>([])
   const [recDev, setRecDev] = useState(running[0]?.id ?? '')

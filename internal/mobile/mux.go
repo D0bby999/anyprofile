@@ -12,9 +12,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 )
 
-// MultiDriver is implemented by a Driver that hosts several interchangeable
-// mobile backends (for example AnyMobile WHPX and LDPlayer 9 on Windows) while
-// keeping each existing device bound to the driver that created it.
 type MultiDriver interface {
 	Driver
 	Drivers() []Driver
@@ -24,19 +21,14 @@ type MultiDriver interface {
 	SupportsDriver(name string) bool
 }
 
-// MuxDriver multiplexes multiple mobile Drivers behind one Manager. New devices
-// use the selected default driver; existing devices always run on the driver
-// recorded in Device.Driver.
 type MuxDriver struct {
 	mu      sync.RWMutex
 	order   []string
 	byName  map[string]Driver
 	def     string
-	running map[string]string // device ID -> driver name while active
+	running map[string]string
 }
 
-// NewMux returns a MuxDriver with defaultDriver (falling back to the first
-// non-nil driver if defaultDriver is empty or not registered).
 func NewMux(defaultDriver string, drivers ...Driver) *MuxDriver {
 	m := &MuxDriver{
 		byName:  make(map[string]Driver, len(drivers)),
@@ -224,8 +216,6 @@ func (m *MuxDriver) Adopt(ctx context.Context, d Device, l Launch, up *netproxy.
 	return m.track(d.ID, drv.Name(), run), nil
 }
 
-// Optional capability forwarding (ADBer, Shower, Resetter, Pauser, Installer, RuntimeOfferer).
-
 func (m *MuxDriver) ADB(d Device) (adb.Client, bool) {
 	drv, err := m.forDevice(d)
 	if err != nil {
@@ -335,8 +325,6 @@ func (m *MuxDriver) OfferRuntime(rs []engine.Release) error {
 	return firstErr
 }
 
-// Forward optional disk/window/governor hooks to the owning or built-in driver.
-
 func (m *MuxDriver) PhysicalDiskBytes(d Device) int64 {
 	drv, err := m.forDevice(d)
 	if err != nil {
@@ -375,20 +363,6 @@ func (m *MuxDriver) CloneDevice(ctx context.Context, src, dst Device) (string, s
 		return "", "", apperr.New("mobile_clone_unsupported", "cloning is not supported by this mobile engine")
 	}
 	return cl.CloneDevice(ctx, src, dst)
-}
-
-func (m *MuxDriver) CompactDevice(ctx context.Context, d Device) (int64, int64, error) {
-	drv, err := m.forDevice(d)
-	if err != nil {
-		return 0, 0, err
-	}
-	cp, ok := drv.(interface {
-		CompactDevice(context.Context, Device) (int64, int64, error)
-	})
-	if !ok {
-		return 0, 0, apperr.New("mobile_compact_unsupported", "disk compaction is not supported by this mobile engine")
-	}
-	return cp.CompactDevice(ctx, d)
 }
 
 func (m *MuxDriver) SetFastStart(on bool) {

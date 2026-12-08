@@ -19,7 +19,6 @@ import (
 
 func init() { pause = func(_, _ time.Duration) {} }
 
-// fakeConn answers commands from handlers by method and records them.
 type fakeConn struct {
 	mu       sync.Mutex
 	handlers map[string]func(session string, params map[string]any) (any, error)
@@ -120,8 +119,6 @@ func TestTabIDsArePrefixes(t *testing.T) {
 	}
 }
 
-// Runtime is never enabled: a page can notice it (console serialisation).
-// Page is, for browser dialogs; a page script cannot see that.
 func TestNeverEnablesRuntime(t *testing.T) {
 	f := newFake()
 	h := NewHub(time.Minute)
@@ -136,7 +133,6 @@ func TestNeverEnablesRuntime(t *testing.T) {
 			t.Fatalf("%s was called", m)
 		}
 	}
-	// One world per document, not one per read.
 	if n := f.called("Page.createIsolatedWorld"); n != 1 {
 		t.Fatalf("createIsolatedWorld called %d times", n)
 	}
@@ -270,7 +266,7 @@ func TestNetLog(t *testing.T) {
 	l := newNetLog(3)
 	ev := func(m, js string) { l.add(m, json.RawMessage(js)) }
 	ev("Network.requestWillBeSent", `{"requestId":"1","type":"Document","request":{"url":"https://a/","method":"GET"}}`)
-	ev("Network.requestWillBeSent", `{"requestId":"1","type":"Document","request":{"url":"https://a/home","method":"GET"}}`) // redirect
+	ev("Network.requestWillBeSent", `{"requestId":"1","type":"Document","request":{"url":"https://a/home","method":"GET"}}`)
 	ev("Network.responseReceived", `{"requestId":"1","type":"Document","response":{"status":200,"mimeType":"text/html"}}`)
 	ev("Network.loadingFinished", `{"requestId":"1","encodedDataLength":512}`)
 	ev("Network.requestWillBeSent", `{"requestId":"d","request":{"url":"data:image/png;base64,xx","method":"GET"}}`)

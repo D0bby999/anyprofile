@@ -15,16 +15,11 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// DefaultAPIPort is where the local API listens unless the user picks another.
 const DefaultAPIPort = 51525
 
-// APISettings is what Settings shows about the local API. The token is never
-// part of it: it reaches the clipboard from Go only.
 type APISettings struct {
-	Enabled bool `json:"enabled"`
-	Port    int  `json:"port"`
-	// AgentManage lets an agent create and change profiles, not only drive
-	// them. Off until the user turns it on.
+	Enabled     bool `json:"enabled"`
+	Port        int  `json:"port"`
 	AgentManage bool `json:"agentManage"`
 }
 
@@ -49,7 +44,7 @@ func (s *Service) SetAPISettings(a APISettings) error {
 		return apperr.New("api_bad_port", "the port must be between 1024 and 65535")
 	}
 	if a.Enabled {
-		if _, err := s.APIToken(); err != nil { // make the token before anything can need it
+		if _, err := s.APIToken(); err != nil {
 			return err
 		}
 	}
@@ -74,7 +69,6 @@ func (s *Service) SetAPISettings(a APISettings) error {
 	return nil
 }
 
-// APIToken returns the token, creating one on first use.
 func (s *Service) APIToken() (string, error) {
 	b, err := s.Secrets.Get(secrets.ServiceAPIToken, "app")
 	if errors.Is(err, secrets.ErrNotFound) {
@@ -86,7 +80,6 @@ func (s *Service) APIToken() (string, error) {
 	return string(b), nil
 }
 
-// NewAPIToken replaces the token; scripts holding the old one stop working.
 func (s *Service) NewAPIToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -99,15 +92,10 @@ func (s *Service) NewAPIToken() (string, error) {
 	return tok, nil
 }
 
-// StartProfile opens a profile for a script. With devtools, this launch gets
-// a loopback DevTools port; a profile already running without one is refused
-// rather than restarted behind the user's back.
 func (s *Service) StartProfile(ctx context.Context, id string, devtools bool) error {
 	return s.startProfile(ctx, id, devtools, false)
 }
 
-// StartProfileHeadless opens a profile without a window for an MCP agent or
-// script. An already running profile is left as it is (unless it lacks DevTools).
 func (s *Service) StartProfileHeadless(ctx context.Context, id string, devtools bool) error {
 	return s.startProfile(ctx, id, devtools, true)
 }
@@ -141,7 +129,6 @@ func (s *Service) startProfile(ctx context.Context, id string, devtools, headles
 	return s.Launcher.StartBehind(ctx, id)
 }
 
-// ProfileState is the launch state of one profile.
 func (s *Service) ProfileState(id string) launcher.Info {
 	if in, ok := s.Launcher.Info(id); ok {
 		return in
@@ -149,7 +136,6 @@ func (s *Service) ProfileState(id string) launcher.Info {
 	return launcher.Info{ProfileID: id, State: launcher.Stopped}
 }
 
-// LiveProfiles lists the profiles not in the trash.
 func (s *Service) LiveProfiles() ([]ProfileRow, error) {
 	return s.ListProfiles(store.ProfileFilter{})
 }

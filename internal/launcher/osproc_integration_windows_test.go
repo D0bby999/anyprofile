@@ -14,8 +14,6 @@ import (
 
 func shortTemp() string { return "" }
 
-// listeningPorts lists the TCP ports the browser or any process it started
-// listens on, from netstat's LISTENING rows (last column is the pid).
 func listeningPorts(t *testing.T, pid int) string {
 	out, err := exec.Command("netstat", "-ano", "-p", "TCP").Output()
 	if err != nil {
@@ -35,7 +33,6 @@ func listeningPorts(t *testing.T, pid int) string {
 	return strings.Join(rows, "\n")
 }
 
-// processesUsing lists processes whose command line mentions dir.
 func processesUsing(t *testing.T, dir string) string {
 	script := "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:AP_DIR) } | ForEach-Object { \"$($_.ProcessId) $($_.Name)\" }"
 	cmd := exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", script)

@@ -78,7 +78,6 @@ func TestMatchExit(t *testing.T) {
 	if err != nil || p.Timezone != "America/New_York" {
 		t.Fatalf("created = %+v %v", p, err)
 	}
-	// The sticky port now exits in Vietnam.
 	s.CheckProxy = func(context.Context, netproxy.Upstream) (netproxy.Exit, error) {
 		return netproxy.Exit{IP: "2.2.2.2", Country: "VN", Timezone: "Asia/Ho_Chi_Minh"}, nil
 	}

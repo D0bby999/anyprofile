@@ -13,10 +13,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/imgmark"
 )
 
-// WaitStable waits briefly for DOM mutations and document readiness to settle
-// after an action (inspired by Chromium's PageStabilityMonitor /
-// ObservationDelayController). Returns early (~150ms) on static pages and caps
-// at maxWait on busy SPAs; never fails the caller.
 func (b *Browser) WaitStable(ctx context.Context, id string, maxWait time.Duration) {
 	if maxWait <= 0 {
 		maxWait = 1200 * time.Millisecond
@@ -88,9 +84,6 @@ type domSnapshotDoc struct {
 	} `json:"layout"`
 }
 
-// filterDOMSnapshot extracts viewport-visible (non-occluded) and scrollable
-// backendDOMNodeIDs from Chromium's DOMSnapshot.captureSnapshot layout tree,
-// mirroring AnnotatedPageContent's visible_bounding_box + paint-order filtering.
 func filterDOMSnapshot(doc domSnapshotDoc, vw, vh float64) layoutHints {
 	hints := layoutHints{
 		visible:    make(map[int64]bool),
@@ -100,7 +93,7 @@ func filterDOMSnapshot(doc domSnapshotDoc, vw, vh float64) layoutHints {
 		return hints
 	}
 	type box struct {
-		backendID int64
+		backendID  int64
 		x, y, w, h float64
 		paintOrder int
 	}
@@ -119,7 +112,6 @@ func filterDOMSnapshot(doc domSnapshotDoc, vw, vh float64) layoutHints {
 		if len(b) < 4 || b[2] <= 0 || b[3] <= 0 {
 			continue
 		}
-		// Intersects viewport?
 		if b[0]+b[2] <= 0 || b[1]+b[3] <= 0 || b[0] >= vw || b[1] >= vh {
 			continue
 		}
@@ -137,8 +129,6 @@ func filterDOMSnapshot(doc domSnapshotDoc, vw, vh float64) layoutHints {
 		}
 	}
 
-	// Mark nodes visible unless a large higher-paint-order overlay (e.g. modal backdrop
-	// covering >= 60% of the viewport) sits strictly above their center point.
 	const overlayThreshold = 0.60
 	var overlays []box
 	for _, bx := range boxes {
@@ -154,7 +144,6 @@ func filterDOMSnapshot(doc domSnapshotDoc, vw, vh float64) layoutHints {
 			if ov.backendID == bx.backendID || ov.paintOrder <= bx.paintOrder {
 				continue
 			}
-			// Skip if bx is likely inside the overlay (smaller area painted after ov is already excluded by paintOrder).
 			if cx >= ov.x && cx <= ov.x+ov.w && cy >= ov.y && cy <= ov.y+ov.h {
 				occluded = true
 				break
@@ -199,8 +188,6 @@ func (b *Browser) captureLayoutHints(ctx context.Context, t *tab) (layoutHints, 
 	return filterDOMSnapshot(snap.Documents[0], dim.W, dim.H), true
 }
 
-// SnapshotWithOpts extends SnapshotMode with APC-style viewport_only filtering
-// (drops offscreen/occluded elements and tags scrollable containers).
 func (b *Browser) SnapshotWithOpts(ctx context.Context, id, ref, mode string, viewportOnly bool) (string, error) {
 	if !viewportOnly {
 		return b.SnapshotMode(ctx, id, ref, mode)

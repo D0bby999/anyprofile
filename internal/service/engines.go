@@ -10,15 +10,13 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// EngineRelease is one version of an engine as Settings shows it.
 type EngineRelease struct {
 	engine.Status
 	Date     string `json:"date"`
 	Notes    string `json:"notes"`
-	Profiles int    `json:"profiles"` // profiles on this version, the trash included
+	Profiles int    `json:"profiles"`
 }
 
-// EngineReleases lists an engine's versions for this computer, newest first.
 func (s *Service) EngineReleases(ctx context.Context, id string) ([]EngineRelease, error) {
 	eng, err := s.engineFor(id)
 	if err != nil {
@@ -36,8 +34,6 @@ func (s *Service) EngineReleases(ctx context.Context, id string) ([]EngineReleas
 	return out, nil
 }
 
-// EngineState is the version an engine works with now: the newest installed
-// one, or the newest when none is.
 func (s *Service) EngineState(ctx context.Context, eng engine.Engine) engine.Status {
 	rels := eng.Releases()
 	for _, r := range rels {
@@ -51,8 +47,6 @@ func (s *Service) EngineState(ctx context.Context, eng engine.Engine) engine.Sta
 	return eng.Status(ctx, rels[0].Version)
 }
 
-// newProfileVersion is what a new profile gets: the newest installed release,
-// so a newer one in the signed list never stops profiles from being made.
 func (s *Service) newProfileVersion(ctx context.Context, eng engine.Engine) string {
 	return s.EngineState(ctx, eng).Version.Version
 }
@@ -73,9 +67,6 @@ func (s *Service) versionCounts(engineID string) (map[string]int, error) {
 	return counts, nil
 }
 
-// RemoveEngineVersion deletes an installed version. Its profiles move to the
-// newest installed release of the same catalogue, which draws the same
-// machine; without one, or while one of them is open, it is refused.
 func (s *Service) RemoveEngineVersion(ctx context.Context, id, version string) error {
 	eng, err := s.engineFor(id)
 	if err != nil {
@@ -123,7 +114,7 @@ func (s *Service) RemoveEngineVersion(ctx context.Context, id, version string) e
 			return err
 		}
 		if r, _ := findRelease(rels, target); r.Chromium != gone.Chromium {
-			_ = s.Store.ResetFingerprint(p.ID) // a new user agent: the next launch measures afresh
+			_ = s.Store.ResetFingerprint(p.ID)
 		}
 	}
 	if len(users) > 0 {
@@ -133,11 +124,6 @@ func (s *Service) RemoveEngineVersion(ctx context.Context, id, version string) e
 	return eng.Remove(version)
 }
 
-// PruneEngines removes installed versions no profile uses, the trash
-// included, once a newer version of the same engine is installed. Profiles
-// move to a newer version on their own, and each old one left ~330 MB on
-// disk. The newest installed version always stays, so a profile can still be
-// made without a download.
 func (s *Service) PruneEngines(ctx context.Context) {
 	for _, eng := range s.Engines {
 		counts, err := s.versionCounts(eng.ID())
@@ -146,7 +132,7 @@ func (s *Service) PruneEngines(ctx context.Context) {
 			return
 		}
 		newer := false
-		for _, r := range eng.Releases() { // newest first
+		for _, r := range eng.Releases() {
 			if !eng.Status(ctx, r.Version).Installed {
 				continue
 			}

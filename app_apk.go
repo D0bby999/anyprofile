@@ -8,7 +8,6 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// PickAPKFile opens a native file chooser for a single .apk/.xapk/.apks/.apkm file.
 func (a *App) PickAPKFile() (string, error) {
 	if err := a.ready(); err != nil {
 		return "", err

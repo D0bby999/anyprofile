@@ -7,8 +7,6 @@ import (
 	"strings"
 )
 
-// Challenge reports a CAPTCHA or "unusual traffic" page, without solving it.
-// The caller should stop and hand the window to the user.
 func (b *Browser) Challenge(ctx context.Context, id string) (string, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -32,9 +30,6 @@ func (b *Browser) Challenge(ctx context.Context, id string) (string, error) {
 	return reason, nil
 }
 
-// Interactive keeps the outline head and only lines that carry a ref, cutting
-// static text for large pages. It is lossy on purpose: use snapshot for the
-// full tree when the labels alone are not enough.
 func Interactive(outline string) string {
 	lines := strings.Split(outline, "\n")
 	var b strings.Builder

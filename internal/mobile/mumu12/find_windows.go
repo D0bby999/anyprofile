@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 )
 
-// findInstall looks for MuMuPlayer 12's shell folder containing MuMuManager.exe.
 func findInstall() (string, error) {
 	candidates := []string{
 		filepath.Join(os.Getenv("ProgramFiles"), "Netease", "MuMuPlayerGlobal-12.0", "shell"),

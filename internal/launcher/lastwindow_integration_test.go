@@ -18,8 +18,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// Closing the last window (every page gone) quits the browser by itself,
-// while a page closed and another opened at once keeps it running.
 func TestLastWindowClosedQuits(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("<title>ok</title>")) }))
 	defer srv.Close()
@@ -43,7 +41,7 @@ func TestLastWindowClosedQuits(t *testing.T) {
 				t.Fatal(err)
 			}
 			l := r.launcher(t)
-			l.Capture = true // as in the app: the pipe is how the launcher sees the pages
+			l.Capture = true
 			ctx := context.Background()
 			if err := l.StartBehind(ctx, p.ID); err != nil {
 				t.Fatal(err)
@@ -57,7 +55,6 @@ func TestLastWindowClosedQuits(t *testing.T) {
 			}
 			time.Sleep(2 * windowsEvery)
 
-			// Swap the page for another: the browser must stay.
 			ts, _ := pageTargets(ctx, c)
 			if _, err := c.Call(ctx, "", "Target.createTarget", map[string]any{"url": srv.URL + "/next"}); err != nil {
 				t.Fatal(err)
@@ -70,9 +67,6 @@ func TestLastWindowClosedQuits(t *testing.T) {
 				t.Fatalf("browser quit while a page was open: %+v %v", in, ok)
 			}
 
-			// Close every page, as the window's close button does, while the
-			// browser is the app in front: it must wait for the user to leave
-			// it, or macOS jumps to the desktop of the app used before.
 			var front atomic.Bool
 			front.Store(true)
 			was := leaveBrowser
@@ -82,17 +76,13 @@ func TestLastWindowClosedQuits(t *testing.T) {
 			for _, tg := range ts {
 				c.Call(ctx, "", "Target.closeTarget", map[string]any{"targetId": tg.TargetID})
 			}
-			// Fury's core quits by itself with its last window (since 0.3.8);
-			// only AnyBrowser is left to the launcher. On Windows the browser
-			// quits with its last window, as Chrome does there: no desktop
-			// jumps, so nothing waits for the user.
 			if name == "anybrowser" && runtime.GOOS == "darwin" {
 				time.Sleep((emptyChecks + 2) * windowsEvery)
 				if in, ok := l.Info(p.ID); !ok || in.State != Running {
 					t.Fatalf("browser quit while it was the app in front: %+v %v", in, ok)
 				}
 			}
-			front.Store(false) // the user clicks another app
+			front.Store(false)
 			waitStopped(t, l, p.ID)
 		})
 	}

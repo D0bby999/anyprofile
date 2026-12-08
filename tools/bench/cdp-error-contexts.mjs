@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Owned disposable browser only; checks passive Error serialization in iframe
-// and an attached worker, not a detector verdict or native Keychain proof.
-// Usage: node tools/bench/cdp-error-contexts.mjs <loopback-cdp-port>
 const port = Number(process.argv[2]);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error('A loopback CDP port is required');

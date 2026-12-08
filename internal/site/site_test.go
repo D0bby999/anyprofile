@@ -40,8 +40,6 @@ func TestCatalog(t *testing.T) {
 		if !colorRe.MatchString(s.Color) {
 			t.Errorf("%q: bad color %q", s.ID, s.Color)
 		}
-		// A country's start page must be https, on (a subdomain of) one of the
-		// platform's own domains (so the platform is recognized from it), keyed by ISO code.
 		for cc, u := range s.StartURLs {
 			if !regexp.MustCompile(`^[A-Z]{2}$`).MatchString(cc) || cc == "UK" {
 				t.Errorf("%q: bad country %q", s.ID, cc)

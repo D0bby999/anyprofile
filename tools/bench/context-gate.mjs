@@ -1,16 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// One browser, eight execution contexts, one answer each. A spoof that reaches
-// the main frame but not a Worker is found by a page in one line, so this gate
-// asks every context the same questions and fails when the answers disagree.
-//
-//   node tools/bench/context-gate.mjs <chromium-binary> [--out=run.json] [--arg=--flag]
-//   node tools/bench/context-gate.mjs --identity=a.json --identity=b.json
-//
-// The probe page is served from this process on 127.0.0.1 and localhost, which
-// are different origins on the same machine: the cross-origin iframe is a real
-// OOPIF candidate, not a same-origin frame wearing a different name. Nothing is
-// read over CDP — the page posts its own result — so the gate also runs against
-// a browser launched by the application itself.
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -22,9 +10,6 @@ import { evaluate, identityDiff, summary } from './context-verdicts.mjs';
 const NONCE = crypto.randomBytes(8).toString('hex');
 const TIMEOUT_MS = Number(process.env.GATE_TIMEOUT_MS || 150000);
 
-// The probe runs verbatim in every context, so it may reference nothing outside
-// itself: no imports, no page globals, no helpers. Fields a context cannot
-// answer stay undefined and are reported as absences rather than values.
 function probe() {
   const errors = [];
   const out = {};
@@ -52,12 +37,8 @@ function probe() {
   sync('dpr', () => (typeof devicePixelRatio === 'undefined' ? undefined : devicePixelRatio));
   sync('voices', () => (typeof speechSynthesis === 'undefined' ? undefined : speechSynthesis.getVoices().length));
   sync('notification', () => (typeof Notification === 'undefined' ? undefined : Notification.permission));
-  // A macOS Chrome with overlay scrollbars leaves no room for one, and a
-  // persona of another OS claims 15-17 px; this is the tell Fury patches.
   sync('scrollbar', () => (typeof document === 'undefined' ? undefined
     : { reserved: innerWidth - document.documentElement.clientWidth, any: document.documentElement.clientWidth !== innerWidth }));
-  // Geolocation: a profile that always answers "denied" is a machine that
-  // never once let a site ask, which is not what a fresh Chrome profile does.
   return (async () => {
     await later('canvas', async () => {
       if (typeof OffscreenCanvas === 'undefined') return undefined;
@@ -303,8 +284,6 @@ function serve() {
   return (async () => {
     const main = await listen();
     ports.main = main.address().port;
-    // A second port on the same host is a different origin: readable only
-    // through postMessage, like any third-party frame.
     const other = await listen();
     ports.other = other.address().port;
     return { servers: [main, other], done, ports };

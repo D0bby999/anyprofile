@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// Chromium on macOS names its owner in the SingletonLock symlink.
 func TestSingletonPIDFromLock(t *testing.T) {
 	udd := t.TempDir()
 	os.Symlink("my-mac.local-4242", filepath.Join(udd, "SingletonLock"))

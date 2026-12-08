@@ -16,10 +16,6 @@ import (
 	"time"
 )
 
-// Session is one long-lived `adb shell`. Every Run writes a command and a
-// unique marker; the marker carries the command's exit status. Spawning adb
-// once per tap is the main cost of the agent path, so the control driver
-// keeps one of these per running device.
 type Session struct {
 	cmd   *exec.Cmd
 	in    io.WriteCloser
@@ -30,10 +26,7 @@ type Session struct {
 	dead  bool
 }
 
-// OpenShell starts the persistent shell. The caller owns Close.
 func (a Client) OpenShell(ctx context.Context) (*Session, error) {
-	// A persistent shell must outlive the command that opened it. CommandContext
-	// would kill it when the first action's per-command timeout fires.
 	_ = ctx
 	cmd := exec.Command(a.Bin, "-s", a.Serial(), "shell")
 	cmd.Env = a.Env()
@@ -60,14 +53,12 @@ func newToken() string {
 	return "__AP_" + hex.EncodeToString(b[:]) + "__"
 }
 
-// Run executes one shell command and returns its stdout without the marker.
 func (s *Session) Run(ctx context.Context, line string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.dead {
 		return "", errors.New("adb shell session is closed")
 	}
-	// printf is part of the Android shell, not a command the caller controls.
 	if _, err := fmt.Fprintf(s.in, "%s; printf '\\n%s:%%s\\n' \"$?\"\n", line, s.token); err != nil {
 		s.dead = true
 		return "", err
@@ -113,7 +104,6 @@ func (s *Session) Run(ctx context.Context, line string) (string, error) {
 	}
 }
 
-// Close ends the shell; it is safe to call more than once.
 func (s *Session) Close() {
 	s.mu.Lock()
 	if s.dead {

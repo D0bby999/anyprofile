@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-// insertV1Profile writes a profile with only the columns of migration 0001,
-// so it works on a database at any schema version.
 func insertV1Profile(t *testing.T, s *Store, id, kind, createdAt string) {
 	t.Helper()
 	_, err := s.db.Exec(`INSERT INTO profiles (id, name, engine, engine_version, persona_id, seed_hex,
@@ -25,8 +23,6 @@ func insertV1Profile(t *testing.T, s *Store, id, kind, createdAt string) {
 	}
 }
 
-// upgradeFrom builds a database at version ver, lets seed fill it, then
-// reopens it with Open so every later migration runs as in a real upgrade.
 func upgradeFrom(t *testing.T, ver int, seed func(s *Store)) (*Store, string) {
 	t.Helper()
 	dir := t.TempDir()
@@ -96,7 +92,6 @@ func TestOpenSetsModeAndIsIdempotent(t *testing.T) {
 	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
 		t.Fatalf("db mode = %v", st.Mode().Perm())
 	}
-	// A world-readable WAL left by an older build is tightened on open.
 	os.Chmod(path+"-wal", 0o644)
 	s.Close()
 	os.WriteFile(path+"-wal", nil, 0o644)
@@ -323,7 +318,6 @@ func TestAccounts(t *testing.T) {
 	if len(got.Accounts) != 1 || got.Accounts[0] != a {
 		t.Fatalf("accounts = %+v", got.Accounts)
 	}
-	// UpdateProfile leaves the accounts alone, and the search matches a login.
 	got.Name = "Renamed"
 	if err := s.UpdateProfile(got); err != nil {
 		t.Fatal(err)
@@ -331,7 +325,6 @@ func TestAccounts(t *testing.T) {
 	if rows, _ := s.ListProfiles(ProfileFilter{Query: "me@example"}); len(rows) != 1 || len(rows[0].Accounts) != 1 {
 		t.Fatalf("login search = %+v", rows)
 	}
-	// An account left with nothing is removed.
 	a.Login, a.HasTOTP = "", false
 	if err := s.SaveAccount("p1", a); err != nil {
 		t.Fatal(err)
@@ -339,7 +332,6 @@ func TestAccounts(t *testing.T) {
 	if got, _ := s.GetProfile("p1"); len(got.Accounts) != 0 {
 		t.Fatalf("empty account kept: %+v", got.Accounts)
 	}
-	// Purging the profile drops its accounts with it.
 	a.Login = "x"
 	s.SaveAccount("p1", a)
 	s.SoftDelete("p1")

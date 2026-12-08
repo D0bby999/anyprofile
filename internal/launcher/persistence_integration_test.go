@@ -31,8 +31,6 @@ const canvasHash = `(async () => {
   return [...new Uint8Array(buf)].slice(0, 8).map(b => b.toString(16).padStart(2, '0')).join('');
 })()`
 
-// A profile closed and reopened keeps its login cookie and draws the same
-// canvas; the cookie is stored encrypted, and the window carries the name.
 func TestSessionAndFingerprintSurviveRestart(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/login" {
@@ -73,7 +71,6 @@ func TestSessionAndFingerprintSurviveRestart(t *testing.T) {
 		t.Logf("\n%s", out)
 	}
 
-	// On disk the cookie value is encrypted, never plaintext.
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(r.dirs.Profile(id), "Default", "Cookies")+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
@@ -101,9 +98,6 @@ func TestSessionAndFingerprintSurviveRestart(t *testing.T) {
 	l.Stop(id)
 	t.Logf("canvas hash %s, page title %q", hash1, title)
 
-	// Proof the jar is sealed with this profile's own key: swap the key (and
-	// drop the fingerprint guard that would normally refuse this) and the
-	// cookie is unreadable.
 	r.sec.Set(secrets.ServiceCookieKey, id, bytes.Repeat([]byte{7}, 32))
 	os.Remove(filepath.Join(r.dirs.Profile(id), keyFingerprintFile))
 	d = open()

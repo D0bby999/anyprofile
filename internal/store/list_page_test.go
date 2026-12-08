@@ -86,9 +86,6 @@ func TestListProfilesSearchSubsetAndCount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// "kenh 01" matches Kenh 01 plus Kenh 010..019 style names: with the
-	// zero-padded names here that is exactly Kenh 010..Kenh 019 minus
-	// none — compute from the seeded names instead of guessing.
 	want := 0
 	for i := 0; i < 30; i++ {
 		name := fmt.Sprintf("Kenh %03d", i)

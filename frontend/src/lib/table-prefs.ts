@@ -9,12 +9,10 @@ const KEY = 'anyprofile.table'
 const DEFAULTS: TablePrefs = { density: 'comfortable', hidden: [] }
 type Storage = Pick<globalThis.Storage, 'getItem' | 'setItem'>
 
-/** Reads the table preferences; anything broken falls back to the defaults. */
 export function readTablePrefs(store: Storage = localStorage): TablePrefs {
   try {
     const v = JSON.parse(store.getItem(KEY) ?? 'null')
     const old: unknown[] = Array.isArray(v?.hidden) ? v.hidden : []
-    // Health and Last opened became one Status column: hidden only if both were.
     const hidden = old.includes('health') && old.includes('lastOpen') ? [...old, 'status'] : old
     return {
       density: v?.density === 'compact' ? 'compact' : 'comfortable',
@@ -29,6 +27,5 @@ export function writeTablePrefs(p: TablePrefs, store: Storage = localStorage) {
   try {
     store.setItem(KEY, JSON.stringify(p))
   } catch {
-    // storage full or blocked: the choice lasts for this session only
   }
 }

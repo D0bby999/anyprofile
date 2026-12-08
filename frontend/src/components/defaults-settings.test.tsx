@@ -37,7 +37,7 @@ describe('OnOpenSettings', () => {
     saved = { ...saved, onOpen: 'restore' }
     render(<OnOpenSettings />)
     await waitFor(() => expect(screen.getByRole('button', { name: t.onOpen.restore }).getAttribute('aria-pressed')).toBe('true'))
-    saved = { ...saved, site: 'etsy' } // changed elsewhere after this section loaded
+    saved = { ...saved, site: 'etsy' }
     fireEvent.click(screen.getByRole('button', { name: t.onOpen.start }))
     await waitFor(() => expect(setDefaults).toHaveBeenCalled())
     expect(setDefaults.mock.calls[0][0]).toMatchObject({ site: 'etsy', onOpen: 'start' })

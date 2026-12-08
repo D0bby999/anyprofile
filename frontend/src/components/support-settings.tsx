@@ -6,7 +6,6 @@ import { errorText } from '../lib/format'
 import { Icon } from './icons'
 import { useToast } from './toast'
 
-/** Settings → Help: copies a redacted report for a bug report. */
 export function SupportSettings() {
   const [error, setError] = useState('')
   const toast = useToast()

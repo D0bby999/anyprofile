@@ -8,10 +8,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/netproxy"
 )
 
-// Adopt runs at app startup. A browser that outlived a crashed app is taken
-// back when its pid is alive, started at the recorded time, and still holds
-// the profile's SingletonLock; its relay is rebuilt on the same port, because
-// the browser's --proxy-server points there. Anything else is forgotten.
 func (l *Launcher) Adopt() {
 	launches, err := l.st.ListLaunches()
 	if err != nil {
@@ -20,7 +16,6 @@ func (l *Launcher) Adopt() {
 	}
 	running := map[string]bool{}
 	defer func() {
-		// Sessions of browsers that did not survive the app end now.
 		if err := l.st.CloseStaleSessions(running); err != nil {
 			l.log.Warn("close stale sessions", "err", err)
 		}
@@ -40,7 +35,6 @@ func (l *Launcher) Adopt() {
 		}
 		if ln.RelayPort > 0 {
 			if err := l.adoptRelay(p, ln.ProfileID, ln.RelayPort); err != nil {
-				// The browser fails closed (its proxy port is dead), it does not leak.
 				p.info.Error = "proxy relay could not be restored: " + err.Error()
 				l.log.Warn("adopt relay", "profile", ln.ProfileID, "err", err)
 			}

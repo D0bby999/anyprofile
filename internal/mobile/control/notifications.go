@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-// Notification is one active notification, as dumpsys reports it.
 type Notification struct {
 	Package string `json:"package"`
 	Title   string `json:"title"`
@@ -21,8 +20,6 @@ var (
 	notifText  = regexp.MustCompile(`android\.text=(?:String \()?(.*?)\)?$`)
 )
 
-// Notifications lists active notifications (up to limit) with package, title
-// and text. The dump is untrusted text from apps; it is returned as data.
 func (d *Device) Notifications(ctx context.Context, limit int) ([]Notification, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 20

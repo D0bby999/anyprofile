@@ -14,7 +14,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// DoubleTap taps twice on ref or (x, y) with natural 70-110ms spacing.
 func (d *Device) DoubleTap(ctx context.Context, ref string, x, y int) error {
 	d.wake(ctx)
 	if ref != "" {
@@ -36,8 +35,6 @@ func (d *Device) DoubleTap(ctx context.Context, ref string, x, y int) error {
 	return d.Tap(ctx, "", jx, jy)
 }
 
-// LongPress holds a finger on a ref or a point long enough for Android to
-// open a context menu. 700-900 ms is the reliable range; 3000 ms is the cap.
 func (d *Device) LongPress(ctx context.Context, ref string, x, y, ms int) error {
 	d.wake(ctx)
 	if ref != "" {
@@ -57,8 +54,6 @@ func (d *Device) LongPress(ctx context.Context, ref string, x, y, ms int) error 
 	return err
 }
 
-// Drag moves a finger from one point to another. Lists and launchers see it as
-// a drag, not a scroll, because the move takes 400-900 ms.
 func (d *Device) Drag(ctx context.Context, x1, y1, x2, y2, ms int) error {
 	d.wake(ctx)
 	if x1 <= 0 || y1 <= 0 || x2 <= 0 || y2 <= 0 {
@@ -71,12 +66,8 @@ func (d *Device) Drag(ctx context.Context, x1, y1, x2, y2, ms int) error {
 	return err
 }
 
-// pullDirs are the only device folders a file may be pulled from. A path
-// outside them is rejected: the agent must not read arbitrary device storage.
 var pullDirs = []string{"/sdcard/DCIM/AnyProfile/", "/sdcard/Download/AnyProfile/", "/sdcard/Pictures/AnyProfile/"}
 
-// Pull copies a file from an allowlisted device folder to
-// ~/Downloads/AnyProfile and returns the local path.
 func (d *Device) Pull(ctx context.Context, remote string) (string, error) {
 	if strings.Contains(remote, "..") {
 		return "", apperr.New("mobile_pull_path", "the path must not contain ..")

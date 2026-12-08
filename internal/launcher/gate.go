@@ -7,9 +7,6 @@ import (
 	"sync"
 )
 
-// launchGate counts all starting/running browsers, including adopted ones.
-// Zero means unlimited. Waiters are admitted FIFO; cancellation removes the
-// waiter without taking a slot. Every admitted/adopted browser releases once.
 type gateWaiter struct{ token byte }
 
 type launchGate struct {
@@ -37,8 +34,6 @@ func (g *launchGate) Max() int     { g.mu.Lock(); defer g.mu.Unlock(); return g.
 func (g *launchGate) Running() int { g.mu.Lock(); defer g.mu.Unlock(); return g.running }
 func (g *launchGate) Waiting() int { g.mu.Lock(); defer g.mu.Unlock(); return len(g.queue) }
 
-// Adopt accounts for an already running browser even when it exceeds the
-// ceiling. New launches then wait until enough existing browsers have exited.
 func (g *launchGate) Adopt() {
 	g.mu.Lock()
 	g.running++
@@ -46,14 +41,11 @@ func (g *launchGate) Adopt() {
 }
 
 func (g *launchGate) Acquire(ctx context.Context) error {
-	// Kept separate from the wait loop so admission always checks cancellation,
-	// including when the gate is unlimited or a release races cancellation.
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// A unique queue entry identifies this waiter independently of its context.
 	entry := &gateWaiter{}
 	g.queue = append(g.queue, entry)
 	remove := func() {

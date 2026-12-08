@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package apostate runs the official upstream Apostate release as a separate,
-// optional engine. AnyBrowser remains the application's preferred engine.
 package apostate
 
 import (
@@ -18,14 +16,10 @@ const (
 	HostPersona  = "apostate-" + HostPlatform
 )
 
-// New reuses the compatible Chromium driver, but keeps Apostate's catalog,
-// persona and installed binaries independent from AnyBrowser.
 func New(dirs paths.Dirs) *anybrowser.AnyBrowser {
 	return anybrowser.NewWithRelease(dirs, Builtin()[0], HostPersona, true)
 }
 
-// Builtin retains the verified upstream v0.5.1 transport and executable pins
-// from before the AnyBrowser rename; never substitute the unpublished fork.
 func Builtin() []engine.Release {
 	return []engine.Release{{Engine: "apostate", Version: Version, Chromium: Chromium, Platform: hostPlat,
 		Date: "2026-09-30", URL: zipURL, SHA256: zipSHA256,

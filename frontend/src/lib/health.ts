@@ -4,7 +4,6 @@ import { t } from '../i18n'
 import { flagText, type Flag } from './flags'
 
 export type HealthLevel = 'danger' | 'warn' | 'info' | 'ok' | 'none'
-/** tone, when set, is the pill's colour instead of the level's: a real IP is only info, yet reads as a risk. */
 export type Health = { level: HealthLevel; label: string; reasons: string[]; tone?: HealthLevel }
 type Reason = { level: HealthLevel; label: string; text: string; tone?: HealthLevel }
 
@@ -12,20 +11,12 @@ const rank: Record<HealthLevel, number> = { danger: 4, warn: 3, info: 2, ok: 1, 
 
 type CheckResult = { id: string; ok: boolean; level: string }
 type Row = Pick<service.ProfileRow, 'fpVerdict' | 'fpDiff' | 'proxyExpiry' | 'lastOpenAt' | 'cdpPort'> &
-  // stateError is the launcher's message for the last failed open; it is the
-  // only place a failure survives once the toast is gone.
   { state?: string; stateError?: string; flags?: Flag[]; checks?: CheckResult[] }
 
-/**
- * The values the browser build itself decides. When only these moved, the
- * engine or the graphics driver changed under the profile: worth knowing, but
- * not the user's doing and not the warning a changed timezone or screen is.
- */
 const buildFields = new Set(['ua', 'canvas', 'webglVendor', 'webglRenderer'])
 
-/** The one thing most worth knowing about a profile, plus every reason in words. */
 export function health(row: Row, now: Date = new Date()): Health {
-  void now // later checks (sessions, consistency) depend on time
+  void now
   const r: Reason[] = []
   const h = t.health
   if (row.fpVerdict === 'drift') {
@@ -35,8 +26,6 @@ export function health(row: Row, now: Date = new Date()): Health {
       ? { level: 'warn', label: h.driftBuild, text: h.driftBuildText(fields) }
       : { level: 'danger', label: h.drift, text: h.driftText(fields) })
   }
-  // A baseline is replaced, not compared, when the browser moved to a new
-  // build: the stored reference could not describe the browser any more.
   if (row.fpVerdict === 'renewed') r.push({ level: 'info', label: h.renewed, text: h.renewedText })
   for (const f of row.flags ?? []) {
     const { label, text } = flagText(f)
@@ -60,13 +49,11 @@ export function health(row: Row, now: Date = new Date()): Health {
   return { level: top.level, label: top.label, reasons: r.map((x) => x.text), tone: top.tone }
 }
 
-/** Counted under Needs attention: a warning or a danger in the profile's health. */
 export function needsAttention(row: Row): boolean {
   const level = health(row).level
   return level === 'warn' || level === 'danger'
 }
 
-/** Sidebar counts for the live profiles. */
 export function countProfiles(rows: (Row & { state: string })[]) {
   const c = { all: 0, running: 0, attention: 0 }
   for (const r of rows) {

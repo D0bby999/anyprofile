@@ -17,39 +17,31 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// ProxyRow is a proxy plus the live profiles that use it. No password, ever.
 type ProxyRow struct {
 	store.Proxy
-	UsedBy []string `json:"usedBy"`
-	Expiry string   `json:"expiry"` // "", "soon" or "expired"
-	// Assignable: free, sticky, its last check passed and it has not
-	// expired. Only these are handed out as "the next free proxy".
-	Assignable bool `json:"assignable"`
+	UsedBy     []string `json:"usedBy"`
+	Expiry     string   `json:"expiry"`
+	Assignable bool     `json:"assignable"`
 }
 
-// ImportResult reports a pasted list: how many were added and which lines failed.
 type ImportResult struct {
-	Added  int                   `json:"added"`
-	Failed []netproxy.ParsedLine `json:"failed"`
-	// Unreachable lists the labels of added proxies whose first check failed.
-	Unreachable []string `json:"unreachable"`
-	// Rejected lists the subset of Unreachable whose upstream rejected authentication.
-	Rejected []string `json:"rejected,omitempty"`
+	Added       int                   `json:"added"`
+	Failed      []netproxy.ParsedLine `json:"failed"`
+	Unreachable []string              `json:"unreachable"`
+	Rejected    []string              `json:"rejected,omitempty"`
 }
 
-// ProxyInput is what the single-proxy dialog sends.
 type ProxyInput struct {
 	Label     string `json:"label"`
-	Scheme    string `json:"scheme"` // "http" | "https" | "socks5"
+	Scheme    string `json:"scheme"`
 	Host      string `json:"host"`
 	Port      int    `json:"port"`
 	Username  string `json:"username"`
 	Password  string `json:"password"`
 	Note      string `json:"note"`
-	ExpiresOn string `json:"expiresOn"` // "YYYY-MM-DD" or ""
+	ExpiresOn string `json:"expiresOn"`
 }
 
-// AddProxyResult returns the saved proxy row and any initial check failure code.
 type AddProxyResult struct {
 	Proxy    ProxyRow `json:"proxy"`
 	CheckErr string   `json:"checkErr,omitempty"`
@@ -90,8 +82,6 @@ func (s *Service) ListProxies() ([]ProxyRow, error) {
 	return out, nil
 }
 
-// AddProxy validates and stores one proxy, stores its password in the Keychain,
-// then runs the initial check. Unreachable/rejected proxies stay saved so they can be retried.
 func (s *Service) AddProxy(ctx context.Context, in ProxyInput) (AddProxyResult, error) {
 	scheme, ok := netproxy.NormalizeScheme(in.Scheme)
 	if !ok {
@@ -146,8 +136,6 @@ func (s *Service) AddProxy(ctx context.Context, in ProxyInput) (AddProxyResult, 
 	return AddProxyResult{Proxy: s.proxyRowFrom(px, nil), CheckErr: checkErr}, nil
 }
 
-// ImportProxies stores each valid line (password into the Keychain) with the
-// same expiry date, then checks the new proxies in parallel.
 func (s *Service) ImportProxies(ctx context.Context, text, expiresOn string) (ImportResult, error) {
 	if err := checkDate(expiresOn); err != nil {
 		return ImportResult{}, err
@@ -156,7 +144,7 @@ func (s *Service) ImportProxies(ctx context.Context, text, expiresOn string) (Im
 	var added []string
 	for _, line := range netproxy.ParseList(text) {
 		if line.Err != "" {
-			line.Upstream = netproxy.Upstream{} // never hand a password back to the UI
+			line.Upstream = netproxy.Upstream{}
 			res.Failed = append(res.Failed, line)
 			continue
 		}
@@ -182,7 +170,6 @@ func (s *Service) ImportProxies(ctx context.Context, text, expiresOn string) (Im
 	return res, nil
 }
 
-// checkMany checks proxies eight at a time and returns the ids that failed.
 func (s *Service) checkMany(ctx context.Context, ids []string) ([]string, map[string]bool) {
 	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
@@ -210,7 +197,6 @@ func (s *Service) checkMany(ctx context.Context, ids []string) ([]string, map[st
 	return failed, rejected
 }
 
-// CheckProxyByID measures the exit through the proxy and stores it.
 func (s *Service) CheckProxyByID(ctx context.Context, id string) (store.Proxy, error) {
 	px, err := s.Store.GetProxy(id)
 	if err != nil {
@@ -228,7 +214,6 @@ func (s *Service) CheckProxyByID(ctx context.Context, id string) (store.Proxy, e
 		if netproxy.IsAuthError(err) {
 			return px, apperr.Newf("proxy_rejected", "%v", err)
 		}
-		// The network detail goes to the log; the user gets a sentence.
 		return px, apperr.Newf("proxy_unreachable", "%v", err)
 	}
 	px.ExitIP, px.Country, px.Timezone, px.Lat, px.Lon, px.Rotating = e.IP, e.Country, e.Timezone, e.Lat, e.Lon, e.Rotating
@@ -240,7 +225,6 @@ func (s *Service) CheckProxyByID(ctx context.Context, id string) (store.Proxy, e
 	return s.Store.GetProxy(id)
 }
 
-// CheckAllProxies checks every proxy and returns how many did not answer.
 func (s *Service) CheckAllProxies(ctx context.Context) (int, error) {
 	ps, err := s.Store.ListProxies()
 	if err != nil {
@@ -254,14 +238,12 @@ func (s *Service) CheckAllProxies(ctx context.Context) (int, error) {
 	return len(failed), nil
 }
 
-// ProxyMeta is what the proxy edit form sends.
 type ProxyMeta struct {
 	Label     string `json:"label"`
 	Note      string `json:"note"`
-	ExpiresOn string `json:"expiresOn"` // "YYYY-MM-DD" or ""
+	ExpiresOn string `json:"expiresOn"`
 }
 
-// expiry is "", "soon" (3 days or fewer left) or "expired", seen from now.
 func expiry(expiresOn string, now time.Time) string {
 	if expiresOn == "" {
 		return ""
@@ -290,7 +272,6 @@ func checkDate(s string) error {
 	return nil
 }
 
-// UpdateProxy saves the proxy's label, note and expiry date.
 func (s *Service) UpdateProxy(id string, m ProxyMeta) error {
 	m.Label = strings.TrimSpace(m.Label)
 	if m.Label == "" {
@@ -309,7 +290,6 @@ func (s *Service) UpdateProxy(id string, m ProxyMeta) error {
 	return nil
 }
 
-// DeleteProxy refuses while a running profile or mobile device depends on it.
 func (s *Service) DeleteProxy(id string) error {
 	running := map[string]bool{}
 	for _, in := range s.Launcher.List() {
@@ -343,7 +323,6 @@ func (s *Service) DeleteProxy(id string) error {
 	return nil
 }
 
-// nextFreeProxy is the oldest assignable proxy, or "" for none.
 func (s *Service) nextFreeProxy() (string, error) {
 	rows, err := s.ListProxies()
 	if err != nil {

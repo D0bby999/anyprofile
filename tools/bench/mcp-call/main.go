@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// mcp-call drives the app's MCP endpoint the way an outside agent does: list
-// the tools, or call one with JSON arguments. It exists so the MCP surface can
-// be tested without a chat application.
-//
-//	mcp-call tools
-//	mcp-call call list_profiles '{}'
-//	mcp-call call navigate '{"url":"https://www.youtube.com/upload"}'
 package main
 
 import (

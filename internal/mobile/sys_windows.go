@@ -8,7 +8,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// FreeBytes is the space the current user can still write on dir's volume.
 func FreeBytes(dir string) (int64, error) {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
@@ -23,7 +22,6 @@ func FreeBytes(dir string) (int64, error) {
 
 var globalMemoryStatusEx = windows.NewLazySystemDLL("kernel32.dll").NewProc("GlobalMemoryStatusEx")
 
-// memoryStatusEx is MEMORYSTATUSEX.
 type memoryStatusEx struct {
 	Length               uint32
 	MemoryLoad           uint32
@@ -36,7 +34,6 @@ type memoryStatusEx struct {
 	AvailExtendedVirtual uint64
 }
 
-// TotalRAM is the computer's physical memory in bytes.
 func TotalRAM() (int64, error) {
 	ms := memoryStatusEx{Length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
 	if r, _, err := globalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&ms))); r == 0 {
@@ -45,7 +42,6 @@ func TotalRAM() (int64, error) {
 	return int64(ms.TotalPhys), nil
 }
 
-// HostMemory returns total, used, and available physical RAM in bytes.
 func HostMemory() (totalBytes, usedBytes, availBytes int64, err error) {
 	ms := memoryStatusEx{Length: uint32(unsafe.Sizeof(memoryStatusEx{}))}
 	if r, _, err := globalMemoryStatusEx.Call(uintptr(unsafe.Pointer(&ms))); r == 0 {

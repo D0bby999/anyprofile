@@ -54,7 +54,6 @@ type Props = {
   onChanged?: () => void
 }
 
-/** Everything about one Android mobile device, edited in place next to the table. */
 export function MobileDrawer({
   row, proxies, knownTags, onClose, onStart, onStop, onShow, onRotate, onAfk, onView, onScreenshot,
   onRecord, onTop, onBackup, onRestore, onInstallAurora, onInstallApps,

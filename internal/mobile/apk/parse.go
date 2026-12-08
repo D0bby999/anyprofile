@@ -15,7 +15,6 @@ import (
 	"strings"
 )
 
-// Orientation describes an app's declared display orientation.
 type Orientation string
 
 const (
@@ -24,7 +23,6 @@ const (
 	OrientationLandscape Orientation = "landscape"
 )
 
-// Metadata holds everything parsed offline from an .apk or split bundle.
 type Metadata struct {
 	FilePath       string      `json:"filePath"`
 	SizeBytes      int64       `json:"sizeBytes"`
@@ -47,17 +45,14 @@ var (
 	validCmpRe = regexp.MustCompile(`^[A-Za-z0-9_.$]+$`)
 )
 
-// ValidPackageName enforces safe Android application IDs before path/shell use.
 func ValidPackageName(pkg string) bool {
 	return len(pkg) <= 180 && validPkgRe.MatchString(pkg)
 }
 
-// ValidComponent enforces safe activity class names before am start.
 func ValidComponent(cmp string) bool {
 	return len(cmp) > 0 && len(cmp) <= 256 && validCmpRe.MatchString(cmp)
 }
 
-// IsSupportedPackage reports whether path has an .apk/.apks/.xapk/.apkm extension.
 func IsSupportedPackage(p string) bool {
 	switch strings.ToLower(filepath.Ext(p)) {
 	case ".apk", ".apks", ".xapk", ".apkm":
@@ -66,7 +61,6 @@ func IsSupportedPackage(p string) bool {
 	return false
 }
 
-// Parse inspects an .apk or split bundle (.xapk, .apks, .apkm) completely offline.
 func Parse(filePath string) (*Metadata, error) {
 	if !IsSupportedPackage(filePath) {
 		return nil, errors.New("only .apk, .apks, .xapk, and .apkm files are supported")
@@ -222,7 +216,6 @@ func parseSplitBundle(bundlePath string, sizeBytes int64) (*Metadata, error) {
 		if err != nil {
 			continue
 		}
-		// Prefer the split that declares a launcher activity (base.apk).
 		if base == nil || (base.LaunchActivity == "" && m.LaunchActivity != "") || (len(base.IconBytes) == 0 && len(m.IconBytes) > 0) {
 			base = m
 		}
@@ -242,8 +235,6 @@ func parseSplitBundle(bundlePath string, sizeBytes int64) (*Metadata, error) {
 	return base, nil
 }
 
-// ExtractSplitAPKs safely unpacks .apk entries from an .apks/.xapk/.apkm bundle.
-// Enforces a 64-file cap, 6 GiB total byte limit, and rejects .obb bundles.
 func ExtractSplitAPKs(bundlePath, dir string) ([]string, error) {
 	zr, err := zip.OpenReader(bundlePath)
 	if err != nil {
@@ -299,7 +290,6 @@ func ExtractSplitAPKs(bundlePath, dir string) ([]string, error) {
 	return out, nil
 }
 
-// CheckABICompatible returns nil if apkABIs is empty (universal) or overlaps hostABIs.
 func CheckABICompatible(apkABIs, hostABIs []string) error {
 	if len(apkABIs) == 0 || len(hostABIs) == 0 {
 		return nil
@@ -313,8 +303,6 @@ func CheckABICompatible(apkABIs, hostABIs []string) error {
 		strings.Join(apkABIs, ", "), strings.Join(hostABIs, ", "))
 }
 
-// DetectOrientation computes whether an app declares a fixed portrait or
-// landscape layout, weighting the MAIN+LAUNCHER activity 4x.
 func DetectOrientation(acts []*XMLNode, launcher *XMLNode) Orientation {
 	var portrait, landscape int
 	for _, a := range acts {

@@ -7,32 +7,26 @@
 :root {
   color-scheme: light;
 
-  /* Surfaces: white cards on a warm stone canvas, easier on long sessions
-     than blue greys. */
   --bg: #ecebe7;
   --surface: #ffffff;
   --surface-sunken: #f8f7f5;
   --surface-hover: #efece6;
   --surface-active: #e7e2d9;
 
-  /* Ink, from headings down to placeholders. */
   --ink: #1b1a18;
   --ink-soft: #45423d;
   --muted: #76736d;
   --faint: #837f78;
 
-  /* Hairlines: --line between regions, --line-soft between rows. */
   --line: #e6e3dd;
   --line-soft: #f0efeb;
   --line-strong: #d3cfc7;
 
-  /* One accent for everything you can do: primary actions, links, selection. */
   --accent: #3366e6;
   --accent-hover: #2a58cf;
   --accent-soft: #dde8ff;
   --accent-soft-hover: #d0dffd;
   --accent-line: #b6ccf7;
-  /* What a mouse drag with the cursor covers, in fields and in the list. */
   --accent-selection: #c9d9fb;
   --accent-ink: #284a9e;
   --accent-fill: #3366e6;
@@ -71,7 +65,6 @@
   --r-xl: 18px;
   --r-pill: 999px;
 
-  /* Raised controls: near-white gradient on light, lifted grey on dark. */
   --ctl: linear-gradient(180deg, #ffffff, #fbfaf8);
   --ctl-hover: linear-gradient(180deg, #fbfaf8, #f2f1ee);
   --ctl-border: var(--line);
@@ -102,7 +95,6 @@
   --t-md: 15px;
   --t-lg: 21px;
 
-  /* Tag dots: eight hues picked by a hash of the tag name (lib/tags.ts). */
   --tag-1: oklch(0.58 0.15 255);
   --tag-2: oklch(0.6 0.11 195);
   --tag-3: oklch(0.6 0.14 150);
@@ -113,11 +105,8 @@
   --tag-8: oklch(0.56 0.15 300);
 }
 
-/* Windows draws its own title bar above the page. */
 html.win { --titlebar-h: 12px; }
 
-/* Dark is composed, not inverted: deep slate-obsidian ground with crisp 1px
-   hairlines and lifted surfaces instead of heavy shadows. */
 :root[data-theme="dark"] {
   color-scheme: dark;
   --bg: #0c0f14;

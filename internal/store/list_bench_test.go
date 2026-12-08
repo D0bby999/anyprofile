@@ -7,10 +7,6 @@ import (
 	"testing"
 )
 
-// Cook Phase 01 measurement harness (temporary, not part of the repo):
-// seeds N profiles (one account each) and measures ListProfiles, plus
-// prints EXPLAIN QUERY PLAN for the list and search queries.
-
 func seedListBench(t testing.TB, n int) *Store {
 	t.Helper()
 	dir := t.TempDir()

@@ -20,7 +20,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// An extension assigned to a profile runs in it; one not assigned does not.
 func TestExtensionLoads(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("<title>ok</title>")) }))
 	defer srv.Close()
@@ -64,10 +63,6 @@ func TestExtensionLoads(t *testing.T) {
 	}
 }
 
-// marked opens the profile, loads the test page in a new tab, reads the mark
-// the test extension sets there, and closes the profile. A new tab, not the
-// restored one: a tab Chromium restores at startup can load before an
-// unpacked extension is ready (see restoredTabMark).
 func marked(t *testing.T, l *Launcher, id, url string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -108,8 +103,6 @@ func markIn(t *testing.T, c interface {
 	}
 	var att struct{ SessionID string }
 	json.Unmarshal(raw, &att)
-	// A content script runs at document_idle, which a slow machine reaches
-	// after readyState is complete: "none" is only final after a grace.
 	var noneSince time.Time
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(300 * time.Millisecond) {
 		raw, err = c.Call(ctx, att.SessionID, "Runtime.evaluate", map[string]any{
@@ -135,7 +128,6 @@ func markIn(t *testing.T, c interface {
 	return ""
 }
 
-// Chromium reads the Bookmarks file the importer writes.
 func TestImportedBookmarksShowInChromium(t *testing.T) {
 	r := newAnyBrowserRig(t)
 	l := r.launcher(t)

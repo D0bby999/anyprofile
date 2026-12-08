@@ -36,8 +36,6 @@ test('a candidate that is better everywhere passes only in a clean control windo
   assert.equal(clean.status, 'PASS');
   assert.equal(clean.better, 2);
 
-  // A control that fails most rounds makes the window unusable: the candidate
-  // looking better says nothing until the control is clean again.
   const dirty = compareSite(
     [iphey('FAIL', 70), iphey('FAIL', 70), iphey('PASS', 100)],
     [iphey('PASS', 100), iphey('PASS', 100), iphey('PASS', 100)]);

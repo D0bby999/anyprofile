@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Command anyprofile-cli is a lightweight, zero-schema-overhead CLI wrapper
-// around AnyProfile's local MCP endpoint for coding agents (Claude Code, Codex,
-// Gemini CLI) and shell scripts.
 package main
 
 import (
@@ -153,7 +150,6 @@ func (c *client) callTool(name string, args map[string]any, saveImgPath string) 
 	}
 	res, code, err := c.rpc("tools/call", map[string]any{"name": name, "arguments": args})
 	if err != nil || code == 400 || code == 404 {
-		// Re-initialize stale session after an AnyProfile restart.
 		c.sid = ""
 		_ = os.Remove(c.sidFn)
 		if ierr := c.ensureInit(); ierr != nil {
@@ -204,7 +200,6 @@ func (c *client) callTool(name string, args map[string]any, saveImgPath string) 
 	return nil
 }
 
-// parseTarget classifies a target string: "dev:<id>" -> mobile, "apk:<pkg>" -> apk, else web profile.
 func parseTarget(raw string) (kind, id string) {
 	if s, ok := strings.CutPrefix(raw, "dev:"); ok {
 		return "mobile", s

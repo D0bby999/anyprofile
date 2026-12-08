@@ -32,7 +32,6 @@ vi.mock('./api', async (orig) => ({
   onUpdateProgress: () => () => {},
   Api: new Proxy({}, { get: (_, name: string) => api[name] ?? (() => Promise.resolve([])) }),
 }))
-// jsdom has no matchMedia; the app reads it to follow the system theme.
 window.matchMedia ??= ((q: string) => ({ matches: false, media: q, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
 const { default: App } = await import('./App')
 
@@ -122,7 +121,6 @@ describe('App shortcuts', () => {
     await screen.findByText('Kênh 0')
     fireEvent.keyDown(document.body, { key: '2', metaKey: true })
     await waitFor(() => expect(focus).toHaveBeenCalledWith('r1'))
-    // A number past the open browsers does nothing.
     fireEvent.keyDown(document.body, { key: '9', metaKey: true })
     expect(focus).toHaveBeenCalledOnce()
   })

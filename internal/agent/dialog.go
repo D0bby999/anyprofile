@@ -9,20 +9,8 @@ import (
 	"time"
 )
 
-// leaveAgain is how soon a second try to leave a page that warned about
-// unsaved changes counts as meaning it.
 const leaveAgain = 2 * time.Minute
 
-// answerDialog answers a browser dialog the way a person working through a
-// task does, and notes it for the next tool result. Unanswered, the dialog
-// blocks the page and every call after it.
-//
-//   - alert: OK.
-//   - confirm: OK. It follows the agent's own click (Delete, Submit…), so
-//     the agent meant it.
-//   - prompt: Cancel; the agent types into the page instead.
-//   - "Leave site?" (beforeunload): Stay the first time, since unsaved work
-//     would be lost; asked to leave again within two minutes, Leave.
 func (b *Browser) answerDialog(t *tab, session string, raw json.RawMessage) {
 	var d struct {
 		Type    string `json:"type"`

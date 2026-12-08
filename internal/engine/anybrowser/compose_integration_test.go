@@ -15,9 +15,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/paths"
 )
 
-// TestComposeIdentityDrawsAServableSeed runs the real binary's explain mode on
-// a throwaway tree. The seed it returns must be servable, and the machine it
-// pins must not claim more cores than this host has.
 func TestComposeIdentityDrawsAServableSeed(t *testing.T) {
 	app := os.Getenv("ANYPROFILE_TEST_ANYBROWSER_APP")
 	if app == "" {
@@ -63,8 +60,6 @@ func TestComposeIdentityDrawsAServableSeed(t *testing.T) {
 	t.Logf("seed=%s cores=%d mem=%dGiB host=%d", id.SeedHex, id.Meta.HWC, id.Meta.MemGiB, cores)
 }
 
-// TestComposeIdentityBulk checks that many profiles in a row each get a
-// servable seed and that the explain runs leave no temporary profile behind.
 func TestComposeIdentityBulk(t *testing.T) {
 	app := os.Getenv("ANYPROFILE_TEST_ANYBROWSER_APP")
 	if app == "" {
@@ -102,7 +97,6 @@ func TestComposeIdentityBulk(t *testing.T) {
 		}
 	}
 	elapsed := time.Since(started)
-	// Every explain run removes its profile; a leak would show up as new dirs.
 	if leftover := composeTempDirs(t).Sub(before); len(leftover) > 0 {
 		t.Fatalf("explain left temporary profiles behind: %v", leftover)
 	}

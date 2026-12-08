@@ -21,11 +21,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/update"
 )
 
-// The MCP endpoint lets an AI agent (Claude Code and others) open profiles and
-// work in their browsers. It sits behind the same Origin, Host and token
-// checks as /v1, and drives browsers over the app's DevTools pipe, so it opens
-// no DevTools port.
-
 const instructions = `AnyProfile drives isolated browser profiles (cookies, proxy, fingerprint).
 Flow: list_profiles -> open_profile -> snapshot (use mode:"interactive" or mode:"diff" after actions to save tokens), find, fill_form, extract, click/type/click_at, screenshot(annotate:true).
 Dialogs auto-answer (reported as Dialog:); "Leave site?" stays once, repeat to leave.
@@ -267,14 +262,10 @@ func mcpSession(ctx context.Context) string {
 	return id
 }
 
-// add registers one tool; every call is logged with its tool, profile id,
-// duration and outcome, never with page content or typed text.
 func add[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly bool, fn func(context.Context, In) (*mcp.CallToolResult, error)) {
 	register(s, srv, name, desc, readOnly, false, fn)
 }
 
-// addD is add for a tool that can destroy something. Clients see
-// DestructiveHint, and a client that asks the user before such a call can do so.
 func addD[In whoer](s *Server, srv *mcp.Server, name, desc string, fn func(context.Context, In) (*mcp.CallToolResult, error)) {
 	register(s, srv, name, desc, false, true, fn)
 }
@@ -295,8 +286,6 @@ func register[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly,
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		start := time.Now()
-		// The log names the profile by id, as the rest of the log does: what
-		// the agent typed may be a name, and diagnostics carry the log.
 		id := ""
 		if w := in.who(); w != "" {
 			id = "?"
@@ -304,7 +293,6 @@ func register[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly,
 				id = p.ID
 				if sid := mcpSession(ctx); sid != "" {
 					if o := (&s.leases).ownerOf("profile:" + p.ID); o != "" && o != "mcp:"+sid {
-						// A stopped profile is no longer driven by another agent; drop its stale MCP lease.
 						if p.State == "stopped" && strings.HasPrefix(o, "mcp:") {
 							(&s.leases).releaseFor("profile:"+p.ID, o)
 						} else {
@@ -337,8 +325,6 @@ func register[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly,
 	})
 }
 
-// retryHint puts the error's disposition on its own last line: an agent reads
-// a tool error as text, so the advice has to travel with the message.
 func retryHint(err error) error {
 	if err == nil {
 		return nil
@@ -350,13 +336,8 @@ func retryHint(err error) error {
 	return err
 }
 
-// MCPClients are the agents Settings writes a setup for; "other" is the
-// address and header in the JSON most clients read.
 var MCPClients = []string{"claude", "codex", "gemini", "antigravity", "opencode", "cursor", "vscode", "windsurf", "other"}
 
-// MCPSetup is what connects client to /mcp: a command for a terminal, or the
-// lines for its config file. The token is hex, so the quoted commands work in
-// zsh, bash, PowerShell and cmd alike.
 func MCPSetup(client string, port int, token string) (string, error) {
 	url := fmt.Sprintf("http://127.0.0.1:%d/mcp", port)
 	auth := "Bearer " + token
@@ -370,9 +351,9 @@ func MCPSetup(client string, port int, token string) (string, error) {
 		return fmt.Sprintf(`claude mcp add --scope user --transport http anyprofile %s --header "Authorization: %s"`, url, auth), nil
 	case "gemini":
 		return fmt.Sprintf(`gemini mcp add -s user --transport http anyprofile %s --header "Authorization: %s"`, url, auth), nil
-	case "codex": // ~/.codex/config.toml
+	case "codex":
 		return fmt.Sprintf("[mcp_servers.anyprofile]\nurl = %q\nhttp_headers = { \"Authorization\" = %q }\n", url, auth), nil
-	case "opencode": // `opencode mcp add` writes a form its own `mcp list` does not read (2.0.12)
+	case "opencode":
 		b, _ := json.MarshalIndent(map[string]any{"$schema": "https://opencode.ai/config.json",
 			"mcp": map[string]any{"anyprofile": map[string]any{"type": "remote", "url": url, "headers": headers}}}, "", "  ")
 		return string(b) + "\n", nil
@@ -411,7 +392,6 @@ func tabResult(ctx context.Context, b *agent.Browser, tabID string, t agent.Tab,
 	return tabLine(t)
 }
 
-// targetRef resolves a ref or a semantic target to one ref.
 func (s *Server) targetRef(ctx context.Context, b *agent.Browser, tab, ref string, t *automation.Target) (string, error) {
 	if t == nil {
 		if ref == "" {
@@ -560,7 +540,6 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 	}
 	s.addFlowTools(srv)
 	if !wantWeb {
-		// Non-web scopes still need list_uploads and delete_upload for staged files.
 		s.addUploadTools(srv, "The uploads folder is empty.")
 		return srv
 	}
@@ -1302,7 +1281,6 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-// profile finds a profile by id, #serial or exact name (any case).
 func (s *Server) profile(ref string) (Profile, error) {
 	ps, err := s.backend.Profiles()
 	if err != nil {
@@ -1332,7 +1310,6 @@ func (s *Server) profile(ref string) (Profile, error) {
 	return Profile{}, apperr.Newf("agent_ambiguous", "%d profiles are named %q: %s; use the id", len(found), ref, strings.Join(ids, ", "))
 }
 
-// browser is the agent's handle on an open profile.
 func (s *Server) browser(ref string) (Profile, *agent.Browser, error) {
 	p, err := s.profile(ref)
 	if err != nil {
@@ -1352,9 +1329,6 @@ func noPipe(p Profile) error {
 	return apperr.Newf("agent_no_pipe", "%q was opened before AnyProfile last restarted, so it cannot be driven; close it and open it again", p.Name).Never()
 }
 
-// waitBrowser waits up to 60 s for a starting profile's pipe. The launcher
-// sets the pipe before it marks a profile running, so a running profile
-// without one is a browser adopted after a crash.
 func (s *Server) waitBrowser(ctx context.Context, id string) (*agent.Browser, error) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()

@@ -14,7 +14,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/paths"
 )
 
-// Downloads the real pinned release (~104 MB) and verifies it end to end.
 func TestInstallRealRelease(t *testing.T) {
 	root, err := os.MkdirTemp("/tmp", "apnet")
 	if err != nil {

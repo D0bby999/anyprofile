@@ -172,12 +172,10 @@ describe('ApkPage', () => {
     expect(await screen.findByText('TikTok')).toBeTruthy()
     expect(screen.getByText('Clash of Clans')).toBeTruthy()
 
-    // Search filter (orientation column & tabs removed; orientation is auto by default)
     fireEvent.change(screen.getByLabelText(t.apk.search), { target: { value: 'Clash' } })
     expect(screen.queryByText('TikTok')).toBeNull()
     expect(screen.getByText('Clash of Clans')).toBeTruthy()
 
-    // Inline rename directly in the table row
     fireEvent.click(screen.getByRole('button', { name: `${t.apk.renameApp} Clash of Clans` }))
     const renameInput = screen.getByLabelText(`${t.apk.renameApp} Clash of Clans`)
     fireEvent.change(renameInput, { target: { value: 'Clash Farm 1' } })
@@ -189,13 +187,11 @@ describe('ApkPage', () => {
       }))
     })
 
-    // Launch app
     fireEvent.click(screen.getByRole('button', { name: t.apk.open }))
     await waitFor(() => {
       expect(mockApi.LaunchAPK).toHaveBeenCalledWith('com.supercell.clashofclans', '')
     })
 
-    // Open Web-style split drawer and apply proxy change
     fireEvent.click(screen.getByRole('button', { name: `${t.apk.settings} Clash of Clans` }))
     fireEvent.change(screen.getByLabelText(t.create.proxy), { target: { value: 'px1' } })
     fireEvent.click(screen.getByRole('button', { name: t.drawer.apply }))
@@ -206,7 +202,6 @@ describe('ApkPage', () => {
       }))
     })
 
-    // Rotate device fingerprint (IMEI, Serial & Android ID)
     fireEvent.click(screen.getByRole('button', { name: t.mobile.regenIdentity }))
     await waitFor(() => {
       expect(mockApi.UpdateAPK).toHaveBeenCalledWith(expect.objectContaining({
@@ -215,7 +210,6 @@ describe('ApkPage', () => {
       }))
     })
 
-    // Add APK modal opens on Search tab -> Local File tab -> incompatible ABI disables confirm button
     fireEvent.click(screen.getByRole('button', { name: t.apk.addApk }))
     fireEvent.click(screen.getByRole('tab', { name: t.apk.tabLocalFile }))
     fireEvent.click(screen.getByRole('button', { name: new RegExp(t.apk.chooseFileBtn) }))
@@ -252,7 +246,6 @@ describe('ApkPage', () => {
     fireEvent.click((await screen.findAllByRole('button', { name: t.apk.addApk }))[0])
     expect(await screen.findByText('com.instagram.android')).toBeTruthy()
 
-    // Choose proxy right in Step 1 before searching/picking an app
     const proxySelect = screen.getByLabelText(t.create.proxy) as HTMLSelectElement
     expect(proxySelect.value).toBe('px1')
     fireEvent.change(proxySelect, { target: { value: 'px2' } })
@@ -261,7 +254,6 @@ describe('ApkPage', () => {
       expect(mockApi.SearchAPKStore).toHaveBeenCalledWith('tiktok', 'px2')
     })
 
-    // Select Shopee from the search dropdown -> unified configure step -> direct download & open with chosen DE proxy
     const shopeeOpt = await screen.findByRole('option', { name: /Shopee/i })
     fireEvent.click(shopeeOpt)
     fireEvent.click(screen.getByRole('button', { name: t.apk.downloadOpenBtn }))
@@ -273,7 +265,6 @@ describe('ApkPage', () => {
       }))
     })
 
-    // Reopen modal and import detected app through unified configure step
     fireEvent.click((await screen.findAllByRole('button', { name: t.apk.addApk }))[0])
     const detectedBtn = await screen.findByRole('button', { name: /com\.instagram\.android/i })
     fireEvent.click(detectedBtn)

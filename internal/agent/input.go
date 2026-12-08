@@ -14,20 +14,15 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// pause waits a random time between lo and hi, like a person between moves.
-// Tests set it to nothing.
 var pause = func(lo, hi time.Duration) {
 	time.Sleep(lo + time.Duration(rand.Int64N(int64(hi-lo)+1)))
 }
 
-// point scrolls the element into view and returns its centre, in CSS pixels
-// of the viewport, which is what Input.dispatchMouseEvent takes.
 func (b *Browser) point(ctx context.Context, t *tab, ref string) (float64, float64, error) {
 	node, f, err := b.resolve(t, ref)
 	if err != nil {
 		return 0, 0, err
 	}
-	// An iframe of another process first shows its <iframe>, then the node.
 	for g := f; g != nil; g = g.parent {
 		if g.oopif {
 			b.call(ctx, g.parentSession(t), "DOM.scrollIntoViewIfNeeded", map[string]any{"backendNodeId": g.owner}, nil)
@@ -71,7 +66,6 @@ func (b *Browser) mouse(ctx context.Context, t *tab, typ string, x, y float64, e
 	return b.call(ctx, t.session, "Input.dispatchMouseEvent", p, nil)
 }
 
-// Click moves the mouse to the element in a few steps and clicks it.
 func (b *Browser) Click(ctx context.Context, id, ref string) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -86,13 +80,10 @@ func (b *Browser) Click(ctx context.Context, id, ref string) (Tab, error) {
 	if err := b.clickRef(ctx, t, ref); err != nil {
 		return Tab{}, err
 	}
-	pause(300*time.Millisecond, 600*time.Millisecond) // let the page react
+	pause(300*time.Millisecond, 600*time.Millisecond)
 	return b.describe(ctx, t), nil
 }
 
-// moveMouse moves the pointer from its last position to (x, y) along a cubic
-// Bézier curve with smoothstep easing and occasional micro-overshoot so
-// behavioral anti-bot detectors do not see a constant-velocity straight line.
 func (b *Browser) moveMouse(ctx context.Context, t *tab, x, y float64, extra map[string]any) error {
 	b.mu.Lock()
 	fx, fy := t.mouseX, t.mouseY
@@ -106,7 +97,6 @@ func (b *Browser) moveMouse(ctx context.Context, t *tab, x, y float64, extra map
 	if steps > 20 {
 		steps = 20
 	}
-	// Perpendicular unit vector for subtle human arc.
 	var px, py float64
 	if dist > 1 {
 		px, py = -dy/dist, dx/dist
@@ -117,7 +107,6 @@ func (b *Browser) moveMouse(ctx context.Context, t *tab, x, y float64, extra map
 	c2x := fx + dx*0.7 + px*(rand.Float64()*2-1)*spread
 	c2y := fy + dy*0.7 + py*(rand.Float64()*2-1)*spread
 
-	// Optional slight overshoot on longer moves (when not dragging).
 	tx, ty := x, y
 	overshoot := extra == nil && dist > 150 && rand.IntN(4) == 0
 	if overshoot {
@@ -126,7 +115,6 @@ func (b *Browser) moveMouse(ctx context.Context, t *tab, x, y float64, extra map
 	}
 	for i := 1; i <= steps; i++ {
 		u := float64(i) / float64(steps)
-		// Smoothstep easing: slower start & finish, faster middle.
 		s := u * u * (3 - 2*u)
 		inv := 1 - s
 		mx := inv*inv*inv*fx + 3*inv*inv*s*c1x + 3*inv*s*s*c2x + s*s*s*tx
@@ -153,7 +141,6 @@ func (b *Browser) clickRef(ctx context.Context, t *tab, ref string) error {
 	if err != nil {
 		return err
 	}
-	// Aim near the centre, not at it to the pixel.
 	x += rand.Float64()*4 - 2
 	y += rand.Float64()*4 - 2
 	if err := b.moveMouse(ctx, t, x, y, nil); err != nil {
@@ -167,8 +154,6 @@ func (b *Browser) clickRef(ctx context.Context, t *tab, ref string) error {
 	return b.mouse(ctx, t, "mouseReleased", x, y, map[string]any{"button": "left", "buttons": 0, "clickCount": 1})
 }
 
-// ClickAt moves the mouse to CSS viewport coordinates (x, y) and clicks.
-// Useful for canvas, WebGL, video players, and custom widgets without ARIA refs.
 func (b *Browser) ClickAt(ctx context.Context, id string, x, y float64, button string, double bool) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -212,7 +197,6 @@ func (b *Browser) ClickAt(ctx context.Context, id string, x, y float64, button s
 	return b.describe(ctx, t), nil
 }
 
-// key is one key for Input.dispatchKeyEvent.
 type key struct {
 	key, code, text string
 	vk              int
@@ -228,8 +212,6 @@ var named = map[string]key{
 	"Space": {" ", "Space", " ", 32},
 }
 
-// keyFor describes a printable ASCII character; ok is false for others,
-// which are typed with Input.insertText.
 func keyFor(r rune) (key, bool) {
 	s := string(r)
 	switch {
@@ -273,13 +255,8 @@ func (b *Browser) sendKey(ctx context.Context, t *tab, k key, mods int, commands
 	}, nil)
 }
 
-// perKey is how much text is typed key by key; the rest is inserted at once,
-// so a long text does not take minutes.
 const perKey = 300
 
-// Type clicks the element (when ref is given), clears it with replace, types
-// text key by key, and presses Enter with submit. A line break is an Enter:
-// Input.insertText drops it in a contenteditable box (YouTube's description).
 func (b *Browser) Type(ctx context.Context, id, ref, text string, replace, submit bool) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -349,8 +326,6 @@ func (b *Browser) Type(ctx context.Context, id, ref, text string, replace, submi
 	return b.describe(ctx, t), nil
 }
 
-// PressKey presses one key, with modifiers: "Enter", "Escape", "ArrowDown",
-// "Control+a", "Mod+Shift+k" (Mod is Command on macOS, Control elsewhere).
 func (b *Browser) PressKey(ctx context.Context, id, combo string) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -399,8 +374,6 @@ func (b *Browser) PressKey(ctx context.Context, id, combo string) (Tab, error) {
 	return b.describe(ctx, t), nil
 }
 
-// Scroll brings ref into view, or turns the mouse wheel by pages screens
-// (negative is up) over the middle of the page.
 func (b *Browser) Scroll(ctx context.Context, id, ref string, pages float64) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -430,7 +403,6 @@ func (b *Browser) Scroll(ctx context.Context, id, ref string, pages float64) (Ta
 	w, h := m.CSSLayoutViewport.ClientWidth, m.CSSLayoutViewport.ClientHeight
 	wx, wy := w/2, h/2
 	if ref != "" {
-		// Container scroll: wheel over the target element's centre so modals/drawers scroll.
 		cx, cy, err := b.point(ctx, t, ref)
 		if err != nil {
 			return Tab{}, err

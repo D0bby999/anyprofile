@@ -11,7 +11,6 @@ type Props = {
   onCloned: (count: number) => void
 }
 
-/** APFS instant copy-on-write cloner for a stopped Golden Master device. */
 export function MobileCloneDialog({ source, onClose, onCloned }: Props) {
   const [name, setName] = useState(`${source.name} Copy`)
   const [count, setCount] = useState(1)

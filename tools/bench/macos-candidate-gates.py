@@ -91,8 +91,6 @@ def command(binary: str, profile: str, headless: bool) -> list[str]:
 def stop_owned(process: subprocess.Popen) -> dict:
     """Only terminate the process group created by this invocation, never pkill."""
     result = {"forced": False}
-    # The browser may exit before a helper in its group. Kill only our private
-    # session/group even in that case, so no test helper survives root exit.
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -125,8 +123,6 @@ def evaluate_ax(text: str) -> dict:
 def evaluate_infobar(control: dict, candidate: dict) -> str:
     if not control.get("ready") or not candidate.get("ready"):
         return "BLOCKED"
-    # An empty/partial tree must never prove absence. The positive control must
-    # actually expose the exact warning under the same launch/AX conditions.
     if not control.get("missing_keys_warning"):
         return "BLOCKED"
     return "FAIL" if candidate.get("missing_keys_warning") else "PASS"
@@ -186,8 +182,6 @@ def native_case(artifact: dict, label: str, out: Path, timeout: float) -> dict:
                     if observed["ready"]:
                         if ready_since is None:
                             ready_since = time.monotonic()
-                        # Do not infer absence from the first, possibly partial,
-                        # startup tree. Control must actually expose the warning.
                         positive = label != "control" or observed["missing_keys_warning"]
                         if positive and time.monotonic() - ready_since >= 1:
                             break

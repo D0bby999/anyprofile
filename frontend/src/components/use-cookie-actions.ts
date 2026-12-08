@@ -7,7 +7,6 @@ import type { Site } from '../lib/sites'
 import { useConfirm } from './confirm'
 import { useToast } from './toast'
 
-/** Import and export of a profile's cookies, with the toasts and the export warning. */
 export function useCookieActions(row: service.ProfileRow, sites: Site[]) {
   const toast = useToast()
   const confirm = useConfirm()
@@ -18,7 +17,7 @@ export function useCookieActions(row: service.ProfileRow, sites: Site[]) {
     setImporting(true)
     try {
       const res = await Api.ImportCookies(row.id)
-      if (!res || !res.imported && !res.skipped) return // cancelled
+      if (!res || !res.imported && !res.skipped) return
       const domains = res.domains ?? []
       toast.success(t.cookies.imported(res.imported, domains.slice(0, 2).join(', '), Math.max(0, domains.length - 2), res.skipped))
       if (res.siteMismatch) {

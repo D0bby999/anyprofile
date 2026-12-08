@@ -11,7 +11,6 @@ export type ToastApi = {
   success: (message: string, action?: ToastAction) => void
   info: (message: string, action?: ToastAction) => void
   error: (message: string, action?: ToastAction) => void
-  /** Drops the errors still shown: they were about the screen just left. */
   clearErrors: () => void
 }
 
@@ -21,7 +20,6 @@ const icons: Record<ToastKind, IconName> = { success: 'check', info: 'info', err
 const noop: ToastApi = { success: () => {}, info: () => {}, error: () => {}, clearErrors: () => {} }
 const ToastContext = createContext<ToastApi>(noop)
 
-/** Transient feedback in the bottom-right corner. Lasting conditions stay as banners. */
 export function useToast(): ToastApi {
   return useContext(ToastContext)
 }
@@ -54,7 +52,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
 function ToastItem({ toast, onDismiss }: { toast: Toast; onDismiss: () => void }) {
   const [paused, setPaused] = useState(false)
-  // Errors stay until dismissed; the rest leave after LIFETIME, paused while hovered.
   useEffect(() => {
     if (toast.kind === 'error' || paused) return
     const timer = setTimeout(onDismiss, LIFETIME)

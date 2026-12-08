@@ -28,10 +28,6 @@ const (
 	playProtectStampMarker  = ".play_protect_v2"
 )
 
-// CloneDevice creates a near-instant APFS copy-on-write clone of a stopped
-// Golden Master device's disks and marks the clone so its first boot generates
-// a fresh Android ID / SSAID (and optionally clears Google Services IDs) while
-// preserving all installed apps.
 func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetGoogleIDs bool) (string, string, error) {
 	if d.proc(src.ID) != nil {
 		return "", "", errors.New("stop the source device before cloning")
@@ -76,11 +72,6 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 	return dst.ID, "cuttlefish-" + rt.ImageVersion, nil
 }
 
-// applyCloneReinit runs once on a cloned device's first boot so it never shares
-// the Golden Master's Android ID, app-scoped SSAIDs, or Google Play IDs.
-// Optional extra lines in .clone_reinit:
-//   - "clear_pkg:<pkg>" wipes <pkg>'s account session while preserving installed APK & OBB.
-//   - "launch_pkg:<pkg>" opens <pkg> automatically after reinit finishes.
 func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
 	if instDir == "" {
 		return
@@ -138,13 +129,6 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 	}
 }
 
-// needsPlayProtectReinit reports whether an existing GMS device's cached
-// gmscompliance / Checkin state must be cleared on next boot:
-//   - brand-new devices (no identity.prop yet) are stamped immediately and skipped;
-//   - existing devices whose ro.build.fingerprint changed, whose identity.prop
-//     lacked the release-keys dlkm tags, or that have not yet been stamped by
-//     playProtectStampMarker (covering devices that already booted on v1.2.7/v1.3.0
-//     with stale pre-v1.2.7 gmscompliance cache) trigger a one-time reinit.
 func needsPlayProtectReinit(instDir, propFile string, spec LaunchSpec) bool {
 	prevFP := readIdentityProp(propFile, "ro.build.fingerprint")
 	if prevFP == "" {
@@ -161,9 +145,6 @@ func needsPlayProtectReinit(instDir, propFile string, spec LaunchSpec) bool {
 	return prevDLKM != "release-keys" && strings.Contains(spec.PropertiesText, "ro.vendor_dlkm.build.tags=release-keys")
 }
 
-// applyPlayProtectReinit runs once after an existing GMS device switches to a
-// new build fingerprint so stale cached "uncertified" compliance state and the
-// previous Checkin ID token are cleared before Play Store opens.
 func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
 	if instDir == "" {
 		return
@@ -184,8 +165,6 @@ func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, l
 	_ = os.WriteFile(filepath.Join(instDir, playProtectStampMarker), []byte("1\n"), 0o600)
 }
 
-// instDiskBytes returns the APFS allocated bytes (st_blocks * 512) used by
-// regular files directly inside instDir, not their logical sparse size.
 func instDiskBytes(instDir string) int64 {
 	entries, err := os.ReadDir(instDir)
 	if err != nil {
@@ -201,15 +180,10 @@ func instDiskBytes(instDir string) int64 {
 	return total
 }
 
-// PhysicalDiskBytes returns the actual APFS allocated bytes (st_blocks * 512)
-// used by the device's instance disks, not their logical sparse size.
 func (d *Driver) PhysicalDiskBytes(dev mobile.Device) int64 {
 	return instDiskBytes(d.instDir(dev))
 }
 
-// trimRunningDevice clears Android app/temp caches and forces f2fs to emit
-// VirtIO-blk DISCARD requests (punched as APFS holes by anyprofile-vmm),
-// waiting until f2fs drains its pending_discard queue (bounded by maxWaitSecs).
 func trimRunningDevice(ctx context.Context, a adb.Client, maxWaitSecs int) {
 	if maxWaitSecs < 2 {
 		maxWaitSecs = 2
@@ -244,11 +218,6 @@ func trimRunningDevice(ctx context.Context, a adb.Client, maxWaitSecs int) {
 	}
 }
 
-// CompactDisk reclaims wasted cache and sparse disk blocks without losing apps
-// or logins. On a running device it trims app caches and invokes Android fstrim;
-// on a stopped device it performs a quick offline headless boot to run fstrim
-// (needed because dm-default-key encrypted userdata never zeroes freed blocks)
-// and falls back to offline zero-hole punching if the runtime is unavailable.
 func (d *Driver) CompactDisk(ctx context.Context, dev mobile.Device) (beforeBytes, afterBytes int64, err error) {
 	inst := d.instDir(dev)
 	beforeBytes = instDiskBytes(inst)
@@ -273,9 +242,6 @@ func (d *Driver) CompactDisk(ctx context.Context, dev mobile.Device) (beforeByte
 	return beforeBytes, afterBytes, nil
 }
 
-// headlessCompact briefly boots a stopped device offline without a GUI window,
-// runs trimRunningDevice so f2fs discards freed encrypted blocks via VirtIO-blk
-// DISCARD -> APFS F_PUNCHHOLE, and shuts it down cleanly.
 func (d *Driver) headlessCompact(ctx context.Context, dev mobile.Device, inst string) error {
 	rt, err := Locate(d.avoRoot)
 	if err != nil {
@@ -298,8 +264,6 @@ func (d *Driver) headlessCompact(ctx context.Context, dev mobile.Device, inst st
 	return d.shutdownProc(sctx, p)
 }
 
-// punchZeroHoles scans path in 1 MiB chunks and asks APFS (F_PUNCHHOLE) to
-// deallocate runs of pure zero bytes without changing logical file contents.
 func punchZeroHoles(path string) error {
 	f, err := os.OpenFile(path, os.O_RDWR, 0)
 	if err != nil {
@@ -315,7 +279,7 @@ func punchZeroHoles(path string) error {
 	if size == 0 {
 		return nil
 	}
-	const chunkSize int64 = 1 << 20 // 1 MiB alignment matches APFS extents well
+	const chunkSize int64 = 1 << 20
 	buf := make([]byte, chunkSize)
 	var holeStart int64 = -1
 

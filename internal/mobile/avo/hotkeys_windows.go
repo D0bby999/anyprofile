@@ -11,9 +11,6 @@ var (
 	hotkeyCB func(action string)
 )
 
-// RegisterGlobalHotkeys stores the callback on Windows; global Win32 hotkey
-// registration (Ctrl+Shift+A/M/B) will be bound on the UI message pump during
-// Windows hardware QA.
 // shortcut: stores callback without RegisterHotKey thread pump, upgrade on Windows hardware QA.
 func (d *Driver) RegisterGlobalHotkeys(cb func(action string)) {
 	hotkeyMu.Lock()

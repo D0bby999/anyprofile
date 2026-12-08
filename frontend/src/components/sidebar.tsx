@@ -10,8 +10,6 @@ import { Icon, LogoMark, type IconName } from './icons'
 import { BuyProxiesButton } from './partner-grid'
 
 export type Page = 'profiles' | 'mobile' | 'apk' | 'proxies' | 'trash' | 'settings'
-/** What the profile table shows: everything, the running ones, the ones that
- *  need attention (both picked from the status bar), one platform, or one tag. */
 export type View = 'all' | 'running' | 'attention' | `site:${string}` | `tag:${string}`
 
 const SITES_SHOWN = 8
@@ -24,7 +22,7 @@ function useSidebarSection(section: 'sites' | 'tags') {
   })
   const toggle = () => {
     setOpen(!open)
-    try { localStorage.setItem(key, open ? 'closed' : 'open') } catch { /* keep the in-memory choice */ }
+    try { localStorage.setItem(key, open ? 'closed' : 'open') } catch {   }
   }
   return [open, toggle] as const
 }
@@ -33,7 +31,6 @@ type Props = {
   page: Page
   view: View
   counts: { all: number }
-  /** Tags with profile counts, most used first. */
   tags: [string, number][]
   sites: Site[]
   siteCounts: Map<string, number>

@@ -4,5 +4,4 @@ package fury
 
 import "errors"
 
-// clone has no Windows equivalent here; the caller copies instead.
 func clone(string, string) error { return errors.New("no file clone on Windows") }

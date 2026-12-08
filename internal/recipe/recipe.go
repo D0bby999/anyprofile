@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package recipe reads agent recipes: Markdown files with a front matter that
-// names them and their arguments, and a body of instructions for an AI agent
-// with {{argument}} placeholders. The MCP endpoint offers them as prompts.
 package recipe
 
 import (
@@ -31,8 +28,8 @@ type Recipe struct {
 	Version     string `yaml:"version"`
 	Args        []Arg  `yaml:"arguments"`
 	Body        string `yaml:"-"`
-	File        string `yaml:"-"` // base name, for error messages
-	Pro         bool   `yaml:"-"` // from the AnyProfile Pro pack
+	File        string `yaml:"-"`
+	Pro         bool   `yaml:"-"`
 }
 
 const maxSize = 256 << 10
@@ -43,7 +40,6 @@ var (
 	holeRe = regexp.MustCompile(`\{\{\s*([a-z][a-z0-9_]*)\s*\}\}`)
 )
 
-// Parse reads one recipe file's content.
 func Parse(file string, data []byte) (Recipe, error) {
 	r := Recipe{File: file}
 	bad := func(format string, a ...any) error {
@@ -83,11 +79,9 @@ func Parse(file string, data []byte) (Recipe, error) {
 	return r, nil
 }
 
-// Load reads every *.md in dir, sorted by name. A file that does not parse,
-// or repeats a name, is left out and reported in errs.
 func Load(dir string) (rs []Recipe, errs []error) {
 	if dir == "" {
-		return nil, nil // no folder, not the working directory
+		return nil, nil
 	}
 	paths, _ := filepath.Glob(filepath.Join(dir, "*.md"))
 	seen := map[string]string{}
@@ -121,8 +115,6 @@ func Load(dir string) (rs []Recipe, errs []error) {
 	return rs, errs
 }
 
-// Render fills the placeholders; a required argument must be given, and an
-// optional one left out becomes "(not given)".
 func (r Recipe) Render(args map[string]string) (string, error) {
 	for _, a := range r.Args {
 		if a.Required && strings.TrimSpace(args[a.Name]) == "" {

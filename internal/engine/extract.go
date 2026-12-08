@@ -17,9 +17,6 @@ import (
 	"github.com/ulikunitz/xz"
 )
 
-// ExtractTarXZ unpacks a .tar.xz into dst, keeping modes and symlinks (an
-// .app bundle needs both) and skipping AppleDouble metadata. Entries that
-// would land outside dst are refused.
 func ExtractTarXZ(src, dst string) error {
 	f, err := os.Open(src)
 	if err != nil {
@@ -43,9 +40,6 @@ func ExtractTarXZ(src, dst string) error {
 		if err != nil {
 			return err
 		}
-		// AppleDouble "._name" entries are macOS metadata that bsdtar folds
-		// back into extended attributes. Written out as files they become
-		// extra files inside a sealed bundle and break its signature.
 		if strings.HasPrefix(filepath.Base(h.Name), "._") {
 			continue
 		}
@@ -74,7 +68,6 @@ func ExtractTarXZ(src, dst string) error {
 				return err
 			}
 		case tar.TypeSymlink:
-			// Relative links inside the bundle only.
 			if AbsLink(h.Linkname) || !within(root, filepath.Join(filepath.Dir(target), h.Linkname)) {
 				return fmt.Errorf("symlink escapes destination: %s -> %s", h.Name, h.Linkname)
 			}
@@ -91,9 +84,6 @@ func ExtractTarXZ(src, dst string) error {
 	}
 }
 
-// ExtractZip unpacks a .zip into dst with the same rules as ExtractTarXZ:
-// modes and relative symlinks kept, AppleDouble metadata skipped, nothing
-// written outside dst.
 func ExtractZip(src, dst string) error {
 	zr, err := zip.OpenReader(src)
 	if err != nil {
@@ -168,8 +158,6 @@ func extractZipEntry(f *zip.File, root, target string) error {
 	}
 }
 
-// AbsLink reports a link target that is absolute in any OS's spelling: an
-// archive made on Unix says "/etc", which Windows alone would not call absolute.
 func AbsLink(link string) bool {
 	drive := len(link) >= 2 && link[1] == ':' && (link[0]|0x20 >= 'a' && link[0]|0x20 <= 'z')
 	return drive || filepath.IsAbs(link) || strings.HasPrefix(link, "/") || strings.HasPrefix(link, `\`)
@@ -180,7 +168,6 @@ func within(root, p string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-// VerifyCodesign checks an app bundle's signature is intact and made by team.
 func VerifyCodesign(app, team string) error {
 	if out, err := exec.Command("/usr/bin/codesign", "--verify", "--deep", "--strict", app).CombinedOutput(); err != nil {
 		return fmt.Errorf("codesign verify %s: %v: %s", app, err, bytes.TrimSpace(out))

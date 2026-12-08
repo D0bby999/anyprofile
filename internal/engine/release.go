@@ -17,33 +17,23 @@ import (
 	"sync"
 )
 
-// Release is one build of an engine for one platform, as data: the pinned
-// builds are compiled in, and newer ones arrive in a list signed with
-// AnyProfile's release key (see internal/update). Paths are relative to the
-// version's folder, which holds what the archive unpacks to.
 type Release struct {
-	Engine   string `json:"engine"`
-	Version  string `json:"version"`
-	Chromium string `json:"chromium"`
-	Platform string `json:"platform"` // GOOS-GOARCH, as HostPlatform
-	Date     string `json:"date,omitempty"`
-	Notes    string `json:"notes,omitempty"`
-	URL      string `json:"url"`    // the archive: .zip or .tar.xz, over https
-	SHA256   string `json:"sha256"` // of the archive
-	// Files are checked after unpacking and at startup; Bin is one of them.
-	Files map[string]string `json:"files"`
-	Bin   string            `json:"bin"`
-	// App and TeamID: on macOS the bundle's Apple signature must be TeamID's.
-	App    string `json:"app,omitempty"`
-	TeamID string `json:"teamId,omitempty"`
-	// Catalogue names the machines a seed is drawn from. Profiles move to a
-	// newer release of the same catalogue on their own: their machine stays.
-	Catalogue string `json:"catalogue"`
-	// MinApp is the oldest AnyProfile that can run this release.
-	MinApp string `json:"minApp,omitempty"`
+	Engine    string            `json:"engine"`
+	Version   string            `json:"version"`
+	Chromium  string            `json:"chromium"`
+	Platform  string            `json:"platform"`
+	Date      string            `json:"date,omitempty"`
+	Notes     string            `json:"notes,omitempty"`
+	URL       string            `json:"url"`
+	SHA256    string            `json:"sha256"`
+	Files     map[string]string `json:"files"`
+	Bin       string            `json:"bin"`
+	App       string            `json:"app,omitempty"`
+	TeamID    string            `json:"teamId,omitempty"`
+	Catalogue string            `json:"catalogue"`
+	MinApp    string            `json:"minApp,omitempty"`
 }
 
-// HostPlatform is this computer's platform, e.g. "darwin-arm64".
 func HostPlatform() string { return runtime.GOOS + "-" + runtime.GOARCH }
 
 var (
@@ -53,8 +43,6 @@ var (
 	platformRe = regexp.MustCompile(`^(darwin|windows|linux)-(arm64|amd64)$`)
 )
 
-// Validate refuses a release that could not be installed safely: a file path
-// leaving the version folder, a missing hash, an archive not on https.
 func (r Release) Validate() error {
 	switch {
 	case !idRe.MatchString(r.Engine):
@@ -86,10 +74,6 @@ func (r Release) Validate() error {
 	return nil
 }
 
-// releaseURLAllowed requires https everywhere except the explicit local
-// mirror AnyBrowser development uses (scripts/dev-anybrowser-server.sh).
-// The loopback URL is only accepted while ANYPROFILE_ANYBROWSER_DEV=1 is set;
-// the release's SHA256 still has to match.
 func releaseURLAllowed(engine, raw string) bool {
 	if strings.HasPrefix(raw, "https://") {
 		return true
@@ -98,7 +82,6 @@ func releaseURLAllowed(engine, raw string) bool {
 		strings.HasPrefix(raw, "http://127.0.0.1:")
 }
 
-// safeRel is a relative, slash-separated path that stays inside its folder.
 func safeRel(p string) bool {
 	if p == "" || strings.ContainsAny(p, `\:`) || strings.HasPrefix(p, "/") {
 		return false
@@ -111,7 +94,6 @@ func safeRel(p string) bool {
 	return true
 }
 
-// NewerVersion reports whether dotted version a is above b ("0.10.0" > "0.9.3").
 func NewerVersion(a, b string) bool {
 	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
 	for i := range max(len(pa), len(pb)) {
@@ -129,12 +111,9 @@ func NewerVersion(a, b string) bool {
 	return false
 }
 
-// Catalog is every release AnyProfile knows: the compiled-in ones and the
-// last verified signed list.
 type Catalog struct {
-	app string // this AnyProfile's version; "" accepts any MinApp
-	mu  sync.RWMutex
-	// builtin wins over a listed release with the same version.
+	app             string
+	mu              sync.RWMutex
 	builtin, listed []Release
 }
 
@@ -142,8 +121,6 @@ func NewCatalog(app string, builtin ...Release) *Catalog {
 	return &Catalog{app: app, builtin: builtin}
 }
 
-// SetListed replaces the releases from the signed list. Invalid ones are
-// dropped and reported.
 func (c *Catalog) SetListed(rs []Release) error {
 	var keep []Release
 	var errs []error
@@ -160,8 +137,6 @@ func (c *Catalog) SetListed(rs []Release) error {
 	return errors.Join(errs...)
 }
 
-// For lists engine's releases for this computer that this AnyProfile can run,
-// newest first.
 func (c *Catalog) For(engine string) []Release {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -189,7 +164,6 @@ func (c *Catalog) For(engine string) []Release {
 	return out
 }
 
-// Find is engine's release with version, for this computer.
 func (c *Catalog) Find(engine, version string) (Release, bool) {
 	for _, r := range c.For(engine) {
 		if r.Version == version {
@@ -199,11 +173,8 @@ func (c *Catalog) Find(engine, version string) (Release, bool) {
 	return Release{}, false
 }
 
-// ErrUnknownRelease: no release of that version for this computer.
 var ErrUnknownRelease = errors.New("unknown engine version")
 
-// stamp remembers each checked file's size and mtime at its last full
-// verification, so startup re-hashes hundreds of MB only after a change.
 type stamp struct {
 	Size    int64  `json:"size"`
 	ModNano int64  `json:"modNano"`
@@ -212,8 +183,6 @@ type stamp struct {
 
 const stampName = ".verified.json"
 
-// CheckInstalled reports whether dir holds r's files intact. complete adds
-// what a release lacks on this OS before the check; it may be nil.
 func CheckInstalled(r Release, dir string, complete func(dir string) error) Status {
 	st := Status{Version: Version{Engine: r.Engine, Version: r.Version, Chromium: r.Chromium}}
 	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(r.Bin))); err != nil {
@@ -253,8 +222,6 @@ func CheckInstalled(r Release, dir string, complete func(dir string) error) Stat
 	return st
 }
 
-// readStamps reads the stamp file; an older format or a damaged one only
-// costs a re-hash.
 func readStamps(dir string) map[string]stamp {
 	stamps := map[string]stamp{}
 	if b, err := os.ReadFile(filepath.Join(dir, stampName)); err != nil || json.Unmarshal(b, &stamps) != nil {
@@ -268,10 +235,6 @@ func writeStamps(dir string, stamps map[string]stamp) error {
 	return os.WriteFile(filepath.Join(dir, stampName), b, 0o600)
 }
 
-// InstallRelease downloads r and verifies it in order: archive hash,
-// unpacking, every file's hash, then check (the Apple signature, for one) on
-// the unpacked tree, which may also add what the release lacks. Nothing is
-// moved to dir until all of it passes.
 func InstallRelease(ctx context.Context, r Release, dir string, progress Progress, check func(tree string) error) error {
 	if err := r.Validate(); err != nil {
 		return err
@@ -314,7 +277,6 @@ func InstallRelease(ctx context.Context, r Release, dir string, progress Progres
 			return err
 		}
 	}
-	// Every file was hashed in the tree already: stamp it before publishing.
 	stamps := map[string]stamp{}
 	for rel, sum := range r.Files {
 		fi, err := os.Stat(filepath.Join(tree, filepath.FromSlash(rel)))
@@ -332,8 +294,6 @@ func InstallRelease(ctx context.Context, r Release, dir string, progress Progres
 	return publishTree(tree, dir)
 }
 
-// CleanStaging removes what an interrupted install left in an engine's
-// folder: staging folders and stray archives. Version folders are kept.
 func CleanStaging(engineDir string) error {
 	stale, _ := filepath.Glob(filepath.Join(engineDir, ".staging-*"))
 	for _, pat := range []string{"*.zip", "*.tar.xz", "*.part"} {

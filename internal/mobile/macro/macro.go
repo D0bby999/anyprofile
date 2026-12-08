@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package macro implements a MuMu-style Operation Recorder for AnyMobile:
-// records normalized touch/swipe/key sequences on a device into JSON files and
-// replays them on one or many devices with configurable loops and speed.
 package macro
 
 import (
@@ -18,10 +15,8 @@ import (
 	"time"
 )
 
-// Step is one recorded action. Coordinates are normalized (0..1) so a macro
-// recorded on 780x1688 replays accurately on 540x1170 or 1170x2532.
 type Step struct {
-	Kind       string  `json:"kind"` // "tap", "swipe", "key"
+	Kind       string  `json:"kind"`
 	DelayMS    int64   `json:"delayMs"`
 	RX         float64 `json:"rx,omitempty"`
 	RY         float64 `json:"ry,omitempty"`
@@ -31,7 +26,6 @@ type Step struct {
 	Key        string  `json:"key,omitempty"`
 }
 
-// Script is a saved macro file on disk.
 type Script struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -39,7 +33,6 @@ type Script struct {
 	Steps     []Step `json:"steps"`
 }
 
-// PlayerTarget is a running device that can execute macro steps.
 type PlayerTarget interface {
 	ScreenSize() (w, h int)
 	Tap(ctx context.Context, x, y int) error
@@ -47,13 +40,11 @@ type PlayerTarget interface {
 	PressKey(ctx context.Context, key string) error
 }
 
-// PlayOptions controls macro playback.
 type PlayOptions struct {
-	Loops int     `json:"loops"` // 1 = once; <=0 defaults to 1
-	Speed float64 `json:"speed"` // 1.0 = normal, 2.0 = 2x faster
+	Loops int     `json:"loops"`
+	Speed float64 `json:"speed"`
 }
 
-// Store persists macro scripts as JSON files inside Dir.
 type Store struct {
 	Dir string
 }
@@ -144,7 +135,6 @@ func (s Store) List() ([]Script, error) {
 	return out, nil
 }
 
-// Recorder captures steps from one device until Stop is called.
 type Recorder struct {
 	mu       sync.Mutex
 	deviceID string
@@ -200,7 +190,6 @@ func (r *Recorder) Stop(id string) (Script, bool) {
 	return sc, true
 }
 
-// Play runs sc on target according to opts until complete or ctx is cancelled.
 func Play(ctx context.Context, sc Script, target PlayerTarget, opts PlayOptions) error {
 	loops := opts.Loops
 	if loops <= 0 {

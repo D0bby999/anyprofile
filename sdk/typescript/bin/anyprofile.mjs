@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Runs a flow JSON against the local automation API.
-//   anyprofile run flow.json [--var k=v] [--dry-run]
 import { readFile, writeFile } from 'node:fs/promises'
 
 const base = (process.env.ANYPROFILE_API ?? 'http://127.0.0.1:51525').replace(/\/$/, '')

@@ -2,9 +2,6 @@
 
 //go:build darwin && avointegration
 
-// Run live end-to-end Cuttlefish Metal GPU + GMS + vnet proxy test:
-//
-//	go test -tags avointegration -run TestAvoLive -v -timeout 15m ./internal/mobile/avo/
 package avo
 
 import (
@@ -172,8 +169,6 @@ func TestAvoLiveMetalGMSProxy(t *testing.T) {
 		t.Fatalf("Play Store or GMS missing: vending=%q gms=%q", vending, gms)
 	}
 
-	// Verify outbound TCP/TLS goes through vnet -> local HTTP CONNECT proxy.
-	// Android 16 Cuttlefish includes boringssl / toybox / am; curl or nc works.
 	netCheck := sh("toybox nc -w 5 example.com 80 </dev/null; ip route get 1.1.1.1")
 	t.Logf("netCheck=%q proxyTargets=%v", netCheck, px.targets)
 	if !px.saw("example.com") && !px.saw(":443") && !px.saw(":80") {
@@ -216,7 +211,6 @@ func TestAvoLiveMetalGMSProxy(t *testing.T) {
 	}
 	_ = drv.SetWindowMuted(ctx, dev, false)
 
-	// Verify Adopt rebuilds vnet over the live net.sock after dropping the previous vnet.
 	if p := drv.proc(dev.ID); p != nil && p.net != nil {
 		_ = p.net.Close()
 		_ = p.bridge.Close()

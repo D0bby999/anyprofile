@@ -11,15 +11,12 @@ const groupOrder = ['video', 'social', 'messaging', 'commerce', 'ads', 'freelanc
 type PanelProps = {
   sites: Site[]
   isOn: (id: string) => boolean
-  /** Returns true when the panel should close. */
   onPick: (id: string) => boolean
   onClose: () => void
-  /** Enter on an empty search; without it Enter picks the first platform. */
   onEnterEmpty?: () => void
   className?: string
 }
 
-/** The searchable, grouped list of platforms. */
 function SitePanel({ sites, isOn, onPick, onClose, onEnterEmpty, className = 'sitepanel' }: PanelProps) {
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
@@ -51,7 +48,7 @@ function SitePanel({ sites, isOn, onPick, onClose, onEnterEmpty, className = 'si
       if (!q && onEnterEmpty) onEnterEmpty()
       else if (flat.length) pick(flat[0].id)
     } else if (e.key === 'Escape') {
-      e.stopPropagation() // close the panel, not the dialog around it
+      e.stopPropagation()
       onClose()
     }
   }
@@ -84,7 +81,6 @@ function SitePanel({ sites, isOn, onPick, onClose, onEnterEmpty, className = 'si
 
 type PickerProps = { sites: Site[] }
 
-/** Inline single-platform chooser: a button plus a panel below it (no floating popover). */
 export function SitePicker({ value, onChange, sites }: PickerProps & { value: string; onChange: (id: string) => void }) {
   const [open, setOpen] = useState(false)
   const current = siteById(sites, value)
@@ -100,7 +96,6 @@ export function SitePicker({ value, onChange, sites }: PickerProps & { value: st
   )
 }
 
-/** The chosen platforms as chips, each removable. */
 function SiteChips({ chosen, onRemove }: { chosen: Site[]; onRemove: (id: string) => void }) {
   return (
     <>
@@ -117,7 +112,6 @@ function SiteChips({ chosen, onRemove }: { chosen: Site[]; onRemove: (id: string
   )
 }
 
-/** A modal for choosing several platforms at once; nothing changes until Done. */
 function SitesDialog({ value, sites, onDone, onClose }: PickerProps & { value: string[]; onDone: (ids: string[]) => void; onClose: () => void }) {
   const [draft, setDraft] = useState(() => value.filter((id) => id !== 'other'))
   const toggle = (id: string) => {
@@ -144,9 +138,6 @@ function SitesDialog({ value, sites, onDone, onClose }: PickerProps & { value: s
   )
 }
 
-/** A profile's platforms as chips, with a button that opens the chooser.
- *  Each platform at most once, so one profile never holds two accounts of
- *  the same platform. None means "Other". */
 export function SitesPicker({ value, onChange, sites }: PickerProps & { value: string[]; onChange: (ids: string[]) => void }) {
   const [open, setOpen] = useState(false)
   const btnRef = useRef<HTMLButtonElement>(null)

@@ -57,8 +57,6 @@ func rectsOverlap(a, b vm.WindowState) bool {
 	return a.X < b.X+b.W+railW && b.X < a.X+a.W+railW && a.Y < b.Y+b.H && b.Y < a.Y+a.H
 }
 
-// nextCleanSlotLocked picks the first left-to-right MuMu slot that does not
-// overlap any other currently open or booting phone window.
 func (d *Driver) nextCleanSlotLocked(excludeID string, sw, sh int) (vm.WindowState, bool) {
 	if len(d.views) == 0 {
 		return vm.WindowState{}, false
@@ -137,8 +135,6 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		pos = *forced
 	default:
 		if next, hasOthers := d.nextCleanSlotLocked(dev.ID, effW, effH); hasOthers {
-			// When other phones are already open, snap cleanly into the next free
-			// MuMu slot so windows line up side-by-side instead of piling up.
 			pos = next
 			if ok {
 				pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
@@ -152,8 +148,6 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 			}
 		}
 	}
-	// Reserve this slot immediately under d.mu so concurrent device boots
-	// never claim the same coordinates.
 	d.views[dev.ID] = pos
 	d.mu.Unlock()
 
@@ -281,7 +275,6 @@ func (d *Driver) closeWindow(p *proc) {
 		return
 	}
 	if cmd.Process != nil {
-		// Ask cleanly first so anyprofile-view can hand focus back on the same desktop.
 		terminateProcess(cmd.Process, false)
 		if done != nil {
 			select {
@@ -297,24 +290,20 @@ func (d *Driver) closeWindow(p *proc) {
 	}
 }
 
-// Hide closes the device's viewport window without stopping the VM.
 func (d *Driver) Hide(id string) {
 	if p := d.proc(id); p != nil {
 		d.closeWindow(p)
 	}
 }
 
-// Show opens the device's Metal viewport window after Stop/Headless or close.
 func (d *Driver) Show(ctx context.Context, dev mobile.Device) error {
 	p := d.proc(dev.ID)
 	if p == nil {
 		return errors.New("the device is not running")
 	}
-	// resume is idempotent; always thaw in case anyprofile-view paused the VMM on close.
 	if err := d.Resume(dev.ID); err != nil {
 		return err
 	}
-	// Headless-booted or Doze-idled Android sleeps the display (mWakefulness=Asleep → black frames).
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	_, _ = p.adb.Shell(c, "dumpsys deviceidle unforce >/dev/null 2>&1 || true; settings put system screen_off_timeout 2147483647; svc power stayon true; input keyevent 224; wm dismiss-keyguard")
 	cancel()
@@ -322,7 +311,6 @@ func (d *Driver) Show(ctx context.Context, dev mobile.Device) error {
 	return nil
 }
 
-// Windowed reports whether the device currently has a visible (non-minimized) viewport window.
 func (d *Driver) Windowed(id string) bool {
 	d.mu.Lock()
 	p := d.procs[id]
@@ -335,8 +323,6 @@ func (d *Driver) Windowed(id string) bool {
 	return !ok || !s.Minimized
 }
 
-// SetWindowOnTop stores the always-on-top flag and applies it live via IPC
-// without reopening the window (falling back to reopen on older view binaries).
 func (d *Driver) SetWindowOnTop(ctx context.Context, dev mobile.Device, on bool) error {
 	s, ok := d.loadWindow(dev)
 	if !ok {
@@ -358,7 +344,6 @@ func (d *Driver) SetWindowOnTop(ctx context.Context, dev mobile.Device, on bool)
 	return nil
 }
 
-// WindowOnTop reports the stored always-on-top flag (defaults to false so users pin on demand).
 func (d *Driver) WindowOnTop(dev mobile.Device) bool {
 	s, ok := d.loadWindow(dev)
 	if !ok {
@@ -367,7 +352,6 @@ func (d *Driver) WindowOnTop(dev mobile.Device) bool {
 	return s.OnTop
 }
 
-// SetWindowMuted stores the mute preference and applies it live when running.
 func (d *Driver) SetWindowMuted(ctx context.Context, dev mobile.Device, muted bool) error {
 	s, ok := d.loadWindow(dev)
 	if !ok {
@@ -403,21 +387,17 @@ func (d *Driver) SetWindowMuted(ctx context.Context, dev mobile.Device, muted bo
 	return nil
 }
 
-// SetLocation updates the guest hardware GNSS simulator via control.sock.
 func (d *Driver) SetLocation(ctx context.Context, id string, lat, lon float64) {
 	if p := d.proc(id); p != nil {
 		_, _ = sendControl(ctx, p.ctrlSock, "location "+strconv.FormatFloat(lat, 'f', 6, 64)+" "+strconv.FormatFloat(lon, 'f', 6, 64))
 	}
 }
 
-// WindowMuted reports the stored mute preference.
 func (d *Driver) WindowMuted(dev mobile.Device) bool {
 	s, _ := d.loadWindow(dev)
 	return s.Muted
 }
 
-// ArrangeWindows repositions every open anyprofile-view window in devs.
-// When view.sock IPC is connected, windows move in a single frame with zero flicker.
 func (d *Driver) ArrangeWindows(ctx context.Context, layout string, devs []mobile.Device) int {
 	a, ok := vm.ScreenWorkArea()
 	if !ok {

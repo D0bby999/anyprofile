@@ -13,16 +13,12 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// Tab is one page of the browser as the agent sees it. ID is a short prefix of
-// the target id; any unambiguous prefix of 4 or more characters works.
 type Tab struct {
 	ID      string `json:"id"`
 	URL     string `json:"url"`
 	Title   string `json:"title"`
 	Current bool   `json:"current"`
-	// Dialog says what a browser dialog (alert, confirm, "Leave site?") of
-	// this tab showed during the call, and what was answered.
-	Dialog string `json:"dialog,omitempty"`
+	Dialog  string `json:"dialog,omitempty"`
 }
 
 type targetInfo struct {
@@ -41,8 +37,6 @@ func short(targetID string) string {
 	return targetID
 }
 
-// pages lists the page targets, leaving out the fingerprint check's own page
-// (a .invalid host).
 func (b *Browser) pages(ctx context.Context) ([]targetInfo, error) {
 	var r struct {
 		TargetInfos []targetInfo `json:"targetInfos"`
@@ -63,7 +57,6 @@ func (b *Browser) pages(ctx context.Context) ([]targetInfo, error) {
 	return out, nil
 }
 
-// Tabs lists the tabs, marking the one tools use when no tab is given.
 func (b *Browser) Tabs(ctx context.Context) ([]Tab, error) {
 	b.touch()
 	ps, err := b.pages(ctx)
@@ -78,7 +71,6 @@ func (b *Browser) Tabs(ctx context.Context) ([]Tab, error) {
 		known = known || p.TargetID == cur
 	}
 	if !known && len(ps) > 0 {
-		// Nothing used yet: name the tab tools would pick (the one on screen).
 		if t, err := b.tab(ctx, ""); err == nil {
 			cur = t.targetID
 		}
@@ -90,8 +82,6 @@ func (b *Browser) Tabs(ctx context.Context) ([]Tab, error) {
 	return out, nil
 }
 
-// tab finds the tab a tool works on and attaches to it: the one asked for, else
-// the one used last, else the one on screen, else the first.
 func (b *Browser) tab(ctx context.Context, id string) (*tab, error) {
 	b.touch()
 	ps, err := b.pages(ctx)
@@ -153,7 +143,6 @@ func (b *Browser) tab(ctx context.Context, id string) (*tab, error) {
 	return t, nil
 }
 
-// forget drops tabs that closed without a detach event reaching us.
 func (b *Browser) forget(ps []targetInfo) {
 	live := map[string]bool{}
 	for _, p := range ps {
@@ -168,7 +157,6 @@ func (b *Browser) forget(ps []targetInfo) {
 	}
 }
 
-// attach opens a flat session to the page and starts its network log.
 func (b *Browser) attach(ctx context.Context, targetID string) (*tab, error) {
 	b.mu.Lock()
 	t := b.tabs[targetID]
@@ -186,10 +174,6 @@ func (b *Browser) attach(ctx context.Context, targetID string) (*tab, error) {
 	b.mu.Lock()
 	b.tabs[targetID] = t
 	b.mu.Unlock()
-	// Network events start the log. Page reports browser dialogs, which
-	// otherwise block the page and every call after them; like Network it
-	// leaves nothing a page script can see. Log.enable reports browser/security
-	// console entries without enabling Runtime (which pages can detect).
 	if err := b.call(ctx, t.session, "Network.enable", map[string]any{}, nil); err != nil {
 		return nil, err
 	}
@@ -200,10 +184,6 @@ func (b *Browser) attach(ctx context.Context, targetID string) (*tab, error) {
 	return t, nil
 }
 
-// activate makes sure the tab is the one its window shows, so input and
-// screenshots reach it. A shown tab is left alone: activating it would pull
-// the browser in front of the app the user is working in. A covered window
-// still counts as shown (--disable-backgrounding-occluded-windows).
 func (b *Browser) activate(ctx context.Context, t *tab) error {
 	var state string
 	if b.evalJSON(ctx, t, "document.visibilityState", &state) == nil && state == "visible" {
@@ -226,9 +206,6 @@ func (b *Browser) activate(ctx context.Context, t *tab) error {
 	return nil
 }
 
-// OpenTab opens url in a new tab of the browser's window, as a person would;
-// it becomes the current tab. A window of its own looked like a second
-// browser and stayed open after the agent was done.
 func (b *Browser) OpenTab(ctx context.Context, rawURL string) (Tab, error) {
 	b.touch()
 	if err := checkURL(rawURL); err != nil {
@@ -237,10 +214,6 @@ func (b *Browser) OpenTab(ctx context.Context, rawURL string) (Tab, error) {
 	var r struct {
 		TargetID string `json:"targetId"`
 	}
-	// Blank first, so the network log is on before the page's own request,
-	// and the wait follows that page rather than the blank one. Open in the
-	// background so creating a tab never pulls Chromium in front of the user's
-	// current app; if Chromium still nudges focus, Behind returns it async.
 	after := func() {}
 	if b.hub.Behind != nil {
 		after = b.hub.Behind(b.profileID)
@@ -260,7 +233,6 @@ func (b *Browser) OpenTab(ctx context.Context, rawURL string) (Tab, error) {
 	return b.goTo(ctx, t, rawURL)
 }
 
-// CloseTab closes a tab; the browser stays open.
 func (b *Browser) CloseTab(ctx context.Context, id string) error {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -286,8 +258,6 @@ func checkURL(raw string) error {
 	return nil
 }
 
-// Navigate goes to url, or does action: "back", "forward" or "reload". It
-// waits up to 30 s for the page to load.
 func (b *Browser) Navigate(ctx context.Context, id, rawURL, action string) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -326,12 +296,11 @@ func (b *Browser) Navigate(ctx context.Context, id, rawURL, action string) (Tab,
 	default:
 		return Tab{}, apperr.New("agent_navigate", "give a url, or action back, forward or reload")
 	}
-	time.Sleep(300 * time.Millisecond) // let the old document go first
+	time.Sleep(300 * time.Millisecond)
 	b.waitLoaded(ctx, t, "")
 	return b.describe(ctx, t), nil
 }
 
-// goTo loads rawURL in the tab and waits for that document.
 func (b *Browser) goTo(ctx context.Context, t *tab, rawURL string) (Tab, error) {
 	var r struct {
 		LoaderID  string `json:"loaderId"`
@@ -346,7 +315,7 @@ func (b *Browser) goTo(ctx context.Context, t *tab, rawURL string) (Tab, error) 
 	b.mu.Lock()
 	stayed := t.stayed
 	b.mu.Unlock()
-	if stayed { // "Leave site?" answered Stay: describe says so
+	if stayed {
 		return b.describe(ctx, t), nil
 	}
 	if r.ErrorText != "" {
@@ -372,8 +341,6 @@ func (b *Browser) mainFrame(ctx context.Context, t *tab) (frame, error) {
 	return r.FrameTree.Frame, err
 }
 
-// waitLoaded polls until the document (of loader, when given) is complete, at
-// most 30 s; a page that keeps loading is left as it is.
 func (b *Browser) waitLoaded(ctx context.Context, t *tab, loader string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -406,8 +373,6 @@ func (b *Browser) describe(ctx context.Context, t *tab) Tab {
 	return Tab{ID: short(t.targetID), URL: v.URL, Title: v.Title, Current: true, Dialog: note}
 }
 
-// world returns the isolated world of the tab's current document, making one
-// when the document changed. Scripts of the page cannot see it.
 func (b *Browser) world(ctx context.Context, t *tab) (int, error) {
 	f, err := b.mainFrame(ctx, t)
 	if err != nil {
@@ -444,7 +409,6 @@ type evalReply struct {
 	} `json:"exceptionDetails"`
 }
 
-// evalJSON runs expr in the isolated world and decodes its value into out.
 func (b *Browser) evalJSON(ctx context.Context, t *tab, expr string, out any) error {
 	for try := 0; try < 2; try++ {
 		id, err := b.world(ctx, t)
@@ -456,7 +420,6 @@ func (b *Browser) evalJSON(ctx context.Context, t *tab, expr string, out any) er
 			"expression": expr, "contextId": id, "returnByValue": true, "awaitPromise": true,
 		}, &r)
 		if err != nil && strings.Contains(err.Error(), "context") && try == 0 {
-			// The world went with a same-loader reload; make a new one.
 			b.mu.Lock()
 			t.worldID = 0
 			b.mu.Unlock()
@@ -476,8 +439,6 @@ func (b *Browser) evalJSON(ctx context.Context, t *tab, expr string, out any) er
 	return fmt.Errorf("page script: no context")
 }
 
-// WaitForNetworkIdle waits until the tab has no in-flight network requests for
-// at least quiet (default 500ms), up to timeout.
 func (b *Browser) WaitForNetworkIdle(ctx context.Context, id string, quiet, timeout time.Duration) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {
@@ -504,8 +465,6 @@ func (b *Browser) WaitForNetworkIdle(ctx context.Context, id string, quiet, time
 	}
 }
 
-// WaitFor waits until text shows on the page (or, with gone, until it is no
-// longer there), or until the address contains urlPart; at most timeout.
 func (b *Browser) WaitFor(ctx context.Context, id, text string, gone bool, urlPart string, timeout time.Duration) (Tab, error) {
 	t, err := b.tab(ctx, id)
 	if err != nil {

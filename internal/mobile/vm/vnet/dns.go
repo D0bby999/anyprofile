@@ -19,10 +19,6 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 )
 
-// The VM asks the gateway (DHCP hands it out as the DNS server). Each query
-// goes, as wire bytes, to a public resolver through Dial: DNS over HTTPS on
-// 443 first, since many HTTP proxies only CONNECT to 80 and 443, then DNS
-// over TCP on 53. The host's own resolver is never asked.
 const (
 	dohURL       = "https://1.1.1.1/dns-query"
 	dohHost      = "cloudflare-dns.com"
@@ -48,7 +44,6 @@ func newResolver(dial Dialer) *resolver {
 	return &resolver{dial: dial, client: &http.Client{Transport: tr, Timeout: queryTimeout}}
 }
 
-// exchange answers one DNS message.
 func (r *resolver) exchange(ctx context.Context, q []byte) ([]byte, error) {
 	ans, err := r.doh(ctx, q)
 	if err == nil {
@@ -94,7 +89,6 @@ func (r *resolver) overTCP(ctx context.Context, q []byte) ([]byte, error) {
 	return tcpExchange(c, q)
 }
 
-// tcpExchange writes q with DNS-over-TCP framing and reads one framed answer.
 func tcpExchange(c io.ReadWriter, q []byte) ([]byte, error) {
 	if len(q) > maxDNSMsg {
 		return nil, errors.New("dns message too long")
@@ -114,12 +108,10 @@ func tcpExchange(c io.ReadWriter, q []byte) ([]byte, error) {
 	return ans, err
 }
 
-// dnsTLS replaces the DoH client's TLS settings; tests use it.
 func (n *Network) dnsTLS(c *tls.Config) {
 	n.dns.client.Transport.(*http.Transport).TLSClientConfig = c
 }
 
-// serveDNS answers on the gateway's port 53, UDP and TCP.
 func (n *Network) serveDNS() error {
 	r := newResolver(n.dial)
 	n.dns = r

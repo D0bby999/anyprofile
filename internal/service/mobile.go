@@ -24,10 +24,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// Mobile devices are an AnyProfile Pro feature: creating and opening one
-// needs a paid-up key. Listing, editing, backing up and deleting do not, so
-// a lapsed subscription never holds a device's data hostage.
-
 const (
 	defaultMobileRAMMB = 4096
 	defaultMobileCPUs  = 3
@@ -40,41 +36,34 @@ const (
 	maxScreenH         = 3200
 	minDensity         = 160
 	maxDensity         = 480
-	// mobileDiskNeed is the minimum free disk space before creating a mobile
-	// device: a real Android 16 VM quickly grows to 5-7 GB after setup and apps.
-	mobileDiskNeed = 6 << 30
+	mobileDiskNeed     = 6 << 30
 )
 
 var mobileFreeBytes = mobile.FreeBytes
 
-// MobileEngineChoice describes one selectable mobile engine on this computer
-// (for example AnyMobile WHPX and LDPlayer 9 on Windows).
 type MobileEngineChoice struct {
-	Driver      string                `json:"driver"`      // "avo" or "ldplayer"
-	Kind        string                `json:"kind"`        // "builtin" or "external"
-	Default     bool                  `json:"default"`     // used for newly created devices
-	Ready       bool                  `json:"ready"`       // installed and usable now
-	DeviceCount int                   `json:"deviceCount"` // existing devices bound to this driver
+	Driver      string                `json:"driver"`
+	Kind        string                `json:"kind"`
+	Default     bool                  `json:"default"`
+	Ready       bool                  `json:"ready"`
+	DeviceCount int                   `json:"deviceCount"`
 	Reason      string                `json:"reason,omitempty"`
 	Message     string                `json:"message,omitempty"`
 	Install     *mobile.InstallStatus `json:"install,omitempty"`
 }
 
-// MobileAvailability tells the UI what stands between the user and a device.
 type MobileAvailability struct {
-	// Install is set when the driver downloads what it runs on (macOS / Windows WHPX).
 	Install   *mobile.InstallStatus  `json:"install"`
 	Engines   []mobile.InstallStatus `json:"engines"`
 	Choices   []MobileEngineChoice   `json:"choices,omitempty"`
-	Supported bool                   `json:"supported"` // this OS has a driver
-	Driver    string                 `json:"driver"`    // active default: "avo" or "ldplayer"
-	Pro       bool                   `json:"pro"`       // a paid-up AnyProfile Pro key
-	Ready     bool                   `json:"ready"`     // the driver can create and open devices
-	Reason    string                 `json:"reason"`    // apperr code when not ready, like "ldplayer_missing"
+	Supported bool                   `json:"supported"`
+	Driver    string                 `json:"driver"`
+	Pro       bool                   `json:"pro"`
+	Ready     bool                   `json:"ready"`
+	Reason    string                 `json:"reason"`
 	Message   string                 `json:"message"`
 }
 
-// MobileRow is a device with its live state.
 type MobileRow struct {
 	store.MobileDevice
 	State         mobile.State `json:"state"`
@@ -84,35 +73,28 @@ type MobileRow struct {
 	AFKBackground bool         `json:"afkBackground,omitempty"`
 }
 
-// MobileInput is what the user sets on a device.
 type MobileInput struct {
 	Name             string   `json:"name"`
-	ProxyID          string   `json:"proxyId"` // AutoProxy picks the oldest free sticky proxy
-	RAMMB            int      `json:"ramMb"`   // 0: the preset's default
-	CPUs             int      `json:"cpus"`    // 0: the preset's default
-	Preset           string   `json:"preset"`  // automation, balanced or interactive
-	ScreenW          int      `json:"screenW"` // 0: the preset's default
+	ProxyID          string   `json:"proxyId"`
+	RAMMB            int      `json:"ramMb"`
+	CPUs             int      `json:"cpus"`
+	Preset           string   `json:"preset"`
+	ScreenW          int      `json:"screenW"`
 	ScreenH          int      `json:"screenH"`
 	Density          int      `json:"density"`
-	WithGMS          *bool    `json:"withGms,omitempty"`          // nil: true for balanced/interactive, false for automation
-	IdentityTemplate string   `json:"identityTemplate,omitempty"` // "", "pixel8", "pixel9", "s24", "oneplus12"
+	WithGMS          *bool    `json:"withGms,omitempty"`
+	IdentityTemplate string   `json:"identityTemplate,omitempty"`
 	Notes            string   `json:"notes"`
 	Tags             []string `json:"tags"`
 	Pinned           bool     `json:"pinned"`
 }
 
-// MobileStart is what opening a device found worth telling.
 type MobileStart struct {
-	// Warning is "ram_tight" when more devices run than this computer's
-	// memory comfortably holds; the device opened anyway.
 	Warning string `json:"warning"`
 }
 
 var errMobileUnsupported = apperr.New("mobile_unsupported", "mobile devices are not available on this computer yet")
 
-// mobileAllowed is the Pro gate. A signed certificate is authoritative; the
-// old unsigned pro_state is only a migration fallback on computers that have
-// not reached the v2 server yet. It never calls the server.
 func (s *Service) mobileAllowed() error {
 	if cert, err := s.verifiedCert(); err == nil {
 		if cert.Allowed(s.now()) && cert.Has("mobile") {
@@ -198,12 +180,8 @@ func codeOf(err error) string {
 	return "mobile_unavailable"
 }
 
-// imageDiskNeed is the room installing the image takes: the 1.1 GB zip and
-// the 2.3 GB it unpacks to, both on disk for a moment.
 const imageDiskNeed = 4 << 30
 
-// OfferMobileRuntime hands the mobile driver the runtimes the last Pro check
-// offered (none without Pro), as releases it can install.
 func (s *Service) OfferMobileRuntime() {
 	if s.Mobile == nil {
 		return
@@ -224,9 +202,6 @@ func (s *Service) OfferMobileRuntime() {
 	}
 }
 
-// MobileRuntimeSourceURL links to the complete source of the AnyMobile runtime
-// Pro offers (QEMU, its libraries, the patches and build scripts), as the GPL
-// asks; the link is fresh from the license server.
 func (s *Service) MobileRuntimeSourceURL(ctx context.Context) (string, error) {
 	if err := s.mobileAllowed(); err != nil {
 		return "", err
@@ -242,9 +217,6 @@ func (s *Service) MobileRuntimeSourceURL(ctx context.Context) (string, error) {
 	return "", apperr.New("anymobile_runtime_unavailable", "the Mobile runtime is not published for this computer yet")
 }
 
-// InstallMobileRuntime downloads the VM runtime and the Android image (macOS).
-// It is part of Pro, as the devices are: the runtime comes from the license
-// server, asked again first because its links last minutes.
 func (s *Service) InstallMobileRuntime(ctx context.Context, progress func(engine string, done, total int64)) error {
 	if err := s.mobileAllowed(); err != nil {
 		return err
@@ -285,8 +257,6 @@ func (s *Service) installMobile(ctx context.Context, in mobile.Installer, progre
 	return nil
 }
 
-// mobileReady is the gate for creating and opening: Pro, a driver, and the
-// driver ready.
 func (s *Service) mobileReady() error {
 	if err := s.mobileAllowed(); err != nil {
 		return err
@@ -337,7 +307,6 @@ var mobilePresets = map[string]mobilePreset{
 	"interactive": {4096, 6, 780, 1688, 320},
 }
 
-// checkMobileInput fills the defaults and refuses what a device cannot have.
 func checkMobileInput(in *MobileInput) error {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" {
@@ -398,8 +367,6 @@ func (s *Service) supportsMobileDriver(name string) bool {
 
 const mobileEngineSettingKey = "mobile_engine_default"
 
-// RestoreMobileEngineDefault reapplies the user's saved Windows mobile engine
-// choice ("avo" or "ldplayer") when a MultiDriver is active.
 func (s *Service) RestoreMobileEngineDefault() {
 	if s.Mobile == nil {
 		return
@@ -415,8 +382,6 @@ func (s *Service) RestoreMobileEngineDefault() {
 	_ = multi.SetDefaultDriver(saved)
 }
 
-// SetMobileEngine selects the default mobile engine for newly created devices.
-// Existing devices stay bound to the engine that created them.
 func (s *Service) SetMobileEngine(name string) error {
 	if s.Mobile == nil {
 		return errMobileUnsupported
@@ -442,7 +407,6 @@ func (s *Service) upgradeMobileDriver(d *store.MobileDevice) {
 	if s.Mobile == nil || d.Platform != runtime.GOOS {
 		return
 	}
-	// MultiDriver keeps each existing device on the engine that created it.
 	if _, isMulti := s.Mobile.Driver().(mobile.MultiDriver); !isMulti {
 		cur := s.Mobile.Driver().Name()
 		if d.Driver != cur && s.supportsMobileDriver(d.Driver) {
@@ -464,8 +428,6 @@ func resolveWithGMS(in MobileInput) bool {
 	return in.Preset != "automation"
 }
 
-// CreateMobileDevice records the device, then has the driver make it; the
-// first boot can take minutes. A device the driver could not make is removed.
 func (s *Service) CreateMobileDevice(ctx context.Context, in MobileInput) (store.MobileDevice, error) {
 	if err := checkMobileInput(&in); err != nil {
 		return store.MobileDevice{}, err
@@ -484,7 +446,6 @@ func (s *Service) CreateMobileDevice(ctx context.Context, in MobileInput) (store
 		in.ProxyID = id
 	}
 	if in.ProxyID != "" {
-		// The same checks as opening, so a device is not made for a proxy it cannot use.
 		if _, err := s.proxyNetwork(ctx, in.ProxyID); err != nil {
 			return store.MobileDevice{}, err
 		}
@@ -521,8 +482,6 @@ func (s *Service) CreateMobileDevice(ctx context.Context, in MobileInput) (store
 	return d, nil
 }
 
-// UpdateMobileDevice saves the editable fields. Hardware, screen, identity and
-// proxy change only while the device is stopped.
 func (s *Service) UpdateMobileDevice(ctx context.Context, id string, in MobileInput) error {
 	if err := checkMobileInput(&in); err != nil {
 		return err
@@ -577,10 +536,8 @@ func (s *Service) UpdateMobileDevice(ctx context.Context, id string, in MobileIn
 	return nil
 }
 
-// mobileFastStartKey stores whether Stop saves the RAM state for a fast thaw.
 const mobileFastStartKey = "mobile_fast_start"
 
-// MobileFastStart reports the setting; unset means on.
 func (s *Service) MobileFastStart() (bool, error) {
 	v, err := s.Store.GetSetting(mobileFastStartKey)
 	if err != nil {
@@ -589,8 +546,6 @@ func (s *Service) MobileFastStart() (bool, error) {
 	return v != "0", nil
 }
 
-// SetMobileFastStart stores the setting and applies it to the driver. Turning
-// it off deletes the saved states, since they are ~2.5 GB each.
 func (s *Service) SetMobileFastStart(on bool) error {
 	v := "0"
 	if on {
@@ -619,12 +574,8 @@ func (s *Service) applyMobileFastStart() {
 	p.SetFastStart(on)
 }
 
-// mobileIdlePause is how long a device may sit untouched before its vCPUs are
-// frozen. An agent resets it on every tool call; the guest keeps its RAM and
-// its apps, so Resume is a thaw (~60 ms), not a boot.
 const mobileIdlePause = 2 * time.Minute
 
-// scheduleMobilePause (re)arms the idle freeze for a headless device.
 func (s *Service) scheduleMobilePause(id string) {
 	if s.Mobile == nil || s.MobileKeepAlive(id) {
 		return
@@ -646,8 +597,6 @@ func (s *Service) scheduleMobilePause(id string) {
 			return
 		}
 		if p.Windowed(id) || s.mobileRecording(id) {
-			// A window is open or the screen is being recorded: check again
-			// next round. Once both end, the device can freeze.
 			s.scheduleMobilePause(id)
 			return
 		}
@@ -659,8 +608,6 @@ func (s *Service) scheduleMobilePause(id string) {
 	})
 }
 
-// forgetMobilePause stops a pending freeze; a stopped device has nothing to
-// freeze. It does not resume: the driver does that before a clean stop.
 func (s *Service) forgetMobilePause(id string) {
 	s.pauseMu.Lock()
 	defer s.pauseMu.Unlock()
@@ -670,7 +617,6 @@ func (s *Service) forgetMobilePause(id string) {
 	}
 }
 
-// resumeMobile thaws a paused device before an action that talks to it.
 func (s *Service) resumeMobile(id string) error {
 	if s.Mobile == nil {
 		return nil
@@ -685,8 +631,6 @@ func (s *Service) mobileRunning(id string) bool {
 	return s.Mobile != nil && s.Mobile.Info(id).State != mobile.Stopped
 }
 
-// liveMobile is a device that may be driven here: not trashed, made on this OS
-// by this computer's driver.
 func (s *Service) liveMobile(id string) (store.MobileDevice, error) {
 	d, err := s.Store.GetMobileDevice(id)
 	if err != nil {
@@ -702,14 +646,10 @@ func (s *Service) liveMobile(id string) (store.MobileDevice, error) {
 	return d, nil
 }
 
-// StartMobileDevice opens a device with its proxy, timezone and language,
-// measured again on every open so a changed exit is followed.
 func (s *Service) StartMobileDevice(ctx context.Context, id string) (MobileStart, error) {
 	return s.startMobile(ctx, id, false, false)
 }
 
-// StartMobileDeviceHeadless opens a device for an agent or script: no scrcpy
-// window, everything else is the same as the user's Open button.
 func (s *Service) StartMobileDeviceHeadless(ctx context.Context, id string) (MobileStart, error) {
 	return s.startMobile(ctx, id, true, false)
 }
@@ -853,9 +793,6 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 	return res, nil
 }
 
-// ResetMobileDevice returns a device to a clean state. soft clears the data
-// of third-party apps on a running device; hard stops it, restores the clean
-// disks saved when it was made, and leaves it stopped.
 func (s *Service) ResetMobileDevice(ctx context.Context, id, mode string) error {
 	if mode != "soft" && mode != "hard" {
 		return mobile.ErrBadReset
@@ -891,7 +828,6 @@ func (s *Service) ResetMobileDevice(ctx context.Context, id, mode string) error 
 	return nil
 }
 
-// MobileMetrics returns what this app run measured for a device.
 func (s *Service) MobileMetrics(id string) (mobile.Metrics, error) {
 	if s.Mobile == nil {
 		return mobile.Metrics{}, errMobileUnsupported
@@ -910,7 +846,6 @@ func (s *Service) MobileMetrics(id string) (mobile.Metrics, error) {
 	return out, nil
 }
 
-// forgetControl closes a cached agent handle when its device stops.
 func (s *Service) forgetControl(id string) {
 	s.ctlMu.Lock()
 	defer s.ctlMu.Unlock()
@@ -920,7 +855,6 @@ func (s *Service) forgetControl(id string) {
 	}
 }
 
-// androidLocale is the exit's first language, like "ja-JP".
 func androidLocale(n exitNetwork) string {
 	if len(n.Languages) > 0 {
 		return n.Languages[0]
@@ -928,7 +862,6 @@ func androidLocale(n exitNetwork) string {
 	return n.UILocale
 }
 
-// mobileSlots is how many devices this much memory runs without swapping hard.
 func mobileSlots(ram int64) int {
 	switch gib := ram >> 30; {
 	case gib <= 8:
@@ -942,7 +875,6 @@ func mobileSlots(ram int64) int {
 	}
 }
 
-// ramTight is true when one more device exceeds mobileSlots.
 func (s *Service) ramTight() (bool, error) {
 	ram, err := mobile.TotalRAM()
 	if err != nil {
@@ -967,15 +899,12 @@ func (s *Service) StopMobileDevice(ctx context.Context, id string) error {
 	}
 	s.forgetControl(id)
 	s.recMu.Lock()
-	delete(s.recordings, id) // the recording died with the device
+	delete(s.recordings, id)
 	s.recMu.Unlock()
 	s.notify("mobile")
 	return nil
 }
 
-// MobilePreviewFrame returns the screen as base64 JPEG for the in-app viewer.
-// It is a preview (about 2-3 frames a second, depending on the device), not
-// the smooth scrcpy window.
 func (s *Service) MobilePreviewFrame(ctx context.Context, id string) (string, error) {
 	c, err := s.MobileControl(id)
 	if err != nil {
@@ -988,8 +917,6 @@ func (s *Service) MobilePreviewFrame(ctx context.Context, id string) (string, er
 	return base64.StdEncoding.EncodeToString(img), nil
 }
 
-// TapMobileDevice taps a point in the device's screen space, mirroring to
-// synchronized followers and recording into an active macro when enabled.
 func (s *Service) TapMobileDevice(ctx context.Context, id string, x, y int) error {
 	c, err := s.MobileControl(id)
 	if err != nil {
@@ -1002,7 +929,6 @@ func (s *Service) TapMobileDevice(ctx context.Context, id string, x, y int) erro
 	return nil
 }
 
-// PressMobileKey presses home, back, recents, volume_up or volume_down.
 func (s *Service) PressMobileKey(ctx context.Context, id, key string) error {
 	c, err := s.MobileControl(id)
 	if err != nil {
@@ -1015,8 +941,6 @@ func (s *Service) PressMobileKey(ctx context.Context, id, key string) error {
 	return nil
 }
 
-// ScreenshotMobileDevice saves a JPEG of the Android screen under
-// ~/Pictures/AnyProfile and opens it.
 func (s *Service) ScreenshotMobileDevice(ctx context.Context, id string) (string, error) {
 	c, err := s.MobileControl(id)
 	if err != nil {
@@ -1047,7 +971,6 @@ func (s *Service) ScreenshotMobileDevice(ctx context.Context, id string) (string
 	return path, nil
 }
 
-// MobileWindowOnTop reports the stored always-on-top flag.
 func (s *Service) MobileWindowOnTop(id string) (bool, error) {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -1062,7 +985,6 @@ func (s *Service) MobileWindowOnTop(id string) (bool, error) {
 	return w.WindowOnTop(mobileDevice(d)), nil
 }
 
-// SetMobileWindowOnTop stores the flag and reopens the window when one is open.
 func (s *Service) SetMobileWindowOnTop(ctx context.Context, id string, on bool) error {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -1077,7 +999,6 @@ func (s *Service) SetMobileWindowOnTop(ctx context.Context, id string, on bool) 
 	return w.SetWindowOnTop(ctx, mobileDevice(d), on)
 }
 
-// MobileWindowMuted reports whether the device's scrcpy window audio is muted.
 func (s *Service) MobileWindowMuted(id string) (bool, error) {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -1092,7 +1013,6 @@ func (s *Service) MobileWindowMuted(id string) (bool, error) {
 	return w.WindowMuted(mobileDevice(d)), nil
 }
 
-// SetMobileWindowMuted stores the mute flag and reopens an open scrcpy window.
 func (s *Service) SetMobileWindowMuted(ctx context.Context, id string, muted bool) error {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -1112,8 +1032,6 @@ var allowedMediaExts = map[string]bool{
 	".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".heic": true,
 }
 
-// PushMobileMedia pushes photos or videos into /sdcard/DCIM/Camera/ and triggers
-// Android's media scanner so TikTok, YouTube Shorts and Gallery see them immediately.
 func (s *Service) PushMobileMedia(ctx context.Context, id string, paths []string) (int, error) {
 	for _, p := range paths {
 		ext := strings.ToLower(filepath.Ext(p))
@@ -1152,7 +1070,6 @@ func safeFileName(s string) string {
 	return s
 }
 
-// openPath shows a saved file in the OS default app.
 func openPath(path string) {
 	switch runtime.GOOS {
 	case "darwin":
@@ -1162,7 +1079,6 @@ func openPath(path string) {
 	}
 }
 
-// ShowMobileDevice opens a running device's window again.
 func (s *Service) ShowMobileDevice(ctx context.Context, id string) error {
 	return s.showMobileDeviceWithTitle(ctx, id, "", false)
 }
@@ -1197,9 +1113,6 @@ func (s *Service) showMobileDeviceWithTitle(ctx context.Context, id, title strin
 	return nil
 }
 
-// InstallMobileApps installs APK or split bundle (.apks, .xapk, .apkm) files
-// from this computer on a running device, in order, and stops at the first
-// that fails.
 func (s *Service) InstallMobileApps(ctx context.Context, id string, apks []string) (int, error) {
 	for _, f := range apks {
 		if !control.IsAppPackage(f) {
@@ -1210,7 +1123,6 @@ func (s *Service) InstallMobileApps(ctx context.Context, id string, apks []strin
 	if err != nil {
 		return 0, err
 	}
-	// An install can outlive the idle window; do not freeze it halfway.
 	s.forgetMobilePause(id)
 	defer s.scheduleMobilePause(id)
 	for i, f := range apks {
@@ -1228,8 +1140,6 @@ func (s *Service) InstallMobileApps(ctx context.Context, id string, apks []strin
 	return len(apks), nil
 }
 
-// InstallMobileAurora downloads Aurora Store from F-Droid, checks its SHA-256,
-// and installs and opens it on a running device.
 func (s *Service) InstallMobileAurora(ctx context.Context, id string) error {
 	c, err := s.MobileControl(id)
 	if err != nil {
@@ -1243,8 +1153,6 @@ func (s *Service) InstallMobileAurora(ctx context.Context, id string) error {
 	return nil
 }
 
-// MobileControl is the agent's handle on a running device; it keeps the
-// device's refs between calls.
 func (s *Service) MobileControl(id string) (*control.Device, error) {
 	if s.Mobile == nil {
 		return nil, errMobileUnsupported
@@ -1289,8 +1197,6 @@ func (s *Service) MobileControl(id string) (*control.Device, error) {
 	return c, nil
 }
 
-// StopAllMobile closes every running device, in parallel, when the app quits:
-// a VM's network lives in this process.
 func (s *Service) StopAllMobile(ctx context.Context) {
 	if s.Mobile == nil {
 		return
@@ -1311,7 +1217,6 @@ func (s *Service) StopAllMobile(ctx context.Context) {
 	wg.Wait()
 }
 
-// TrashMobileDevice closes the device and moves it to the trash.
 func (s *Service) TrashMobileDevice(ctx context.Context, id string) error {
 	if err := s.StopMobileDevice(ctx, id); err != nil {
 		return err
@@ -1319,7 +1224,6 @@ func (s *Service) TrashMobileDevice(ctx context.Context, id string) error {
 	if err := s.Store.TrashMobileDevice(id); err != nil {
 		return err
 	}
-	// A saved RAM state is ~2.5 GB; the disks stay, so a restored device just cold-boots.
 	if d, err := s.Store.GetMobileDevice(id); err == nil && s.Mobile != nil && d.Platform == runtime.GOOS && s.supportsMobileDriver(d.Driver) {
 		if r, ok := s.Mobile.Driver().(interface{ DropRAM(mobile.Device) }); ok {
 			r.DropRAM(mobileDevice(d))
@@ -1337,9 +1241,6 @@ func (s *Service) RestoreMobileDevice(id string) error {
 	return nil
 }
 
-// PurgeMobileDevice deletes a trashed device for good: the driver's copy,
-// its folder, its backup and its row. A device made on another OS only
-// loses its row and folders here.
 func (s *Service) PurgeMobileDevice(ctx context.Context, id string) error {
 	d, err := s.Store.GetMobileDevice(id)
 	if err != nil {
@@ -1354,7 +1255,7 @@ func (s *Service) PurgeMobileDevice(ctx context.Context, id string) error {
 		}
 		err := s.Mobile.Busy(id, mobile.Working, func() error {
 			if d.DriverRef == "" {
-				return nil // never made
+				return nil
 			}
 			return s.Mobile.Driver().Delete(ctx, mobileDevice(d))
 		})
@@ -1374,8 +1275,6 @@ func (s *Service) PurgeMobileDevice(ctx context.Context, id string) error {
 	return nil
 }
 
-// BackupMobileDevice copies a stopped device into its backup folder,
-// replacing the previous backup only once the new one is complete.
 func (s *Service) BackupMobileDevice(ctx context.Context, id string) error {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -1412,7 +1311,6 @@ func (s *Service) BackupMobileDevice(ctx context.Context, id string) error {
 	return nil
 }
 
-// RestoreMobileBackup puts a stopped device back as it was at its last backup.
 func (s *Service) RestoreMobileBackup(ctx context.Context, id string) error {
 	d, err := s.liveMobile(id)
 	if err != nil {
@@ -1435,8 +1333,6 @@ func (s *Service) RestoreMobileBackup(ctx context.Context, id string) error {
 	return nil
 }
 
-// AdoptMobileDevices takes back the devices that outlived the app, with
-// their proxies, at startup.
 func (s *Service) AdoptMobileDevices(ctx context.Context) {
 	if s.Mobile == nil {
 		return
@@ -1456,7 +1352,6 @@ func (s *Service) AdoptMobileDevices(ctx context.Context) {
 		if d.ProxyID != "" {
 			up, err := s.proxyUpstream(d.ProxyID)
 			if err != nil {
-				// Without its proxy the device must not be adopted onto a direct route.
 				s.Log.Warn("mobile device proxy", "device", d.ID, "err", err)
 				continue
 			}
@@ -1472,7 +1367,6 @@ func (s *Service) AdoptMobileDevices(ctx context.Context) {
 	}
 }
 
-// mobileUsesProxy is the name of a running device that goes through proxyID.
 func (s *Service) mobileUsesProxy(proxyID string) (string, error) {
 	if s.Mobile == nil {
 		return "", nil
@@ -1584,10 +1478,6 @@ func avoProfileToIdentity(seed string, p avoProfileFile) (vm.Identity, bool) {
 	return vm.IdentityFromProfile(seed, p.ID, p.Properties, board, platform, hardware, glVendor, glRenderer)
 }
 
-// pickMobileIdentity chooses an identity for a mobile device. Explicit
-// templates are honoured; automatic selection draws from installed AVO device
-// profiles (falling back to built-in templates) and avoids models already used
-// by other devices so new phones do not repeat the same model.
 func (s *Service) pickMobileIdentity(seed, template, excludeDeviceID string) vm.Identity {
 	tpl := strings.TrimSpace(template)
 	if tpl == "auto" {

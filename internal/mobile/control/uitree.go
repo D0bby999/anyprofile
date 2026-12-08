@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// Rect is a node's bounds on screen, in pixels.
 type Rect struct{ X1, Y1, X2, Y2 int }
 
 func (r Rect) Center() (int, int) { return (r.X1 + r.X2) / 2, (r.Y1 + r.Y2) / 2 }
@@ -54,7 +53,6 @@ func parseBounds(s string) (Rect, bool) {
 	return Rect{v[0], v[1], v[2], v[3]}, true
 }
 
-// shortClass is "Button" for "android.widget.Button".
 func shortClass(c string) string {
 	if i := strings.LastIndexByte(c, '.'); i >= 0 {
 		return c[i+1:]
@@ -66,10 +64,6 @@ func editable(n uiNode) bool {
 	return strings.HasSuffix(n.Class, "EditText") || strings.HasSuffix(n.Class, "AutoCompleteTextView")
 }
 
-// Outline turns a uiautomator dump into an indented outline for an agent:
-// a line per node that says something (text, description, id) or can be
-// acted on, with [ref=mN] on what can be tapped, typed into or scrolled.
-// refs maps each ref to its node's bounds.
 func Outline(dump []byte) (outline string, refs map[string]Rect, err error) {
 	start := strings.Index(string(dump), "<hierarchy")
 	if start < 0 {

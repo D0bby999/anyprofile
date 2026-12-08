@@ -52,8 +52,6 @@ func TestFutureReleaseDoesNotInheritLegacyGoogleEnvironment(t *testing.T) {
 	}
 }
 
-// Inspect Windows source on macOS too: cross-vet alone cannot catch a valid
-// placeholder URL, nonexistent upstream asset name, or a metadata-only regression.
 func TestWindowsLegacyTransportContract(t *testing.T) {
 	file, err := parser.ParseFile(token.NewFileSet(), "release_windows.go", nil, 0)
 	if err != nil {
@@ -101,9 +99,6 @@ func TestWindowsLegacyTransportContract(t *testing.T) {
 	}
 }
 
-// A profile created on the release this build replaces has to find that release
-// in the catalog to move onto this one; pickVersion only walks the list it is
-// given. Dropping the old entry would strand those profiles on the old engine.
 func TestBuiltinCarriesThePreviousRelease(t *testing.T) {
 	rels := Builtin()
 	if previousVersion == "" {

@@ -9,10 +9,8 @@ import (
 	"strings"
 )
 
-// MaxSessions is how many sessions a profile keeps; older ones are dropped.
 const MaxSessions = 50
 
-// Session is one browser launch of a profile.
 type Session struct {
 	ID            int64           `json:"id"`
 	ProfileID     string          `json:"profileId"`
@@ -25,7 +23,7 @@ type Session struct {
 	ExitCountry   string          `json:"exitCountry"`
 	ExitTZ        string          `json:"exitTz"`
 	ExitError     string          `json:"exitError"`
-	ExitIP6       string          `json:"exitIp6"` // set when sites with IPv6 see another address
+	ExitIP6       string          `json:"exitIp6"`
 	ExitTZ6       string          `json:"exitTz6"`
 	Checks        json.RawMessage `json:"checks"`
 }
@@ -42,7 +40,6 @@ func scanSession(row interface{ Scan(...any) error }) (Session, error) {
 	return x, err
 }
 
-// StartSession records a launch and keeps only the newest MaxSessions of the profile.
 func (s *Store) StartSession(x *Session) error {
 	x.StartedAt = now()
 	res, err := s.db.Exec(`INSERT INTO sessions (profile_id, engine, engine_version, proxy_id, started_at)
@@ -58,7 +55,6 @@ func (s *Store) StartSession(x *Session) error {
 	return err
 }
 
-// EndSession stamps the stop time once; a second call keeps the first.
 func (s *Store) EndSession(id int64) error {
 	_, err := s.db.Exec(`UPDATE sessions SET stopped_at = ? WHERE id = ? AND stopped_at = ''`, now(), id)
 	return err
@@ -75,7 +71,6 @@ func (s *Store) SetSessionChecks(id int64, checks []byte) error {
 	return err
 }
 
-// OpenSession is the newest session of the profile that has not stopped.
 func (s *Store) OpenSession(profileID string) (Session, bool, error) {
 	x, err := scanSession(s.db.QueryRow(`SELECT `+sessionCols+` FROM sessions
 		WHERE profile_id = ? AND stopped_at = '' ORDER BY id DESC LIMIT 1`, profileID))
@@ -85,7 +80,6 @@ func (s *Store) OpenSession(profileID string) (Session, bool, error) {
 	return x, err == nil, err
 }
 
-// Sessions lists the profile's sessions, newest first.
 func (s *Store) Sessions(profileID string, limit int) ([]Session, error) {
 	rows, err := s.db.Query(`SELECT `+sessionCols+` FROM sessions WHERE profile_id = ? ORDER BY id DESC LIMIT ?`, profileID, limit)
 	if err != nil {
@@ -103,9 +97,6 @@ func (s *Store) Sessions(profileID string, limit int) ([]Session, error) {
 	return out, rows.Err()
 }
 
-// LatestExits gives, per profile, its two newest sessions with a measured
-// exit or a measuring error: [0] is the newest, [1] the one before (zero ID
-// when there is none).
 func (s *Store) LatestExits(profileIDs []string) (map[string][2]Session, error) {
 	out := map[string][2]Session{}
 	if len(profileIDs) == 0 {
@@ -139,8 +130,6 @@ func (s *Store) LatestExits(profileIDs []string) (map[string][2]Session, error) 
 	return out, rows.Err()
 }
 
-// CloseStaleSessions stamps sessions left open by profiles that are not running
-// (the app quit or crashed while they ran).
 func (s *Store) CloseStaleSessions(running map[string]bool) error {
 	rows, err := s.db.Query(`SELECT id, profile_id FROM sessions WHERE stopped_at = ''`)
 	if err != nil {
@@ -167,7 +156,6 @@ func (s *Store) CloseStaleSessions(running map[string]bool) error {
 	return nil
 }
 
-// LatestChecks gives, per profile, the checks of its newest session that has any.
 func (s *Store) LatestChecks(profileIDs []string) (map[string]json.RawMessage, error) {
 	out := map[string]json.RawMessage{}
 	if len(profileIDs) == 0 {

@@ -24,7 +24,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/pro"
 )
 
-// fakePro is the license server in a few lines: one good key, packs by version.
 type fakePro struct {
 	mu       sync.Mutex
 	priv     ed25519.PrivateKey
@@ -136,7 +135,6 @@ func TestProActivateInstallsAndUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Within a day nothing is asked; forced, the new pack comes.
 	f.publish(t, "1.3.0")
 	asks := f.asks
 	if st, _ = s.ProCheck(ctx, false); st.Version != "1.2.0" || f.asks != asks {
@@ -226,13 +224,11 @@ func TestProAccountPortalAndEmailPrefill(t *testing.T) {
 	t.Cleanup(srv.Close)
 	s.Pro = pro.Client{Base: srv.URL, HTTP: srv.Client()}
 
-	// Signed-out buy URL has no email query param.
 	u0, _, err := s.ProBuyURL("year")
 	if err != nil || strings.Contains(u0, "email=") {
 		t.Fatalf("signed-out buy url = %q %v", u0, err)
 	}
 
-	// Signed-in account prefills email on BuyURL / BuyGiftURL and opens portal without a local key.
 	s.saveAccountEmail("buyer@example.com")
 	if err := s.saveAccountTokens(pro.AccountTokens{AccessToken: "acc_tok", RefreshToken: "ref_tok"}); err != nil {
 		t.Fatal(err)

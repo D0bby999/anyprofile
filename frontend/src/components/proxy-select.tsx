@@ -9,8 +9,6 @@ type Props = { value: string; onChange: (v: string) => void; proxies: service.Pr
 
 export const freeProxies = (proxies: service.ProxyRow[]) => proxies.filter((p) => p.assignable).length
 
-/** Proxy picker. Rotating proxies are listed but disabled: they cannot hold an identity.
- *  Labels never carry the proxy username: they are host:port or the user's own name. */
 export function ProxySelect({ value, onChange, proxies, allowAuto, currentProfile, disabled }: Props) {
   const free = freeProxies(proxies)
   return (
@@ -31,7 +29,6 @@ export function ProxySelect({ value, onChange, proxies, allowAuto, currentProfil
   )
 }
 
-/** Said wherever a choice leads to a profile or device without proxy, with the way to get one. */
 export function RealIpWarning({ text = t.create.realIpWarning }: { text?: string }) {
   return (
     <div className="realip" role="note">

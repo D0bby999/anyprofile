@@ -52,8 +52,6 @@ func TestAnyBrowserAdoptedBrowserCountsTowardCeiling(t *testing.T) {
 	}
 }
 
-// Uses throwaway profile directories, the verified installed engine and a mock
-// keychain. No user profiles, real proxies or credentials are touched.
 func TestAnyBrowserLaunchCeilingQueue(t *testing.T) {
 	r := newAnyBrowserRig(t)
 	l := r.launcher(t)
@@ -97,7 +95,6 @@ func TestAnyBrowserLaunchCeilingQueue(t *testing.T) {
 		return nil
 	}
 	infos := waitState(2, 2)
-	// Cancel a queued profile: it must never launch after a running slot opens.
 	queuedID, stoppedID := "", ""
 	for _, in := range infos {
 		if in.State == Queued {
@@ -117,7 +114,6 @@ func TestAnyBrowserLaunchCeilingQueue(t *testing.T) {
 	if _, ok := l.Info(queuedID); ok {
 		t.Fatal("canceled queue entry came back")
 	}
-	// Stop every remaining browser and verify the entire process trees disappear.
 	l.StopAll()
 	for range 4 {
 		select {

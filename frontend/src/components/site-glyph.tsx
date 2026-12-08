@@ -3,7 +3,6 @@ import type { Site } from '../lib/sites'
 import { glyphColors, siteById } from '../lib/sites'
 import { siteIcons } from '../sites/icons.gen'
 
-/** A platform badge: the brand mark on its color, or the first letter. */
 export function SiteGlyph({ site }: { site: Site }) {
   const icon = site.icon ? siteIcons[site.icon] : undefined
   return (
@@ -17,9 +16,6 @@ export function SiteGlyph({ site }: { site: Site }) {
   )
 }
 
-/** A profile's platforms: every badge, the main platform's name, and how many
- *  more there are. The full list is in the tooltip. */
-/** At most this many icons in a row; the label and the tooltip count the rest. */
 const MAX_GLYPHS = 3
 
 export function SiteBadges({ ids, sites }: { ids: string[]; sites: Site[] }) {

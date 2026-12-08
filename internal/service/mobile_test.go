@@ -23,7 +23,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// fakeMobile is a driver that runs nothing and records what it was asked.
 type fakeMobile struct {
 	mu         sync.Mutex
 	avail      error
@@ -82,7 +81,6 @@ func (f *fakeMobile) Adopt(ctx context.Context, d mobile.Device, l mobile.Launch
 	return mobile.Run{}, errors.New("gone")
 }
 
-// newMobileService is newService with a fake driver and, when paid, a Pro key in state.
 func newMobileService(t *testing.T, proState string) (*Service, *fakeMobile) {
 	t.Helper()
 	prevFree := mobileFreeBytes
@@ -129,7 +127,6 @@ func TestMobileProGate(t *testing.T) {
 	}
 }
 
-// A lapsed subscription keeps its devices: edit, back up, delete; no opening.
 func TestMobileLapsedKeepsData(t *testing.T) {
 	ctx := context.Background()
 	s, f := newMobileService(t, "active")
@@ -194,7 +191,6 @@ func TestMobileCreateAndStart(t *testing.T) {
 	if len(rows) != 1 || rows[0].State != mobile.Running || rows[0].LastOpenAt == "" {
 		t.Fatalf("rows %+v", rows)
 	}
-	// A running device keeps its proxy and blocks deleting it.
 	if err := s.UpdateMobileDevice(ctx, d.ID, MobileInput{Name: "phone"}); code(err) != "mobile_running" {
 		t.Fatalf("proxy change while running = %v", err)
 	}
@@ -309,7 +305,6 @@ func TestInstallMobileApps(t *testing.T) {
 	if _, err := s.InstallMobileApps(ctx, d.ID, []string{"/x/app.apk", "/x/app.zip"}); code(err) != "mobile_apk" {
 		t.Fatalf("not an app package: %v", err)
 	}
-	// The fake driver has no adb; real ones refuse a closed device with mobile_not_running.
 	for _, ext := range []string{".APK", ".apks", ".xapk", ".apkm"} {
 		if n, err := s.InstallMobileApps(ctx, d.ID, []string{"/x/app" + ext}); err == nil || code(err) == "mobile_apk" || n != 0 {
 			t.Fatalf("installed %s on a device it cannot reach: %d %v", ext, n, err)
@@ -320,8 +315,6 @@ func TestInstallMobileApps(t *testing.T) {
 	}
 }
 
-// A running screenrecord holds off the idle freeze; a finished one does not,
-// and closing the device forgets it.
 func TestMobileRecordingState(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newMobileService(t, "active")
@@ -354,8 +347,6 @@ func TestMobileRecordingState(t *testing.T) {
 	}
 }
 
-// The proxy of a running device that stops answering is marked failed after
-// two tries in a row, and cleared once it answers again.
 func TestWatchMobileProxies(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newMobileService(t, "active")
@@ -408,7 +399,6 @@ func TestWatchMobileProxies(t *testing.T) {
 	}
 }
 
-// fakeInstaller is a driver that downloads its runtime, as the macOS VM does.
 type fakeInstaller struct {
 	*fakeMobile
 	offered  []engine.Release
@@ -455,7 +445,6 @@ func TestMobileRuntimeComesWithPro(t *testing.T) {
 		inst.offered[0].Validate() != nil {
 		t.Fatalf("offered %+v", inst.offered)
 	}
-	// Installing asks the server again: the links last minutes.
 	asks := f.asks
 	if err := s.InstallMobileRuntime(ctx, func(string, int64, int64) {}); err != nil || inst.installs != 1 || f.asks != asks+1 {
 		t.Fatalf("install: %v, %d installs, %d asks", err, inst.installs, f.asks-asks)

@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Fixtures the preview shell answers with. Every value here is invented: the
-// shapes come from internal/store and internal/service, so the table, sidebar
-// and drawer render their real layouts against plausible content.
 import type { service } from '../api'
 
 const now = new Date('2026-11-04T20:30:00+07:00')

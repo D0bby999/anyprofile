@@ -50,7 +50,6 @@ func TestSOCKSRelayConnects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// By name, as hev-socks5-tunnel sends hosts with remote DNS.
 	_, port, _ := net.SplitHostPort(echo.Addr().String())
 	c, err := d.Dial("tcp", "localhost:"+port)
 	if err != nil {
@@ -70,7 +69,6 @@ func TestSOCKSRelayConnects(t *testing.T) {
 	}
 }
 
-// raw sends a greeting and one request with cmd, and returns the reply code.
 func raw(t *testing.T, r *SOCKSRelay, methods []byte, cmd byte) (method, rep byte) {
 	t.Helper()
 	c, err := net.Dial("tcp", "127.0.0.1:"+strconv.Itoa(r.Port()))

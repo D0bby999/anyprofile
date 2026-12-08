@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Launch N profiles of one Chromium-family engine at once and break memory down by process type.
-// Usage: ENGINE=fury|cloak|chrome node chromium-bench.mjs <binary> <profiles-dir> <count> [extra flags...]
-// ENGINE=fury reads harness/fury-configs/seed<i>.json. URL defaults to https://example.com.
 import { spawn, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -46,7 +43,6 @@ async function navigate(p) {
   ws.close();
 }
 
-// Physical footprint per process, grouped by Chromium --type (browser = no --type).
 function breakdown(rootPids) {
   const rows = execSync('ps -axo pid=,ppid=').toString().trim().split('\n').map((l) => l.trim().split(/\s+/).map(Number));
   const kids = new Map();
@@ -65,7 +61,7 @@ function breakdown(rootPids) {
       const out = execSync(`footprint ${pid} 2>/dev/null`).toString();
       const m = out.match(/phys_footprint:\s+([\d.]+)\s+(KB|MB|GB)/);
       if (m) mb = Number(m[1]) * { KB: 1 / 1024, MB: 1, GB: 1024 }[m[2]];
-    } catch { /* process exited */ }
+    } catch {   }
     groups[key] = groups[key] || { procs: 0, mb: 0 };
     groups[key].procs++; groups[key].mb += mb;
   }
@@ -76,7 +72,7 @@ const profiles = Array.from({ length: count }, (_, k) => launch(k + 1));
 try {
   await Promise.all(profiles.map(ready));
   await Promise.all(profiles.map(navigate));
-  await sleep(10000); // let pages settle
+  await sleep(10000);
   const g = breakdown(profiles.map((p) => p.proc.pid));
   const total = Object.values(g).reduce((s, x) => s + x.mb, 0);
   console.log(JSON.stringify({ engine, count, url, readyMs: profiles.map((p) => p.readyMs), totalMb: Math.round(total), perProfileMb: Math.round(total / count) }));

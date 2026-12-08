@@ -15,10 +15,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
-// The profile-management tools an agent gets when Settings lets it change
-// profiles. They sit on the same service the UI calls, so a change reaches the
-// table, the log and the running browsers at once, with no extra surface.
-
 func (b apiBackend) Status(ctx context.Context) (api.AppStatus, error) {
 	live, err := b.svc.LiveProfiles()
 	if err != nil {
@@ -226,7 +222,6 @@ func (b apiBackend) SetExtension(ctx context.Context, profileIDs []string, exten
 	return len(ids), nil
 }
 
-// folderExists says whether id names a folder; "" is the unfiled case.
 func (b apiBackend) folderExists(id string) (bool, error) {
 	if id == "" {
 		return true, nil
@@ -243,8 +238,6 @@ func (b apiBackend) folderExists(id string) (bool, error) {
 	return false, nil
 }
 
-// appProfile is the shape the tools report: what the table shows about a
-// profile, never its identity seed or its saved accounts.
 func (b apiBackend) appProfile(p store.Profile) api.AppProfile {
 	return api.AppProfile{
 		ID: p.ID, Serial: p.Serial, Name: p.Name, Engine: p.Engine, ProxyID: p.ProxyID,
@@ -253,8 +246,6 @@ func (b apiBackend) appProfile(p store.Profile) api.AppProfile {
 	}
 }
 
-// resolveProfile finds a profile by id, exact name or #serial; trashed says
-// which list to look in.
 func (b apiBackend) resolveProfile(ref string, trashed bool) (store.Profile, error) {
 	rows, err := b.svc.ListProfiles(store.ProfileFilter{Trashed: trashed})
 	if err != nil {

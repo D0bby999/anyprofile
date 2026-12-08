@@ -9,14 +9,10 @@ import (
 	"github.com/D0bby999/anyprofile/internal/apperr"
 )
 
-// VaultResolver resolves stored account credentials/2FA codes in Go without
-// exposing raw secrets into the LLM context (inspired by Chrome's Zero-Secret
-// Password Manager integration for Gemini in Chrome).
 type VaultResolver interface {
 	ResolveSecret(profileID, site, field string) (string, error)
 }
 
-// parseAllowedOrigins parses comma-separated domains/origins from ?origins=...
 func parseAllowedOrigins(raw string) []string {
 	if strings.TrimSpace(raw) == "" {
 		return nil
@@ -43,8 +39,6 @@ func parseAllowedOrigins(raw string) []string {
 	return out
 }
 
-// checkOriginAllowed enforces Chromium-style Agent Origin Sets when ?origins=...
-// is configured on the MCP endpoint, blocking cross-origin prompt injection.
 func checkOriginAllowed(allowed []string, rawURL string) error {
 	if len(allowed) == 0 {
 		return nil
@@ -69,10 +63,6 @@ func checkOriginAllowed(allowed []string, rawURL string) error {
 	return apperr.Newf("origin_blocked", "origin %q is outside allowed origins (%s)", host, strings.Join(allowed, ", ")).Never()
 }
 
-// parseSecretPlaceholder recognizes zero-secret placeholders:
-//   - "vault:password" | "vault:login" | "vault:totp"
-//   - "vault:<site>:password" | "vault:<site>:login" | "vault:<site>:totp"
-//   - "totp:<site>" | "totp"
 func parseSecretPlaceholder(raw string) (site, field string, ok bool) {
 	s := strings.TrimSpace(raw)
 	low := strings.ToLower(s)
@@ -106,8 +96,6 @@ func parseSecretPlaceholder(raw string) (site, field string, ok bool) {
 	return "", "", false
 }
 
-// resolveSecretText expands vault:/totp: placeholders using the Keychain-backed
-// VaultResolver without ever returning the secret back to the LLM.
 func (s *Server) resolveSecretText(profileID, pageURL, raw string) (string, bool, error) {
 	site, field, ok := parseSecretPlaceholder(raw)
 	if !ok {

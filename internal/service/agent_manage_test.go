@@ -8,7 +8,6 @@ import (
 	"testing"
 )
 
-// The agent's patch changes only what it names: a nil field keeps its value.
 func TestPatchProfileLeavesUnsetFields(t *testing.T) {
 	s, _ := newService(t)
 	ctx := context.Background()
@@ -56,8 +55,6 @@ func TestPatchProfileRenamesAndCleansTags(t *testing.T) {
 	}
 }
 
-// A browser keeps the network it started with, so a proxy change is refused
-// while the profile is open instead of silently making the row a lie.
 func TestPatchProfileRefusesAProxyChangeWhileOpen(t *testing.T) {
 	s, _ := newService(t)
 	ctx := context.Background()
@@ -73,14 +70,12 @@ func TestPatchProfileRefusesAProxyChangeWhileOpen(t *testing.T) {
 	if _, err := s.AssignProxy(ctx, p.ID, ""); err == nil || !strings.Contains(err.Error(), "profile_running") {
 		t.Fatalf("proxy change on an open profile err = %v", err)
 	}
-	// Another field is still patchable: only the network is frozen.
 	notes := "ok"
 	if _, err := s.PatchProfile(ctx, p.ID, ProfilePatch{Notes: &notes}); err != nil {
 		t.Fatalf("notes on an open profile: %v", err)
 	}
 }
 
-// Assigning another proxy re-derives the network of the new exit.
 func TestAssignProxyRederivesNetwork(t *testing.T) {
 	s, _ := newService(t)
 	ctx := context.Background()
@@ -110,8 +105,6 @@ func TestAssignProxyRederivesNetwork(t *testing.T) {
 	}
 }
 
-// Agents may change profiles only after the user turns it on; the flag
-// survives a port change because Settings sends the whole struct.
 func TestAgentManageSetting(t *testing.T) {
 	s, _ := newService(t)
 	if s.APISettings().AgentManage {

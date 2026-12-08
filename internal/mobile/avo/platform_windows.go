@@ -14,11 +14,11 @@ import (
 )
 
 var (
-	modKernel32             = windows.NewLazySystemDLL("kernel32.dll")
-	procGetCompressedSizeW  = modKernel32.NewProc("GetCompressedFileSizeW")
-	modWinHvPlatform        = windows.NewLazySystemDLL("WinHvPlatform.dll")
-	procWHvGetCapability    = modWinHvPlatform.NewProc("WHvGetCapability")
-	errWHPXDisabled         = apperr.New("whpx_disabled", "Windows Hypervisor Platform is not enabled. Enable it in Windows Features and restart Windows, or switch to LDPlayer 9.")
+	modKernel32            = windows.NewLazySystemDLL("kernel32.dll")
+	procGetCompressedSizeW = modKernel32.NewProc("GetCompressedFileSizeW")
+	modWinHvPlatform       = windows.NewLazySystemDLL("WinHvPlatform.dll")
+	procWHvGetCapability   = modWinHvPlatform.NewProc("WHvGetCapability")
+	errWHPXDisabled        = apperr.New("whpx_disabled", "Windows Hypervisor Platform is not enabled. Enable it in Windows Features and restart Windows, or switch to LDPlayer 9.")
 )
 
 func filePhysicalBytes(path string) int64 {
@@ -75,7 +75,6 @@ func checkHypervisorReady() error {
 	}
 	var present int32
 	var written uint32
-	// WHvCapabilityCodeHypervisorPresent = 0
 	hr, _, _ := procWHvGetCapability.Call(
 		0,
 		uintptr(unsafe.Pointer(&present)),

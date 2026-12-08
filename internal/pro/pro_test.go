@@ -100,7 +100,7 @@ func TestDownloadVerifiesAndInstalls(t *testing.T) {
 	if _, err := c.Download(context.Background(), bad, t.TempDir()); code(err) != "pro_bad_signature" {
 		t.Fatalf("a bad signature gave %v", err)
 	}
-	other := sign(t, priv, "1.2.0", append([]byte{}, pack[:len(pack)-1]...)) // signed, but not these bytes
+	other := sign(t, priv, "1.2.0", append([]byte{}, pack[:len(pack)-1]...))
 	other.URL = rel.URL
 	dir := t.TempDir()
 	if _, err := c.Download(context.Background(), other, dir); code(err) != "pro_bad_signature" {
@@ -132,7 +132,6 @@ func TestInstallSwapsAndKeepsNodeModules(t *testing.T) {
 	if readVersion(previous(root)) != "1.0.0" {
 		t.Fatal("the previous pack is not kept")
 	}
-	// A pack that says another version is refused, and the installed one stays.
 	if err := Install(write("9.9.9"), "1.2.0", root); err == nil || Installed(root) != "1.1.0" {
 		t.Fatalf("a mislabelled pack: err %v, installed %s", err, Installed(root))
 	}
@@ -193,7 +192,7 @@ func TestCheckKeepsOnlySignedRuntimes(t *testing.T) {
 	good := Runtime{Engine: "anymobile", Version: "1.0.0", Platform: "darwin-arm64", SHA256: hex.EncodeToString(make([]byte, 32))}
 	good.Sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, RuntimeMessage(good.Engine, good.Platform, good.Version, good.SHA256)))
 	moved := good
-	moved.Platform = "windows-amd64" // signed for another computer
+	moved.Platform = "windows-amd64"
 	pack := good
 	pack.Sig = base64.StdEncoding.EncodeToString(ed25519.Sign(priv, SignedMessage(good.Version, good.SHA256)))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

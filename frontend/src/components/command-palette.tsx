@@ -23,7 +23,6 @@ type Props = {
   onClose: () => void
 }
 
-/** Rank by a folded query: a match at the start comes before one inside. -1 means no match. */
 function rank(text: string, q: string): number {
   const i = fold(text).indexOf(q)
   return i < 0 ? -1 : i === 0 ? 0 : 1
@@ -39,7 +38,6 @@ function best<T>(list: T[], q: string, texts: (x: T) => string[]): T[] {
     .map((m) => m.x)
 }
 
-/** ⌘K: find a profile, run an action or go somewhere, by keyboard. */
 export function CommandPalette({ profiles, actions, places, onOpenProfile, onLaunchProfile, onClose }: Props) {
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)

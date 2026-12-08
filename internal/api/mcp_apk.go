@@ -16,8 +16,6 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/control"
 )
 
-// APKApp is a cataloged standalone Android app as an AI agent sees it.
-// It carries only non-secret identity metadata (model/template/androidId) and proxy country/id.
 type APKApp struct {
 	Package     string
 	Label       string
@@ -32,7 +30,6 @@ type APKApp struct {
 	Running     bool
 }
 
-// APKBackend drives standalone APKs on the lightweight dedicated APK host.
 type APKBackend interface {
 	APKs() ([]APKApp, error)
 	OpenAPK(ctx context.Context, pkg string, show bool) error
@@ -41,7 +38,6 @@ type APKBackend interface {
 	APKControl(pkg string) (DeviceControl, error)
 }
 
-// APKCreate configures cataloging and installing an APK from the uploads folder via MCP.
 type APKCreate struct {
 	FilePath         string
 	Label            string
@@ -51,16 +47,14 @@ type APKCreate struct {
 	Notes            string
 }
 
-// APKPatch updates selected fields on a cataloged APK; nil leaves the field unchanged.
 type APKPatch struct {
 	Label            *string
 	Orientation      *string
 	ProxyID          *string
-	IdentityTemplate *string // model template, "auto", "regen", or "regen:<template>"
+	IdentityTemplate *string
 	Notes            *string
 }
 
-// APKManageBackend is optional on APKBackend: registered only when AgentManage is enabled.
 type APKManageBackend interface {
 	AddAPK(ctx context.Context, in APKCreate) (APKApp, error)
 	UpdateAPK(ctx context.Context, pkg string, in APKPatch) (APKApp, error)
@@ -282,7 +276,6 @@ func apkLine(a APKApp) string {
 	return sb.String()
 }
 
-// apk resolves an APK entry by package name or exact label (case-insensitive).
 func (s *Server) apk(ref string) (APKApp, error) {
 	list, err := s.APK.APKs()
 	if err != nil {
@@ -314,7 +307,6 @@ func (s *Server) apkControl(a APKApp) (DeviceControl, error) {
 	return s.APK.APKControl(a.Package)
 }
 
-// addAPK registers a standalone APK driving tool with lease enforcement, logging and trace.
 func addAPK[In interface{ apkRef() string }](s *Server, srv *mcp.Server, name, desc string, readOnly bool,
 	fn func(context.Context, APKApp, In) (*mcp.CallToolResult, error)) {
 	destructive := false

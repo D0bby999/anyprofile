@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-// Package apk parses Android .apk and split bundles (.xapk, .apks, .apkm)
-// completely offline using Go's archive/zip plus pure-Go AXML & ARSC readers.
 package apk
 
 import (
@@ -33,7 +31,6 @@ const (
 	androidNS = "http://schemas.android.com/apk/res/android"
 )
 
-// XMLAttr represents one attribute on an Android binary XML element.
 type XMLAttr struct {
 	Namespace string
 	Name      string
@@ -48,7 +45,6 @@ type XMLAttr struct {
 	HasBool   bool
 }
 
-// XMLNode is a decoded element in an Android binary XML document.
 type XMLNode struct {
 	Name     string
 	Attrs    []XMLAttr
@@ -65,8 +61,6 @@ func (n *XMLNode) ChildNodes(name string) []*XMLNode {
 	return out
 }
 
-// Attr finds an attribute by name. When ns is "", any namespace matches;
-// otherwise the attribute namespace must match ns.
 func (n *XMLNode) Attr(name, ns string) *XMLAttr {
 	for i := range n.Attrs {
 		a := &n.Attrs[i]
@@ -119,7 +113,6 @@ func readStringPool(buf []byte, start int) ([]string, int, error) {
 			continue
 		}
 		if isUTF8 {
-			// Skip UTF-16 char length (1-2 bytes)
 			if p >= limit {
 				continue
 			}
@@ -131,7 +124,6 @@ func readStringPool(buf []byte, start int) ([]string, int, error) {
 				}
 				p++
 			}
-			// Read UTF-8 byte length (1-2 bytes)
 			if p >= limit {
 				continue
 			}
@@ -177,8 +169,6 @@ func readStringPool(buf []byte, start int) ([]string, int, error) {
 	return out, chunkSize, nil
 }
 
-// ParseAXML decodes an Android binary XML buffer (e.g. AndroidManifest.xml or
-// compiled drawable XML) into a DOM tree.
 func ParseAXML(buf []byte) (*XMLNode, error) {
 	if len(buf) < 8 {
 		return nil, errors.New("binary XML too short")
@@ -273,7 +263,6 @@ func ParseAXML(buf []byte) (*XMLNode, error) {
 				stack = stack[:len(stack)-1]
 			}
 		case resXMLStartNS, resXMLEndNS, resXMLResourceMap:
-			// Recognized chunk types not needed for metadata extraction.
 		}
 		pos += chunkSize
 	}

@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package cookies reads and writes cookie files: the JSON of Cookie-Editor and
-// EditThisCookie, and Netscape cookies.txt. Cookies are shaped like the
-// DevTools Network.CookieParam, ready for Storage.setCookies.
 package cookies
 
 import (
@@ -19,15 +16,11 @@ import (
 )
 
 const (
-	// MaxCookies is the most a file may hold.
-	MaxCookies = 5000
-	// MaxFileBytes is checked by the caller before reading.
+	MaxCookies   = 5000
 	MaxFileBytes = 5 << 20
 	maxValue     = 4096
 )
 
-// Cookie is one cookie in DevTools form. Expires is seconds since the epoch;
-// zero means a session cookie.
 type Cookie struct {
 	Name     string  `json:"name"`
 	Value    string  `json:"value"`
@@ -35,7 +28,7 @@ type Cookie struct {
 	Path     string  `json:"path"`
 	Secure   bool    `json:"secure"`
 	HTTPOnly bool    `json:"httpOnly"`
-	SameSite string  `json:"sameSite,omitempty"` // Strict, Lax, None or empty
+	SameSite string  `json:"sameSite,omitempty"`
 	Expires  float64 `json:"expires,omitempty"`
 }
 
@@ -44,7 +37,6 @@ var (
 	ErrEmpty   = errors.New("no cookies found")
 )
 
-// Parse reads a cookie file and returns the usable cookies and how many were skipped.
 func Parse(data []byte) ([]Cookie, int, error) {
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	trimmed := bytes.TrimSpace(data)
@@ -80,7 +72,6 @@ func Parse(data []byte) ([]Cookie, int, error) {
 	return out, skipped, nil
 }
 
-// jsonCookie accepts the field names both browser extensions use.
 type jsonCookie struct {
 	Name           string   `json:"name"`
 	Value          string   `json:"value"`
@@ -176,7 +167,6 @@ func parseNetscape(data []byte) ([]Cookie, error) {
 	return out, nil
 }
 
-// exported is the Cookie-Editor JSON shape.
 type exported struct {
 	Domain         string   `json:"domain"`
 	Name           string   `json:"name"`
@@ -190,7 +180,6 @@ type exported struct {
 	Session        bool     `json:"session"`
 }
 
-// Export writes cookies as a Cookie-Editor JSON array.
 func Export(cs []Cookie) ([]byte, error) {
 	out := make([]exported, 0, len(cs))
 	for _, c := range cs {
@@ -213,8 +202,6 @@ func Export(cs []Cookie) ([]byte, error) {
 	return json.MarshalIndent(out, "", "  ")
 }
 
-// TopDomains is the registrable part of each cookie domain (no leading dot or
-// "www."), most cookies first.
 func TopDomains(cs []Cookie, n int) []string {
 	count := map[string]int{}
 	for _, c := range cs {

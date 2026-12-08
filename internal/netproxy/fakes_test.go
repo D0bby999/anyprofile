@@ -66,7 +66,6 @@ func acceptProxyLoop(ln net.Listener, denied *atomic.Int32) {
 	}()
 }
 
-// fakeHTTPProxy is an authenticating upstream that supports CONNECT and absolute-URI requests.
 func fakeHTTPProxy(t *testing.T) (Upstream, *atomic.Int32) {
 	t.Helper()
 	var denied atomic.Int32
@@ -75,11 +74,9 @@ func fakeHTTPProxy(t *testing.T) (Upstream, *atomic.Int32) {
 	return upstreamFor(ln, "http"), &denied
 }
 
-// fakeHTTPSProxy is a TLS-wrapped authenticating HTTP proxy upstream for tests.
 func fakeHTTPSProxy(t *testing.T) (Upstream, *atomic.Int32) {
 	t.Helper()
 	var denied atomic.Int32
-	// Borrow httptest's ephemeral 127.0.0.1 leaf cert instead of hand-rolling x509.
 	certSrv := httptest.NewTLSServer(http.NotFoundHandler())
 	certSrv.Close()
 	pool := x509.NewCertPool()
@@ -96,7 +93,6 @@ func fakeHTTPSProxy(t *testing.T) (Upstream, *atomic.Int32) {
 	return upstreamFor(ln, "https"), &denied
 }
 
-// fakeSOCKS5 implements RFC 1928/1929 with username/password, CONNECT only.
 func fakeSOCKS5(t *testing.T) Upstream {
 	t.Helper()
 	ln := listen(t)

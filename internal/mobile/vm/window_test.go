@@ -6,17 +6,12 @@ package vm
 
 import "testing"
 
-// A phone window stands cleanly from left to right in iPhone 19.5:9 proportion,
-// and every device opened after it stands beside it instead of overlapping.
 func TestDefaultWindowStandsPhonesSideBySide(t *testing.T) {
 	area := windowRect{X: 0, Y: 30, W: 1440, H: 812}
 	first := defaultWindowIn(area, 0, 0, 0)
-	// h = 732; w = 732 * 780 / 1688 = 338 (iPhone 19.5:9), left margin 16, unpinned by default.
 	if first != (windowState{X: 16, Y: 70, W: 338, H: 732, OnTop: false}) {
 		t.Fatalf("first = %+v", first)
 	}
-	// Each phone occupies first.W + windowRailW (36pt right rail) + windowGap (10pt) = 384pt.
-	// Three phones fit comfortably in one row across 1440pt without overlapping any right rail.
 	step := first.W + windowRailW + windowGap
 	for n := 0; n < 3; n++ {
 		got := defaultWindowIn(area, n, 780, 1688)
@@ -25,11 +20,9 @@ func TestDefaultWindowStandsPhonesSideBySide(t *testing.T) {
 			t.Fatalf("phone %d = %+v, want x %d y %d", n, got, want, first.Y)
 		}
 	}
-	// The fourth wraps to the next cascade row so no rail is clipped.
 	if got := defaultWindowIn(area, 3, 780, 1688); got.X != first.X+windowCascade || got.Y != first.Y+windowCascade {
 		t.Fatalf("fourth = %+v", got)
 	}
-	// Retina 3x iPhone (1170x2532) keeps the same 19.5:9 window width.
 	retina := defaultWindowIn(area, 0, 1170, 2532)
 	if retina.W != first.W || retina.H != first.H {
 		t.Fatalf("retina = %+v, want %dx%d", retina, first.W, first.H)
@@ -40,7 +33,7 @@ func TestDefaultWindowStaysInsideTheScreen(t *testing.T) {
 	areas := []windowRect{
 		{X: 0, Y: 25, W: 1024, H: 700},
 		{X: 0, Y: 30, W: 800, H: 600},
-		{X: -1200, Y: 30, W: 1200, H: 800}, // a second display to the left
+		{X: -1200, Y: 30, W: 1200, H: 800},
 	}
 	for _, a := range areas {
 		for n := 0; n <= 8; n++ {
@@ -68,7 +61,6 @@ func TestArrangeLayout(t *testing.T) {
 			t.Fatalf("%s placed windows 0 and 1 on top of each other", layout)
 		}
 	}
-	// Tile in row with 4 phones must leave full 36pt right-rail clearance between neighbors.
 	row := arrangeLayout(area, "row", 4, 780, 1688)
 	for i := 0; i < len(row)-1; i++ {
 		if row[i].X+row[i].W+windowRailW > row[i+1].X {
