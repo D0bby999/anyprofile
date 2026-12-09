@@ -538,7 +538,7 @@ func TestMobileGMSAndIdentityDefaults(t *testing.T) {
 	}
 }
 
-func TestStartMobileUpgradesUncertifiedGMSIdentity(t *testing.T) {
+func TestStartMobilePreservesExistingGMSIdentity(t *testing.T) {
 	ctx := context.Background()
 	s, f := newMobileService(t, "active")
 	profDir := filepath.Join(s.Dirs.Mobile(), "avo", "engine", "profiles")
@@ -549,17 +549,18 @@ func TestStartMobileUpgradesUncertifiedGMSIdentity(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(profDir, "google-pixel-9-pro.json"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	badID, _ := vm.IdentityFromProfile("legacy-bad", "realme-c33", map[string]string{
+	origID, _ := vm.IdentityFromProfile("legacy-keep", "realme-c33", map[string]string{
 		"ro.product.brand":     "realme",
 		"ro.product.model":     "RMX3624",
 		"ro.product.device":    "RMX3624L1",
 		"ro.product.name":      "RMX3624",
 		"ro.build.fingerprint": "realme/RMX3624/RMX3624L1:12/SP1A.210812.016/R.202210121500:user/release-keys",
 	}, "ums9230", "ums9230", "ums9230", "ARM", "Mali-G57")
+	origJSON := vm.MarshalIdentity(origID)
 	dev := store.MobileDevice{
-		ID: "legacy-bad", Name: "Dobby", Driver: "vm", Platform: runtime.GOOS,
+		ID: "legacy-keep", Name: "Dobby", Driver: "vm", Platform: runtime.GOOS,
 		RAMMB: 4096, CPUs: 3, Preset: "balanced", ScreenW: 780, ScreenH: 1688, Density: 320,
-		WithGMS: true, IdentityJSON: vm.MarshalIdentity(badID),
+		WithGMS: true, IdentityJSON: origJSON,
 	}
 	if err := s.Store.CreateMobileDevice(&dev); err != nil {
 		t.Fatal(err)
@@ -571,14 +572,42 @@ func TestStartMobileUpgradesUncertifiedGMSIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	upgraded, ok := vm.ParseIdentity(got.IdentityJSON)
-	if !ok || upgraded.Template != "google-pixel-9-pro" {
-		t.Fatalf("expected upgraded certified identity, got %+v", upgraded)
+	if got.IdentityJSON != origJSON {
+		t.Fatalf("existing identity was silently mutated: got %q want %q", got.IdentityJSON, origJSON)
 	}
-	if upgraded.Serial != badID.Serial {
-		t.Fatalf("serial changed: got %q want %q", upgraded.Serial, badID.Serial)
+	if f.startedDev.IdentityJSON != origJSON {
+		t.Fatalf("driver received mutated identity: got %q want %q", f.startedDev.IdentityJSON, origJSON)
 	}
-	if !strings.Contains(f.startedDev.IdentityJSON, "google-pixel-9-pro") {
-		t.Fatalf("driver received un-upgraded identity: %q", f.startedDev.IdentityJSON)
+}
+
+func TestStartMobilePopulatesMissingGMSIdentity(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newMobileService(t, "active")
+	profDir := filepath.Join(s.Dirs.Mobile(), "avo", "engine", "profiles")
+	if err := os.MkdirAll(profDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"id":"google-pixel-9-pro","properties":{"ro.product.brand":"google","ro.product.manufacturer":"Google","ro.product.model":"Pixel 9 Pro","ro.product.device":"caiman","ro.product.name":"caiman","ro.build.fingerprint":"google/caiman/caiman:15/AP4A.250205.002/12821496:user/release-keys"}}`
+	if err := os.WriteFile(filepath.Join(profDir, "google-pixel-9-pro.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dev := store.MobileDevice{
+		ID: "missing-id", Name: "Empty", Driver: "vm", Platform: runtime.GOOS,
+		RAMMB: 4096, CPUs: 3, Preset: "balanced", ScreenW: 780, ScreenH: 1688, Density: 320,
+		WithGMS: true, IdentityJSON: "",
+	}
+	if err := s.Store.CreateMobileDevice(&dev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartMobileDevice(ctx, dev.ID); err != nil {
+		t.Fatalf("StartMobileDevice: %v", err)
+	}
+	got, err := s.Store.GetMobileDevice(dev.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled, ok := vm.ParseIdentity(got.IdentityJSON)
+	if !ok || filled.Template != "google-pixel-9-pro" {
+		t.Fatalf("expected populated certified identity, got %+v", filled)
 	}
 }

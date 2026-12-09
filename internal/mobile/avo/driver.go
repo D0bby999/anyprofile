@@ -316,10 +316,6 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 			configureLauncherHome(bgCtx, p.adb, instDir, d.log)
 		}
 		applyCloneReinit(bgCtx, p.adb, instDir, d.log)
-		applyPlayProtectReinit(bgCtx, p.adb, instDir, d.log)
-		if dev.WithGMS {
-			autoHealPlayProtect(bgCtx, p.adb, instDir, d.log)
-		}
 		applyAutoInstallAPK(bgCtx, p.adb, instDir, d.log)
 		startHomePinWatcher(bgCtx, p.adb, d.log)
 		c, cancel := context.WithTimeout(bgCtx, 12*time.Second)
@@ -366,11 +362,9 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 	_, _ = p.adb.Shell(c, batch.String())
 	cancel()
 
-	// Run one-time clone/Play Protect reinits synchronously before Wi-Fi and UI Running state
-	// so GMS cannot race and check in with a stale/poisoned Checkin ID.
-	if !o.Headless && instDir != "" && (exists(filepath.Join(instDir, cloneReinitMarker)) || exists(filepath.Join(instDir, playProtectReinitMarker))) {
+	// Run one-time clone reinit synchronously before Wi-Fi and UI Running state.
+	if !o.Headless && instDir != "" && exists(filepath.Join(instDir, cloneReinitMarker)) {
 		applyCloneReinit(ctx, p.adb, instDir, d.log)
-		applyPlayProtectReinit(ctx, p.adb, instDir, d.log)
 	}
 
 	// For interactive windowed launches, offload slow Wi-Fi polling / first-boot
@@ -596,9 +590,6 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 	spec := BuildLaunchSpec(rt, dev, exists(filepath.Join(instDir, ".gpu_layers_ready")))
 	if spec.PropertiesText != "" {
 		propFile := filepath.Join(instDir, "identity.prop")
-		if dev.WithGMS && needsPlayProtectReinit(instDir, propFile, spec) {
-			_ = os.WriteFile(filepath.Join(instDir, playProtectReinitMarker), []byte("1\n"), 0o600)
-		}
 		if err := os.WriteFile(propFile, []byte(spec.PropertiesText), 0o600); err == nil {
 			args = append(args, "--properties", propFile)
 		}

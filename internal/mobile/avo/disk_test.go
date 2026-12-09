@@ -122,43 +122,6 @@ func TestPunchZeroHolesPreservesData(t *testing.T) {
 	}
 }
 
-func TestNeedsPlayProtectReinitOnDLKMUpgrade(t *testing.T) {
-	dir := t.TempDir()
-	prop := filepath.Join(dir, "identity.prop")
-	fp := "Xiaomi/venus_global/venus:13/TKQ1.220829.002/V14.0.4.0.TKBMIXM:user/release-keys"
-	spec := LaunchSpec{
-		Fingerprint:    fp,
-		PropertiesText: "ro.build.fingerprint=" + fp + "\nro.vendor.build.fingerprint=" + fp + "\nro.vendor_dlkm.build.tags=release-keys\n",
-	}
-	if needsPlayProtectReinit(dir, prop, spec) {
-		t.Fatal("expected brand-new device to skip reinit")
-	}
-	if !exists(filepath.Join(dir, playProtectStampMarker)) {
-		t.Fatal("expected brand-new device to be stamped")
-	}
-
-	dir2 := t.TempDir()
-	prop2 := filepath.Join(dir2, "identity.prop")
-	if err := os.WriteFile(prop2, []byte(spec.PropertiesText), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !needsPlayProtectReinit(dir2, prop2, spec) {
-		t.Fatal("expected unstamped existing device to trigger one-time reinit")
-	}
-	if err := os.WriteFile(filepath.Join(dir2, playProtectStampMarker), []byte("1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if needsPlayProtectReinit(dir2, prop2, spec) {
-		t.Fatal("expected stamped device with unchanged props to skip reinit")
-	}
-	if err := os.WriteFile(prop2, []byte("ro.build.fingerprint="+fp+"\nro.vendor_dlkm.build.tags=release-keys\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !needsPlayProtectReinit(dir2, prop2, spec) {
-		t.Fatal("expected missing ro.vendor.build.fingerprint to trigger reinit")
-	}
-}
-
 func TestUnsparseImageInPlaceAndCleanup(t *testing.T) {
 	dir := t.TempDir()
 	img := filepath.Join(dir, "super.img")

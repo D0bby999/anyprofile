@@ -22,11 +22,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
-const (
-	cloneReinitMarker       = ".clone_reinit"
-	playProtectReinitMarker = ".play_protect_reinit"
-	playProtectStampMarker  = ".play_protect_v4"
-)
+const cloneReinitMarker = ".clone_reinit"
 
 func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetGoogleIDs bool) (string, string, error) {
 	if d.proc(src.ID) != nil {
@@ -60,7 +56,6 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 			_ = os.WriteFile(filepath.Join(dstInst, marker), b, 0o600)
 		}
 	}
-	// Preserve previous identity.prop so needsPlayProtectReinit catches fingerprint remaps on clone.
 	if b, err := os.ReadFile(filepath.Join(srcInst, "identity.prop")); err == nil {
 		_ = os.WriteFile(filepath.Join(dstInst, "identity.prop"), b, 0o600)
 	}
@@ -131,43 +126,6 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 		_, _ = a.Shell(lctx, "monkey -p "+launchPkg+" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true")
 		lcancel()
 	}
-}
-
-func needsPlayProtectReinit(instDir, propFile string, spec LaunchSpec) bool {
-	prevFP := readIdentityProp(propFile, "ro.build.fingerprint")
-	if prevFP == "" {
-		_ = os.WriteFile(filepath.Join(instDir, playProtectStampMarker), []byte("1\n"), 0o600)
-		return false
-	}
-	if !exists(filepath.Join(instDir, playProtectStampMarker)) {
-		return true
-	}
-	if spec.Fingerprint != "" && (prevFP != spec.Fingerprint || readIdentityProp(propFile, "ro.vendor.build.fingerprint") != spec.Fingerprint) {
-		return true
-	}
-	prevDLKM := readIdentityProp(propFile, "ro.vendor_dlkm.build.tags")
-	return prevDLKM != "release-keys" && strings.Contains(spec.PropertiesText, "ro.vendor_dlkm.build.tags=release-keys")
-}
-
-func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
-	if instDir == "" {
-		return
-	}
-	marker := filepath.Join(instDir, playProtectReinitMarker)
-	if !exists(marker) {
-		return
-	}
-	c, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if _, err := a.Shell(c, "su 0 sh -c '"+vm.PlayProtectClearScript+"'"); err != nil {
-		if _, err2 := a.Shell(c, vm.PlayProtectClearScript); err2 != nil {
-			log.Warn("avo play protect reinit", "err", err)
-			return
-		}
-	}
-	waitFrameworkReady(c, a)
-	_ = os.Remove(marker)
-	_ = os.WriteFile(filepath.Join(instDir, playProtectStampMarker), []byte("1\n"), 0o600)
 }
 
 func instDiskBytes(instDir string) int64 {

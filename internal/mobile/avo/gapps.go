@@ -72,7 +72,6 @@ var instanceDisks = []string{
 var instanceMarkers = []string{
 	".gpu_layers_ready",
 	".home_layout_ready",
-	playProtectStampMarker,
 	bakedGMSMarker,
 }
 

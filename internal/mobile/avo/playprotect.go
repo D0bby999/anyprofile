@@ -4,23 +4,7 @@
 
 package avo
 
-import (
-	"context"
-	"encoding/base64"
-	"log/slog"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
-
-	"github.com/D0bby999/anyprofile/internal/mobile/adb"
-	"github.com/D0bby999/anyprofile/internal/mobile/vm"
-)
-
 const (
-	playProtectAutoHealMarker   = ".play_protect_autoheal"
-	playProtectAutoHealCooldown = 24 * time.Hour
-
 	complianceStatusUncertified uint64 = 1
 	complianceStatusCertified   uint64 = 2
 )
@@ -123,65 +107,4 @@ func protoVarintField(b []byte, field uint64) (uint64, bool) {
 		b = b[skip:]
 	}
 	return 0, false
-}
-
-func autoHealPlayProtect(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) bool {
-	if instDir == "" {
-		return false
-	}
-	c, cancel := context.WithTimeout(ctx, 10*time.Second)
-	out, err := a.Shell(c, "su 0 cat /data/data/com.google.android.gms/files/gmscompliance/shared/cache.pb 2>/dev/null | base64")
-	cancel()
-	if err != nil {
-		return false
-	}
-	cleaned := strings.NewReplacer("\r", "", "\n", "", " ", "").Replace(out)
-	if cleaned == "" {
-		return false
-	}
-	raw, err := base64.StdEncoding.DecodeString(cleaned)
-	if err != nil {
-		return false
-	}
-	status, ok := parseComplianceStatus(raw)
-	if !ok || status != complianceStatusUncertified {
-		return false
-	}
-	marker := filepath.Join(instDir, playProtectAutoHealMarker)
-	if fi, err := os.Stat(marker); err == nil && time.Since(fi.ModTime()) < playProtectAutoHealCooldown {
-		return false
-	}
-	_ = os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
-	log.Warn("avo play protect cache.pb reported uncertified; running auto-heal", "inst", instDir)
-	hctx, hcancel := context.WithTimeout(ctx, 30*time.Second)
-	defer hcancel()
-	if _, err := a.Shell(hctx, "su 0 sh -c '"+vm.PlayProtectClearScript+"'"); err != nil {
-		if _, err2 := a.Shell(hctx, vm.PlayProtectClearScript); err2 != nil {
-			log.Warn("avo play protect auto-heal failed", "err", err)
-			return false
-		}
-	}
-	waitFrameworkReady(hctx, a)
-	return true
-}
-
-func waitFrameworkReady(ctx context.Context, a adb.Client) {
-	for i := 0; i < 20; i++ {
-		c, cancel := context.WithTimeout(ctx, 2*time.Second)
-		out, err := a.Shell(c, "getprop init.svc.zygote")
-		cancel()
-		if err == nil && strings.TrimSpace(out) == "running" {
-			c2, cancel2 := context.WithTimeout(ctx, 2*time.Second)
-			out2, err2 := a.Shell(c2, "pm path com.android.vending")
-			cancel2()
-			if err2 == nil && strings.Contains(out2, "package:") {
-				return
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
 }

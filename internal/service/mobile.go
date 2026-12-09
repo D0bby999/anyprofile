@@ -712,17 +712,14 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 	}
 	s.pushMobileBadge(d.ID, net.Country, badgeStatus, badgeLabel)
 	if d.WithGMS {
-		if id, ok := vm.ParseIdentity(d.IdentityJSON); !ok || !vm.CertifiedAVOProfile(canonicalMobileTemplate(id.Template)) {
+		// Only populate missing/corrupt identities; never silently mutate an existing
+		// device's hardware identity on boot, which breaks Google session trust.
+		if _, ok := vm.ParseIdentity(d.IdentityJSON); !ok {
 			if len(s.loadAVOProfiles()) > 0 {
 				upgraded := s.pickMobileIdentity(d.ID, "", d.ID)
-				if ok && id.Serial != "" {
-					upgraded.Serial = id.Serial
-				}
 				d.IdentityJSON = vm.MarshalIdentity(upgraded)
 				if uerr := s.Store.UpdateMobileDevice(d); uerr != nil {
-					s.Log.Warn("upgrade uncertified mobile identity", "device", d.ID, "err", uerr)
-				} else {
-					s.Log.Info("upgraded uncertified mobile identity for Play Protect", "device", d.ID, "from", id.Template, "to", upgraded.Template)
+					s.Log.Warn("populate missing mobile identity", "device", d.ID, "err", uerr)
 				}
 			}
 		}
