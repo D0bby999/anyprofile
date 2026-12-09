@@ -15,6 +15,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"compress/gzip"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -133,14 +134,31 @@ func (s *sealer) Close() error { return s.emit(s.buf, true) }
 // Write archives srcDir, skipping what skip selects, and encrypts it to w.
 // It returns the number of bytes written.
 func Write(w io.Writer, srcDir string, key []byte, skip func(rel string, d fs.DirEntry) bool) (int64, error) {
-	a, err := NewArchive(w, key)
+	return WriteContext(context.Background(), w, srcDir, key, skip)
+}
+
+// WriteContext is like Write but stops promptly when ctx is cancelled.
+func WriteContext(ctx context.Context, w io.Writer, srcDir string, key []byte, skip func(rel string, d fs.DirEntry) bool) (int64, error) {
+	a, err := NewArchive(&ctxWriter{ctx: ctx, w: w}, key)
 	if err != nil {
 		return 0, err
 	}
-	if err := a.AddDir(srcDir, "", skip); err != nil {
+	if err := a.addDir(ctx, srcDir, "", skip); err != nil {
 		return a.s.n, err
 	}
 	return a.Close()
+}
+
+type ctxWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c *ctxWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.w.Write(p)
 }
 
 // Archive is an encrypted archive built from folders and in-memory files,
@@ -163,8 +181,15 @@ func NewArchive(w io.Writer, key []byte) (*Archive, error) {
 // AddDir adds srcDir under prefix ("" for the top), skipping what skip
 // selects; skip sees paths relative to srcDir.
 func (a *Archive) AddDir(srcDir, prefix string, skip func(rel string, d fs.DirEntry) bool) error {
+	return a.addDir(context.Background(), srcDir, prefix, skip)
+}
+
+func (a *Archive) addDir(ctx context.Context, srcDir, prefix string, skip func(rel string, d fs.DirEntry) bool) error {
 	return filepath.WalkDir(srcDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		rel, err := filepath.Rel(srcDir, path)

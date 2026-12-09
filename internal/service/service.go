@@ -76,7 +76,8 @@ type Service struct {
 	ctlMu        sync.Mutex
 	controls     map[string]*control.Device // the agent's handle on each running mobile device
 	mobileLocale map[string]string          // the proxy's language set at each device's last open
-	snapLocks    map[string]profileLock     // one per profile: snapshots and launches take turns
+	snapLocks    map[string]profileLock        // one per profile: snapshots and launches take turns
+	snapCancel   map[string]context.CancelFunc // cancels an in-progress close snapshot when reopening
 
 	pauseMu        sync.Mutex
 	pauseTimers    map[string]*time.Timer // freeze a headless device after a quiet period

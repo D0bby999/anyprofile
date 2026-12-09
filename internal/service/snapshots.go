@@ -28,6 +28,9 @@ const (
 	keepOther = 3
 	// busyWait is how long a launch waits for a snapshot of its profile.
 	busyWait = 60 * time.Second
+	// closeSnapshotGrace is how long a reopen waits for an automatic close
+	// snapshot before cancelling it so the user is never blocked by background I/O.
+	closeSnapshotGrace = 2 * time.Second
 )
 
 // snapshotSkip are folders and files a snapshot leaves out: Chromium caches
@@ -39,11 +42,16 @@ var snapshotSkip = append(append(append(append([]string(nil), cacheDirs...), com
 	"SingletonLock", "SingletonCookie", "SingletonSocket", "lockfile", "DevToolsActivePort",
 	"Crashpad")
 
-func skipInSnapshot(rel string, _ fs.DirEntry) bool {
+func skipInSnapshot(rel string, d fs.DirEntry) bool {
 	for _, s := range snapshotSkip {
 		if rel == s {
 			return true
 		}
+	}
+	// IndexedDB blob folders store cached media (e.g. hundreds of MB of TikTok video blobs),
+	// not login/session state which lives in Cookies, Local Storage and *.indexeddb.leveldb.
+	if d != nil && d.IsDir() && strings.HasPrefix(rel, "Default/IndexedDB/") && strings.HasSuffix(rel, ".indexeddb.blob") {
+		return true
 	}
 	return false
 }
@@ -81,6 +89,30 @@ func (l profileLock) acquire(wait time.Duration) bool {
 }
 
 func (l profileLock) release() { <-l }
+
+func (s *Service) setCloseCancel(id string, cancel context.CancelFunc) {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	if s.snapCancel == nil {
+		s.snapCancel = map[string]context.CancelFunc{}
+	}
+	s.snapCancel[id] = cancel
+}
+
+func (s *Service) clearCloseCancel(id string) {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
+	delete(s.snapCancel, id)
+}
+
+func (s *Service) cancelCloseSnapshot(id string) {
+	s.snapMu.Lock()
+	cancel := s.snapCancel[id]
+	s.snapMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
 
 func (s *Service) SnapshotSettings() SnapshotSettings {
 	st := SnapshotSettings{Auto: true, Keep: defaultKeep}
@@ -236,10 +268,10 @@ func (s *Service) TakeSnapshot(id, reason string) (store.Snapshot, error) {
 		return store.Snapshot{}, apperr.New("snapshot_busy", "a snapshot of this profile is in progress")
 	}
 	defer lock.release()
-	return s.takeLocked(id, reason)
+	return s.takeLocked(context.Background(), id, reason)
 }
 
-func (s *Service) takeLocked(id, reason string) (store.Snapshot, error) {
+func (s *Service) takeLocked(ctx context.Context, id, reason string) (store.Snapshot, error) {
 	if _, err := os.Stat(s.Dirs.Profile(id)); err != nil {
 		return store.Snapshot{}, apperr.New("nothing_to_snapshot", "the profile has never been opened")
 	}
@@ -260,7 +292,7 @@ func (s *Service) takeLocked(id, reason string) (store.Snapshot, error) {
 	if err != nil {
 		return store.Snapshot{}, err
 	}
-	n, err := snapshot.Write(tmp, s.Dirs.Profile(id), key, skipInSnapshot)
+	n, err := snapshot.WriteContext(ctx, tmp, s.Dirs.Profile(id), key, skipInSnapshot)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -321,7 +353,7 @@ func (s *Service) RestoreSnapshot(snapshotID int64) (int64, error) {
 
 	var before int64
 	if fileExists(s.Dirs.Profile(id)) {
-		b, err := s.takeLocked(id, "before-restore")
+		b, err := s.takeLocked(context.Background(), id, "before-restore")
 		if err != nil {
 			return 0, err
 		}
@@ -406,12 +438,15 @@ func (s *Service) DeleteAllSnapshots() error {
 	return nil
 }
 
-// BeforeLaunch waits for a snapshot of the profile to finish and refreshes the
-// proxy exit identity before the browser reads the profile row (Launcher.BeforeStart).
+// BeforeLaunch waits briefly for a close snapshot to finish, cancelling it if
+// it takes too long, and refreshes the proxy exit identity before launch.
 func (s *Service) BeforeLaunch(profileID string) error {
 	lock := s.lockFor(profileID)
-	if !lock.acquire(busyWait) {
-		return apperr.New("snapshot_busy", "a snapshot of this profile is in progress")
+	if !lock.acquire(closeSnapshotGrace) {
+		s.cancelCloseSnapshot(profileID)
+		if !lock.acquire(busyWait) {
+			return apperr.New("snapshot_busy", "a snapshot of this profile is in progress")
+		}
 	}
 	lock.release()
 	s.reencryptProfileCookies(profileID)
@@ -427,15 +462,25 @@ func (s *Service) AfterExit(profileID string, ranFor time.Duration) {
 	if !lock.acquire(busyWait) {
 		return
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.setCloseCancel(profileID, cancel)
 	go func() {
-		defer lock.release()
+		defer func() {
+			s.clearCloseCancel(profileID)
+			cancel()
+			lock.release()
+		}()
 		for _, c := range downloadCaches {
 			os.RemoveAll(filepath.Join(s.Dirs.Profile(profileID), c))
 		}
 		if ranFor < autoSnapshotAfter || !s.SnapshotSettings().Auto {
 			return
 		}
-		if _, err := s.takeLocked(profileID, "close"); err != nil {
+		if _, err := s.takeLocked(ctx, profileID, "close"); err != nil {
+			if errors.Is(err, context.Canceled) {
+				s.Log.Info("snapshot on close cancelled for reopen", "profile", profileID)
+				return
+			}
 			s.Log.Warn("snapshot on close", "profile", profileID, "err", err)
 		}
 	}()

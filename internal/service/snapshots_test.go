@@ -23,7 +23,14 @@ func snapshotProfile(t *testing.T) (*Service, string) {
 	}
 	write(t, filepath.Join(dir, "Default", "Cookies"), "v1")
 	write(t, filepath.Join(dir, "Default", "Cache", "x"), "cache")
-	for _, d := range []string{"WasmTtsEngine/1", "component_crx_cache", "Default/Service Worker/CacheStorage", "Default/Service Worker/Database"} {
+	for _, d := range []string{
+		"WasmTtsEngine/1",
+		"component_crx_cache",
+		"Default/Service Worker/CacheStorage",
+		"Default/Service Worker/Database",
+		"Default/IndexedDB/https_www.tiktok.com_0.indexeddb.blob",
+		"Default/IndexedDB/https_www.tiktok.com_0.indexeddb.leveldb",
+	} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -32,6 +39,8 @@ func snapshotProfile(t *testing.T) (*Service, string) {
 	write(t, filepath.Join(dir, "component_crx_cache", "a.crx"), "crx")
 	write(t, filepath.Join(dir, "Default", "Service Worker", "CacheStorage", "c"), "site cache")
 	write(t, filepath.Join(dir, "Default", "Service Worker", "Database", "d"), "registrations")
+	write(t, filepath.Join(dir, "Default", "IndexedDB", "https_www.tiktok.com_0.indexeddb.blob", "1"), "video blob")
+	write(t, filepath.Join(dir, "Default", "IndexedDB", "https_www.tiktok.com_0.indexeddb.leveldb", "LOG"), "idb meta")
 	return s, p.ID
 }
 
@@ -73,6 +82,12 @@ func TestSnapshotRestoreAndUndo(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(dir, "Default", "Service Worker", "Database", "d")); got != "registrations" {
 		t.Fatalf("service worker registrations = %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Default", "IndexedDB", "https_www.tiktok.com_0.indexeddb.blob")); !os.IsNotExist(err) {
+		t.Fatal("indexeddb blob cache came back from the snapshot")
+	}
+	if got := read(t, filepath.Join(dir, "Default", "IndexedDB", "https_www.tiktok.com_0.indexeddb.leveldb", "LOG")); got != "idb meta" {
+		t.Fatalf("indexeddb leveldb = %q", got)
 	}
 	// Components are not in the snapshot; the ones on disk are kept.
 	if got := read(t, filepath.Join(dir, "WasmTtsEngine", "1", "voice")); got != "tts" {
@@ -175,5 +190,30 @@ func TestSetSnapshotSettingsPrunesImmediatelyAndOrphans(t *testing.T) {
 	}
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatal("orphan .apsnap file survived PruneSnapshots")
+	}
+}
+
+func TestBeforeLaunchCancelsSlowCloseSnapshot(t *testing.T) {
+	s, id := snapshotProfile(t)
+	lock := s.lockFor(id)
+	if !lock.acquire(time.Second) {
+		t.Fatal("failed to acquire lock")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.setCloseCancel(id, cancel)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-ctx.Done()
+		s.clearCloseCancel(id)
+		lock.release()
+	}()
+	start := time.Now()
+	if err := s.BeforeLaunch(id); err != nil {
+		t.Fatalf("BeforeLaunch returned error: %v", err)
+	}
+	<-done
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("BeforeLaunch waited too long: %v", elapsed)
 	}
 }
