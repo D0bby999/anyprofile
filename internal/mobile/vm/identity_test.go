@@ -154,6 +154,11 @@ func TestPlayProtectClearScriptAndAllowlist(t *testing.T) {
 			t.Fatalf("PlayProtectClearScript missing %q", want)
 		}
 	}
+	clearIdx := strings.Index(PlayProtectClearScript, "pm clear com.google.android.gms")
+	rmIdx := strings.Index(PlayProtectClearScript, "rm -rf /data/misc_ce/0/checkin/checkin_id_token")
+	if clearIdx < 0 || rmIdx < 0 || clearIdx > rmIdx {
+		t.Fatalf("PlayProtectClearScript must pm clear GMS before deleting checkin_id_token: %s", PlayProtectClearScript)
+	}
 	for _, okID := range []string{"google-pixel-8-pro", "samsung-galaxy-s24", "samsung-galaxy-a52s-5g", "redmi-note-13-pro-5g", "poco-f6", "poco-x6-pro"} {
 		if !CertifiedAVOProfile(okID) {
 			t.Fatalf("expected %q to be certified", okID)

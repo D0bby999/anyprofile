@@ -176,6 +176,17 @@ func (d *Driver) Metrics(id string) mobile.Metrics {
 
 func (d *Driver) ensureDisks(ctx context.Context, rt Runtime, dev mobile.Device, inst string) error {
 	if exists(filepath.Join(inst, "userdata.img")) {
+		if dev.WithGMS && vmmSupportsSuper(rt.VMM) {
+			if !exists(filepath.Join(inst, bakedGMSMarker)) {
+				if _, err := d.PrepareGMSBase(ctx, rt); err != nil {
+					return err
+				}
+			} else if _, ok := gmsBaseReady(rt); !ok {
+				if _, err := d.PrepareGMSBase(ctx, rt); err != nil {
+					d.log.Warn("avo super-gms upgrade skipped", "err", err)
+				}
+			}
+		}
 		return nil
 	}
 	var err error
@@ -306,6 +317,9 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 		}
 		applyCloneReinit(bgCtx, p.adb, instDir, d.log)
 		applyPlayProtectReinit(bgCtx, p.adb, instDir, d.log)
+		if dev.WithGMS {
+			autoHealPlayProtect(bgCtx, p.adb, instDir, d.log)
+		}
 		applyAutoInstallAPK(bgCtx, p.adb, instDir, d.log)
 		startHomePinWatcher(bgCtx, p.adb, d.log)
 		c, cancel := context.WithTimeout(bgCtx, 12*time.Second)
@@ -351,6 +365,13 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	_, _ = p.adb.Shell(c, batch.String())
 	cancel()
+
+	// Run one-time clone/Play Protect reinits synchronously before Wi-Fi and UI Running state
+	// so GMS cannot race and check in with a stale/poisoned Checkin ID.
+	if !o.Headless && instDir != "" && (exists(filepath.Join(instDir, cloneReinitMarker)) || exists(filepath.Join(instDir, playProtectReinitMarker))) {
+		applyCloneReinit(ctx, p.adb, instDir, d.log)
+		applyPlayProtectReinit(ctx, p.adb, instDir, d.log)
+	}
 
 	// For interactive windowed launches, offload slow Wi-Fi polling / first-boot
 	// setup so AnyProfile's UI transitions to Running in lockstep with the phone window.
@@ -499,14 +520,21 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
 done`
 
 func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, instDir string, dial vnet.Dialer, timeout time.Duration, onControlReady func(*proc)) (*proc, error) {
-	superPath, err := d.sharedSuperFor(rt, instDir)
+	superPath, err := d.sharedSuperFor(rt, instDir, dev.WithGMS)
 	if err != nil {
 		return nil, err
 	}
 	useSharedSuper := vmmSupportsSuper(rt.VMM)
 	if useSharedSuper {
-		// Remove redundant per-instance super.img left by pre-shared-super versions.
-		_ = os.Remove(filepath.Join(instDir, "super.img"))
+		// Only remove legacy per-instance super.img once shared super matches
+		// the device's GMS requirement; never wipe a legacy GMS super.img if
+		// super-gms.img is unavailable.
+		instSuper := filepath.Join(instDir, "super.img")
+		if !dev.WithGMS || filepath.Base(superPath) == superGMSName {
+			_ = os.Remove(instSuper)
+		} else if exists(instSuper) {
+			superPath = instSuper
+		}
 	} else {
 		// Legacy VMM without --super reads super.img from instDir; APFS-clone it on demand.
 		instSuper := filepath.Join(instDir, "super.img")

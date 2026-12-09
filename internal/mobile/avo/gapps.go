@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	gappsReadyStamp = "cuttlefish-mtg-16.0-v5\n"
+	gappsReadyStamp = "cuttlefish-mtg-16.0-v6\n"
 	cleanReadyStamp = "cuttlefish-clean-16.0-v3\n"
 	bakedGMSMarker  = ".baked_gms"
 	superGMSName    = "super-gms.img"
@@ -103,17 +103,35 @@ func (d *Driver) ensureSharedSuper(rt Runtime) (string, error) {
 }
 
 // sharedSuperFor selects the read-only super image for instDir: baked
-// super-gms.img when the device was provisioned from a baked GMS base, or the
-// shared base super.img otherwise (preserving 100% compatibility with older
-// remount-based devices).
-func (d *Driver) sharedSuperFor(rt Runtime, instDir string) (string, error) {
+// super-gms.img when the device wants GMS or was provisioned from a baked GMS
+// base, or the shared base super.img otherwise. Legacy GMS devices created
+// before shared super-gms.img are migrated automatically (vbmeta flags=0x3 +
+// .baked_gms marker) so they never lose MindTheGapps by falling back to clean
+// super.img.
+func (d *Driver) sharedSuperFor(rt Runtime, instDir string, withGMS bool) (string, error) {
 	base, err := d.ensureSharedSuper(rt)
 	if err != nil {
 		return "", err
 	}
-	if instDir != "" && exists(filepath.Join(instDir, bakedGMSMarker)) {
+	wantGMS := withGMS || (instDir != "" && exists(filepath.Join(instDir, bakedGMSMarker)))
+	if wantGMS {
 		gmsSuper := filepath.Join(rt.ImageDir, superGMSName)
 		if exists(gmsSuper) {
+			if instDir != "" && !exists(filepath.Join(instDir, bakedGMSMarker)) {
+				gmsVbmeta := filepath.Join(gmsBaseDir(rt), "vbmeta.img")
+				if data, err := os.ReadFile(gmsVbmeta); err == nil {
+					dst := filepath.Join(instDir, "vbmeta.img")
+					tmp := dst + ".tmp"
+					if err := os.WriteFile(tmp, data, 0o600); err != nil {
+						return "", fmt.Errorf("sync gms vbmeta: %w", err)
+					}
+					if err := os.Rename(tmp, dst); err != nil {
+						_ = os.Remove(tmp)
+						return "", fmt.Errorf("sync gms vbmeta: %w", err)
+					}
+				}
+				_ = os.WriteFile(filepath.Join(instDir, bakedGMSMarker), []byte("1\n"), 0o600)
+			}
 			return gmsSuper, nil
 		}
 	}
@@ -718,6 +736,9 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 	if err := extractMindTheGapps(zipPath, stageDir); err != nil {
 		return "", fmt.Errorf("extract MindTheGapps: %w", err)
 	}
+	if err := stagePropSeal(stageDir); err != nil {
+		return "", fmt.Errorf("stage ap-prop-seal: %w", err)
+	}
 
 	// Step 1: Boot a temporary builder VM to construct repacked ext4 images of
 	// product_a and system_ext_a with MindTheGapps merged and exact SELinux
@@ -870,6 +891,7 @@ func (d *Driver) buildGMSPartitions(ctx context.Context, rt Runtime, workDir, st
 S=/data/local/tmp/avo-gapps
 find "$S" -type d -exec chmod 0755 {} +
 find "$S" -type f -exec chmod 0644 {} +
+[ -f "$S/product/bin/ap-prop-seal" ] && chmod 0755 "$S/product/bin/ap-prop-seal"
 chown -R 0:0 "$S"
 for P in product system_ext; do
   SRC_KB=$(du -sk "/$P" | awk '{print $1}')
@@ -1008,4 +1030,19 @@ func extractMindTheGapps(zipPath, dstDir string) error {
 		}
 	}
 	return nil
+}
+
+func stagePropSeal(stageDir string) error {
+	binDir := filepath.Join(stageDir, "product", "bin")
+	initDir := filepath.Join(stageDir, "product", "etc", "init")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(initDir, 0o755); err != nil {
+		return err
+	}
+	if err := extractPropSeal(filepath.Join(binDir, "ap-prop-seal")); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(initDir, "ap-prop-seal.rc"), []byte(propSealInitRC), 0o644)
 }

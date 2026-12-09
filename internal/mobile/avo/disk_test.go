@@ -56,6 +56,7 @@ func TestCloneDeviceClonesDisksAndMarksReinit(t *testing.T) {
 		}
 	}
 	_ = os.WriteFile(filepath.Join(srcInst, ".gpu_layers_ready"), []byte("1\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(srcInst, "identity.prop"), []byte("ro.build.fingerprint=test/fp\n"), 0o600)
 
 	ref, imgVer, err := d.CloneDevice(context.Background(), src, dst, true)
 	if err != nil {
@@ -77,6 +78,9 @@ func TestCloneDeviceClonesDisksAndMarksReinit(t *testing.T) {
 	}
 	if !exists(filepath.Join(dstInst, ".gpu_layers_ready")) {
 		t.Fatalf("expected .gpu_layers_ready copied")
+	}
+	if got := readIdentityProp(filepath.Join(dstInst, "identity.prop"), "ro.build.fingerprint"); got != "test/fp" {
+		t.Fatalf("expected identity.prop copied to clone, got %q", got)
 	}
 }
 
@@ -124,9 +128,8 @@ func TestNeedsPlayProtectReinitOnDLKMUpgrade(t *testing.T) {
 	fp := "Xiaomi/venus_global/venus:13/TKQ1.220829.002/V14.0.4.0.TKBMIXM:user/release-keys"
 	spec := LaunchSpec{
 		Fingerprint:    fp,
-		PropertiesText: "ro.build.fingerprint=" + fp + "\nro.vendor_dlkm.build.tags=release-keys\n",
+		PropertiesText: "ro.build.fingerprint=" + fp + "\nro.vendor.build.fingerprint=" + fp + "\nro.vendor_dlkm.build.tags=release-keys\n",
 	}
-	// 1. Brand-new device (no identity.prop): stamps .play_protect_v2 and skips reinit.
 	if needsPlayProtectReinit(dir, prop, spec) {
 		t.Fatal("expected brand-new device to skip reinit")
 	}
@@ -134,8 +137,6 @@ func TestNeedsPlayProtectReinitOnDLKMUpgrade(t *testing.T) {
 		t.Fatal("expected brand-new device to be stamped")
 	}
 
-	// 2. Existing device that already booted on v1.2.7/v1.3.0 (has dlkm tags, no stamp yet):
-	// must trigger one-time reinit to wipe stale pre-v1.2.7 gmscompliance cache.
 	dir2 := t.TempDir()
 	prop2 := filepath.Join(dir2, "identity.prop")
 	if err := os.WriteFile(prop2, []byte(spec.PropertiesText), 0o600); err != nil {
@@ -144,12 +145,17 @@ func TestNeedsPlayProtectReinitOnDLKMUpgrade(t *testing.T) {
 	if !needsPlayProtectReinit(dir2, prop2, spec) {
 		t.Fatal("expected unstamped existing device to trigger one-time reinit")
 	}
-	// Once stamped after reinit, subsequent boots with identical props must not reinit again.
 	if err := os.WriteFile(filepath.Join(dir2, playProtectStampMarker), []byte("1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if needsPlayProtectReinit(dir2, prop2, spec) {
 		t.Fatal("expected stamped device with unchanged props to skip reinit")
+	}
+	if err := os.WriteFile(prop2, []byte("ro.build.fingerprint="+fp+"\nro.vendor_dlkm.build.tags=release-keys\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !needsPlayProtectReinit(dir2, prop2, spec) {
+		t.Fatal("expected missing ro.vendor.build.fingerprint to trigger reinit")
 	}
 }
 
@@ -285,5 +291,63 @@ func TestBackupRestoreSyncsBakedGMSMarker(t *testing.T) {
 	}
 	if exists(filepath.Join(inst, bakedGMSMarker)) {
 		t.Fatal("Restore of legacy backup left stale .baked_gms marker")
+	}
+}
+
+func TestLegacyGMSDeviceMigratesToSharedSuperGMS(t *testing.T) {
+	imgDir := t.TempDir()
+	gmsDir := filepath.Join(imgDir, "gms")
+	instDir := t.TempDir()
+	if err := os.MkdirAll(gmsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Raw (non-sparse) super.img and super-gms.img + distinct vbmeta.img.
+	if err := os.WriteFile(filepath.Join(imgDir, "super.img"), []byte("RAW-BASE-SUPER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, superGMSName), []byte("RAW-GMS-SUPER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(gmsDir, "vbmeta.img"), []byte("VBMETA-FLAGS-0x3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(instDir, "vbmeta.img"), []byte("LEGACY-FLAGS-0x1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	d := New(filepath.Join(t.TempDir(), "qemu"), t.TempDir(), nil)
+	rt := Runtime{ImageDir: imgDir}
+
+	// Non-GMS device stays on clean super.img and leaves vbmeta untouched.
+	nonGMSInst := t.TempDir()
+	if err := os.WriteFile(filepath.Join(nonGMSInst, "vbmeta.img"), []byte("STOCK-0x0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotClean, err := d.sharedSuperFor(rt, nonGMSInst, false)
+	if err != nil {
+		t.Fatalf("sharedSuperFor(non-GMS): %v", err)
+	}
+	if filepath.Base(gotClean) != "super.img" {
+		t.Fatalf("non-GMS got %s, want super.img", gotClean)
+	}
+	if exists(filepath.Join(nonGMSInst, bakedGMSMarker)) {
+		t.Fatal("non-GMS device unexpectedly got .baked_gms")
+	}
+
+	// Legacy GMS device (no .baked_gms yet) must select super-gms.img, sync
+	// patched vbmeta.img, and stamp .baked_gms.
+	gotGMS, err := d.sharedSuperFor(rt, instDir, true)
+	if err != nil {
+		t.Fatalf("sharedSuperFor(legacy GMS): %v", err)
+	}
+	if filepath.Base(gotGMS) != superGMSName {
+		t.Fatalf("legacy GMS got %s, want %s", gotGMS, superGMSName)
+	}
+	if !exists(filepath.Join(instDir, bakedGMSMarker)) {
+		t.Fatal("legacy GMS device did not get .baked_gms stamped")
+	}
+	vb, err := os.ReadFile(filepath.Join(instDir, "vbmeta.img"))
+	if err != nil || string(vb) != "VBMETA-FLAGS-0x3" {
+		t.Fatalf("legacy GMS vbmeta.img = %q err=%v, want VBMETA-FLAGS-0x3", vb, err)
 	}
 }

@@ -302,11 +302,16 @@ func TestBuildLaunchSpecConsistentLegacyAliasAndReleaseProps(t *testing.T) {
 	spec := BuildLaunchSpec(Runtime{ProfilesDir: profiles}, dev, false)
 	for _, want := range []string{
 		"ro.build.fingerprint=samsung/e3qxxx/e3q:14/UP1A.231005.007/S928BXXU1AXB5:user/release-keys",
+		"ro.vendor.build.fingerprint=samsung/e3qxxx/e3q:14/UP1A.231005.007/S928BXXU1AXB5:user/release-keys",
+		"ro.system.build.fingerprint=samsung/e3qxxx/e3q:14/UP1A.231005.007/S928BXXU1AXB5:user/release-keys",
+		"ro.vendor_dlkm.build.fingerprint=samsung/e3qxxx/e3q:14/UP1A.231005.007/S928BXXU1AXB5:user/release-keys",
 		"ro.build.id=UP1A.231005.007",
 		"ro.build.version.incremental=S928BXXU1AXB5",
 		"ro.product.odm.model=SM-S928B",
 		"ro.product.odm.device=e3q",
 		"ro.product.system.model=SM-S928B",
+		"ro.product.bootimage.model=SM-S928B",
+		"ro.product.vendor_dlkm.device=e3q",
 		"ro.build.tags=release-keys",
 		"ro.build.type=user",
 		"ro.boot.verifiedbootstate=green",

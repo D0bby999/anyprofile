@@ -25,7 +25,7 @@ import (
 const (
 	cloneReinitMarker       = ".clone_reinit"
 	playProtectReinitMarker = ".play_protect_reinit"
-	playProtectStampMarker  = ".play_protect_v2"
+	playProtectStampMarker  = ".play_protect_v4"
 )
 
 func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetGoogleIDs bool) (string, string, error) {
@@ -59,6 +59,10 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 		if b, err := os.ReadFile(filepath.Join(srcInst, marker)); err == nil {
 			_ = os.WriteFile(filepath.Join(dstInst, marker), b, 0o600)
 		}
+	}
+	// Preserve previous identity.prop so needsPlayProtectReinit catches fingerprint remaps on clone.
+	if b, err := os.ReadFile(filepath.Join(srcInst, "identity.prop")); err == nil {
+		_ = os.WriteFile(filepath.Join(dstInst, "identity.prop"), b, 0o600)
 	}
 	mode := "ids\n"
 	if resetGoogleIDs {
@@ -108,7 +112,7 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 		newAndroidID,
 	)
 	if mode == "full" {
-		script += "; rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/data/com.google.android.gms/files/gmscompliance >/dev/null 2>&1 || true; pm clear com.google.android.gsf >/dev/null 2>&1 || true; pm clear com.google.android.gms >/dev/null 2>&1 || true; pm clear com.android.vending >/dev/null 2>&1 || true"
+		script += "; am force-stop com.android.vending >/dev/null 2>&1 || true; am force-stop com.google.android.gms >/dev/null 2>&1 || true; am force-stop com.google.android.gsf >/dev/null 2>&1 || true; pm clear com.android.vending >/dev/null 2>&1 || true; pm clear com.google.android.gms >/dev/null 2>&1 || true; pm clear com.google.android.gsf >/dev/null 2>&1 || true; rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/misc_de/0/checkin /data/data/com.google.android.gms/files/gmscompliance >/dev/null 2>&1 || true"
 	}
 	if clearPkg != "" {
 		script += "; pm clear " + clearPkg + " >/dev/null 2>&1 || true"
@@ -138,7 +142,7 @@ func needsPlayProtectReinit(instDir, propFile string, spec LaunchSpec) bool {
 	if !exists(filepath.Join(instDir, playProtectStampMarker)) {
 		return true
 	}
-	if spec.Fingerprint != "" && prevFP != spec.Fingerprint {
+	if spec.Fingerprint != "" && (prevFP != spec.Fingerprint || readIdentityProp(propFile, "ro.vendor.build.fingerprint") != spec.Fingerprint) {
 		return true
 	}
 	prevDLKM := readIdentityProp(propFile, "ro.vendor_dlkm.build.tags")
@@ -153,7 +157,7 @@ func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, l
 	if !exists(marker) {
 		return
 	}
-	c, cancel := context.WithTimeout(ctx, 25*time.Second)
+	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	if _, err := a.Shell(c, "su 0 sh -c '"+vm.PlayProtectClearScript+"'"); err != nil {
 		if _, err2 := a.Shell(c, vm.PlayProtectClearScript); err2 != nil {
@@ -161,6 +165,7 @@ func applyPlayProtectReinit(ctx context.Context, a adb.Client, instDir string, l
 			return
 		}
 	}
+	waitFrameworkReady(c, a)
 	_ = os.Remove(marker)
 	_ = os.WriteFile(filepath.Join(instDir, playProtectStampMarker), []byte("1\n"), 0o600)
 }

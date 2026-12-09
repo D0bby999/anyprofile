@@ -189,6 +189,12 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 			} else if t.Hardware.SoC.Board != "" {
 				setProp("ro.board.platform", t.Hardware.SoC.Board)
 			}
+			if t.Hardware.SoC.Model != "" {
+				setProp("ro.soc.model", t.Hardware.SoC.Model)
+			}
+			if t.Hardware.SoC.Manufacturer != "" {
+				setProp("ro.soc.manufacturer", t.Hardware.SoC.Manufacturer)
+			}
 			for k, v := range t.Hardware.SoC.Properties {
 				setProp(k, v)
 			}
@@ -232,7 +238,7 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		}
 	}
 	if hasID || props["ro.product.model"] != "" {
-		for _, pfx := range []string{"vendor.", "odm.", "product.", "system.", "system_ext."} {
+		for _, pfx := range []string{"vendor.", "odm.", "product.", "system.", "system_ext.", "bootimage.", "system_dlkm.", "vendor_dlkm.", "odm_dlkm."} {
 			setProp("ro.product."+pfx+"model", props["ro.product.model"])
 			setProp("ro.product."+pfx+"brand", props["ro.product.brand"])
 			setProp("ro.product."+pfx+"manufacturer", props["ro.product.manufacturer"])
@@ -242,9 +248,13 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		setProp("ro.build.tags", "release-keys")
 		setProp("ro.build.type", "user")
 		setProp("ro.build.product", props["ro.product.device"])
+		fp := props["ro.build.fingerprint"]
 		for _, pfx := range []string{"bootimage.", "system.", "system_dlkm.", "vendor.", "vendor_dlkm.", "product.", "odm.", "odm_dlkm.", "system_ext."} {
 			setProp("ro."+pfx+"build.tags", "release-keys")
 			setProp("ro."+pfx+"build.type", "user")
+			if fp != "" {
+				setProp("ro."+pfx+"build.fingerprint", fp)
+			}
 		}
 		if prod := props["ro.product.name"]; prod != "" {
 			setProp("ro.build.flavor", prod+"-user")

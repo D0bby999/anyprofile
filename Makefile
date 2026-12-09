@@ -12,7 +12,15 @@ MOBILE_RUNTIME ?= $(HOME)/Library/Application Support/AnyProfile/mobile/runtime
 BENCH_RUNS     ?= 3
 BENCH_OUT      ?= build/mobile-bench
 
-.PHONY: dev build build-windows fury-config anyprofile-view cli test test-integration lint mobile-bench mobile-faststart
+.PHONY: dev build build-windows fury-config anyprofile-view prop-seal cli test test-integration lint mobile-bench mobile-faststart
+
+prop-seal:
+	@mkdir -p internal/mobile/avo/embed
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o build/ap-prop-seal-arm64 ./cmd/ap-prop-seal
+	gzip -9 -n -c build/ap-prop-seal-arm64 > internal/mobile/avo/embed/ap-prop-seal-arm64.gz
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/ap-prop-seal-amd64 ./cmd/ap-prop-seal
+	gzip -9 -n -c build/ap-prop-seal-amd64 > internal/mobile/avo/embed/ap-prop-seal-amd64.gz
+	@rm -f build/ap-prop-seal-arm64 build/ap-prop-seal-amd64
 
 cli:
 	@mkdir -p build
@@ -44,7 +52,7 @@ SIGN_FLAGS ?=
 # not a bare executable sitting in Resources: fury-config kept the ad hoc
 # signature Rust gives arm64 binaries, and Apple's notary service rejected the
 # archive for it. It is signed on its own first, then sealed by the bundle.
-build: fury-config anyprofile-view
+build: prop-seal fury-config anyprofile-view
 	$(WAILS) build -clean -platform darwin/arm64 -ldflags "$(LDFLAGS)"
 	cp $(FURY_CONFIG) $(APP)/Contents/Resources/fury-config
 	cp $(ANYPROFILE_VIEW) $(APP)/Contents/Resources/anyprofile-view
@@ -60,7 +68,7 @@ dmg: build
 # Windows x64 app and installer. Runs on Windows (Git Bash): fury-config needs
 # the MSVC Rust toolchain and the installer NSIS. CI runs the same steps in
 # .github/workflows/windows.yml. Output: build/bin/AnyProfile-amd64-installer.exe.
-build-windows: fury-config
+build-windows: prop-seal fury-config
 	mkdir -p build/bin
 	cp $(FURY_CONFIG).exe build/bin/fury-config.exe
 	$(WAILS) build -platform windows/amd64 -nsis -ldflags "$(LDFLAGS)"
