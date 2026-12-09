@@ -1165,6 +1165,7 @@ export namespace service {
 		    return a;
 		}
 	}
+	
 	export class MobileInput {
 	    name: string;
 	    proxyId: string;

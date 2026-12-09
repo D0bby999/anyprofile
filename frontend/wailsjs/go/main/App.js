@@ -34,14 +34,6 @@ export function AddTagMany(arg1, arg2) {
   return window['go']['main']['App']['AddTagMany'](arg1, arg2);
 }
 
-export function CancelHandoff(arg1) {
-  return window['go']['main']['App']['CancelHandoff'](arg1);
-}
-
-export function CompleteHandoff(arg1) {
-  return window['go']['main']['App']['CompleteHandoff'](arg1);
-}
-
 export function AgentProfiles() {
   return window['go']['main']['App']['AgentProfiles']();
 }
@@ -80,6 +72,10 @@ export function BulkStartMobileDevices(arg1) {
 
 export function BulkStopMobileDevices(arg1) {
   return window['go']['main']['App']['BulkStopMobileDevices'](arg1);
+}
+
+export function CancelHandoff(arg1) {
+  return window['go']['main']['App']['CancelHandoff'](arg1);
 }
 
 export function CheckAllProxies() {
@@ -136,6 +132,10 @@ export function CompactAPKHostDisk() {
 
 export function CompactMobileDisk(arg1) {
   return window['go']['main']['App']['CompactMobileDisk'](arg1);
+}
+
+export function CompleteHandoff(arg1) {
+  return window['go']['main']['App']['CompleteHandoff'](arg1);
 }
 
 export function CopyAPIToken() {
@@ -400,10 +400,6 @@ export function MaxConcurrentLaunches() {
 
 export function MobileAvailability() {
   return window['go']['main']['App']['MobileAvailability']();
-}
-
-export function SetMobileEngine(arg1) {
-  return window['go']['main']['App']['SetMobileEngine'](arg1);
 }
 
 export function MobileFastStart() {
@@ -688,6 +684,10 @@ export function SetMaxConcurrentLaunches(arg1) {
 
 export function SetMobileEcoMode(arg1) {
   return window['go']['main']['App']['SetMobileEcoMode'](arg1);
+}
+
+export function SetMobileEngine(arg1) {
+  return window['go']['main']['App']['SetMobileEngine'](arg1);
 }
 
 export function SetMobileFastStart(arg1) {
