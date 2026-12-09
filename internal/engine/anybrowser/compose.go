@@ -111,6 +111,13 @@ func (a *AnyBrowser) ComposeIdentity(ctx context.Context, version string, roll u
 		return engine.Identity{}, fmt.Errorf("compose profile identity: %w", err)
 	}
 	if !ok {
+		// Low-spec hosts (e.g. 2-core Windows VMs) sit below every catalogue machine;
+		// Chrome serves cpu/memory as host-inherited, so pin a seed with host specs.
+		if cores < 4 || mem < 8 {
+			if fallback := randomSeed(); fallback != "" {
+				return engine.Identity{PersonaID: a.persona, Platform: platform, Meta: host, SeedHex: fallback}, nil
+			}
+		}
 		return engine.Identity{}, errors.New("no machine this host can serve was found; refusing to pin an impossible one")
 	}
 	meta := store.EngineMeta{HWC: comp.Cores, MemGiB: comp.MemGiB, CanvasNoise: canvasNoiseForNewProfiles}

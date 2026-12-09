@@ -209,3 +209,26 @@ func TestComposeIdentityFailsClosedWhenExplainFails(t *testing.T) {
 		t.Fatal("ComposeIdentity() succeeded with a broken engine, want a refusal")
 	}
 }
+
+func TestComposeIdentityFallsBackOnLowSpecHost(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell script as the fake binary")
+	}
+	a := New(paths.Dirs{Root: t.TempDir()})
+	a.host = func() (int, int) { return 2, 8 }
+	bin := filepath.Join(a.dir(a.pinned.Version), filepath.FromSlash(a.pinned.Bin))
+	if err := os.MkdirAll(filepath.Dir(bin), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\ncat <<'EOF'\nanybrowser fingerprint composition\ncpu                       host-inherited    host-inherited         (inherited)\nmemory                    host-inherited    host-inherited         (inherited)\nEOF\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.ComposeIdentity(context.Background(), a.pinned.Version, 0)
+	if err != nil {
+		t.Fatalf("ComposeIdentity() error on 2-core host: %v", err)
+	}
+	if id.SeedHex == "" || id.Meta.HWC != 2 || id.Meta.MemGiB != 8 {
+		t.Fatalf("ComposeIdentity() = %+v, want non-empty seed with host 2c/8GiB", id)
+	}
+}
