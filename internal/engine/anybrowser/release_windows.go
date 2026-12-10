@@ -2,18 +2,23 @@
 
 package anybrowser
 
-const (
-	Version  = "0.5.1"
-	Chromium = "155.0.8059.31"
+import (
+	"os"
+	"strings"
+)
 
-	releaseDate         = "2026-09-30"
-	legacyGoogleKeyEnv  = true
+const (
+	Version  = "0.5.1.159"
+	Chromium = "159.0.8154.34"
+
+	releaseDate         = "2026-12-10"
+	legacyGoogleKeyEnv  = false
 	platform            = "windows"
 	hostPlat            = "windows-amd64"
 	teamID              = ""
 	personaID           = "anybrowser-windows"
 	setsTZ              = false
-	supportsGeolocation = false
+	supportsGeolocation = true
 
 	previousVersion      = ""
 	previousChromium     = ""
@@ -26,14 +31,23 @@ const (
 	previousBinRel       = ""
 	previousFrameworkRel = ""
 
-	zipName      = "apostate-155.0.8059.31-windows-x64.zip"
-	zipURL       = "https://github.com/heretic-tech/apostate/releases/download/v0.5.1/" + zipName
-	zipSHA256    = "8e55e44fb7f58619461e1d42a947446dcc08a2b46493c420c8e62ae27ab9c7e5"
-	binarySHA256 = "5b4e065110a8a24bb35448d2716d26427a91618b0ee1f4b33723c4d25722de67"
-	frameworkSHA = "200e51e059e774e3f1674b7e143a769f111c9ba412b50303e025f2fe7dbc2360"
+	zipName       = "anybrowser-159.0.8154.34-windows-x64.zip"
+	engineTag     = "engine-anybrowser-0.5.1.159"
+	defaultZipURL = "https://github.com/D0bby999/anyprofile/releases/download/" + engineTag + "/" + zipName
+	zipSHA256     = "2187829e8c09f2d7a6f534ef258cd1c3644fb258b6c436b08b6aed8ae5dd7f4e"
+	binarySHA256  = "c6a80ac245948590aaaecc29bb841e497c4528669273dd819d066e6f0b832143"
+	frameworkSHA  = "5e3192ce146dd89c78ce89d7d4b4e02da33b53d98c930f016d89d96e551da5fa"
 
-	rootDir      = "apostate-155.0.8059.31-windows-x64"
+	rootDir      = "anybrowser-159.0.8154.34-windows-x64"
 	appRel       = rootDir
 	binRel       = rootDir + "/chrome.exe"
 	frameworkRel = rootDir + "/chrome.dll"
 )
+
+var zipURL = defaultZipURL
+
+func init() {
+	if v := strings.TrimSpace(os.Getenv("ANYPROFILE_ANYBROWSER_URL")); v != "" {
+		zipURL = v
+	}
+}

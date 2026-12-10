@@ -21,9 +21,9 @@ func TestBuiltinPlatformPin(t *testing.T) {
 		t.Fatalf("builtin does not match platform constants: %+v", r)
 	}
 	if platform == "windows" {
-		if Version != "0.5.1" || Chromium != "155.0.8059.31" || !legacyGoogleKeyEnv ||
-			strings.Contains(r.URL, "example.invalid") || !strings.Contains(r.URL, "/apostate-155.") {
-			t.Fatalf("Windows upstream pin replaced by an unpublished fork: %+v", r)
+		if Version != "0.5.1.159" || Chromium != "159.0.8154.34" || legacyGoogleKeyEnv ||
+			strings.Contains(r.URL, "example.invalid") || !strings.Contains(r.URL, "/anybrowser-159.") {
+			t.Fatalf("Windows pin/keyless policy changed: %+v", r)
 		}
 	} else if Version != "0.5.1.159" || Chromium != "159.0.8154.34" || legacyGoogleKeyEnv {
 		t.Fatal("macOS candidate pin/keyless policy changed")
@@ -73,17 +73,17 @@ func TestWindowsLegacyTransportContract(t *testing.T) {
 		return true
 	})
 	want := map[string]string{
-		"Version":      "0.5.1",
-		"Chromium":     "155.0.8059.31",
-		"zipName":      "apostate-155.0.8059.31-windows-x64.zip",
-		"zipSHA256":    "8e55e44fb7f58619461e1d42a947446dcc08a2b46493c420c8e62ae27ab9c7e5",
-		"binarySHA256": "5b4e065110a8a24bb35448d2716d26427a91618b0ee1f4b33723c4d25722de67",
-		"frameworkSHA": "200e51e059e774e3f1674b7e143a769f111c9ba412b50303e025f2fe7dbc2360",
-		"rootDir":      "apostate-155.0.8059.31-windows-x64",
+		"Version":      "0.5.1.159",
+		"Chromium":     "159.0.8154.34",
+		"zipName":      "anybrowser-159.0.8154.34-windows-x64.zip",
+		"zipSHA256":    "2187829e8c09f2d7a6f534ef258cd1c3644fb258b6c436b08b6aed8ae5dd7f4e",
+		"binarySHA256": "c6a80ac245948590aaaecc29bb841e497c4528669273dd819d066e6f0b832143",
+		"frameworkSHA": "5e3192ce146dd89c78ce89d7d4b4e02da33b53d98c930f016d89d96e551da5fa",
+		"rootDir":      "anybrowser-159.0.8154.34-windows-x64",
 	}
 	for key, expected := range want {
 		if values[key] != expected {
-			t.Errorf("Windows %s = %q, want retained upstream %q", key, values[key], expected)
+			t.Errorf("Windows %s = %q, want %q", key, values[key], expected)
 		}
 	}
 	workflow, err := os.ReadFile("../../../.github/workflows/windows.yml")
@@ -92,10 +92,10 @@ func TestWindowsLegacyTransportContract(t *testing.T) {
 	}
 	if !strings.Contains(string(workflow), "ANYBROWSER_ZIP: "+want["zipName"]) ||
 		!strings.Contains(string(workflow), `\anybrowser\`+want["rootDir"]) ||
-		strings.Contains(string(workflow), "anybrowser-155.") ||
+		strings.Contains(string(workflow), "apostate-155.") ||
 		!strings.Contains(string(workflow), "go run ./tools/bench/builtin-release") ||
 		!strings.Contains(string(workflow), "ANYPROFILE_TEST_ANYBROWSER_RELEASE:") {
-		t.Fatal("Windows CI asset/layout does not match the real upstream pin")
+		t.Fatal("Windows CI asset/layout does not match the pinned AnyBrowser release")
 	}
 }
 

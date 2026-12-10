@@ -19,6 +19,24 @@
   },
   {
     "engine": "anybrowser",
+    "version": "0.5.1.159",
+    "chromium": "159.0.8154.34",
+    "platform": "windows-amd64",
+    "date": "2026-12-10",
+    "url": "https://github.com/D0bby999/anyprofile/releases/download/engine-anybrowser-0.5.1.159/anybrowser-159.0.8154.34-windows-x64.zip",
+    "sha256": "2187829e8c09f2d7a6f534ef258cd1c3644fb258b6c436b08b6aed8ae5dd7f4e",
+    "files": {
+      "anybrowser-159.0.8154.34-windows-x64/chrome.exe": "c6a80ac245948590aaaecc29bb841e497c4528669273dd819d066e6f0b832143",
+      "anybrowser-159.0.8154.34-windows-x64/chrome.dll": "5e3192ce146dd89c78ce89d7d4b4e02da33b53d98c930f016d89d96e551da5fa"
+    },
+    "bin": "anybrowser-159.0.8154.34-windows-x64/chrome.exe",
+    "app": "anybrowser-159.0.8154.34-windows-x64",
+    "teamId": "",
+    "catalogue": "f7520eaac2212793d0ed147a82bf52303e77a8b18b91eb9e900c8e56acf0d117",
+    "minApp": "0.2.0"
+  },
+  {
+    "engine": "anybrowser",
     "version": "0.5.1.157",
     "chromium": "156.0.8078.74",
     "platform": "darwin-arm64",
