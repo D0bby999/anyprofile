@@ -18,7 +18,8 @@ const (
 	teamID              = ""
 	personaID           = "anybrowser-windows"
 	setsTZ              = false
-	supportsGeolocation = true
+	// Windows PrefHashStore resets external edits to default_content_setting_values.geolocation.
+	supportsGeolocation = false
 
 	previousVersion      = ""
 	previousChromium     = ""

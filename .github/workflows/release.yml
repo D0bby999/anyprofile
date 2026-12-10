@@ -187,7 +187,7 @@ jobs:
           ' "$stage/AppxManifest.xml" "$pkg_name" "$publisher" "$pub_display" "${VERSION}.0"
           makeappx="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path "*/x64/makeappx.exe" 2>/dev/null | sort -V | tail -n 1)"
           test -n "$makeappx" || { echo "makeappx.exe not found" >&2; exit 1; }
-          "$makeappx" pack /d "$(cygpath -w "$stage")" /p "$(cygpath -w "build/bin/AnyProfile-amd64.msix")" /o
+          MSYS_NO_PATHCONV=1 "$makeappx" pack /d "$(cygpath -w "$stage")" /p "$(cygpath -w "build/bin/AnyProfile-amd64.msix")" /o
       - uses: actions/upload-artifact@v4
         with:
           name: windows
