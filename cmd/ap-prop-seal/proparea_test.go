@@ -83,6 +83,7 @@ func TestPatchPropInArea(t *testing.T) {
 	area := buildTestPropArea(t, map[string]string{
 		"ro.boot.verifiedbootstate":   "orange",
 		"ro.boot.vbmeta.device_state": "unlocked",
+		"ro.oem_unlock_supported":     "1",
 		"ro.build.type":               "user",
 	})
 
@@ -96,6 +97,12 @@ func TestPatchPropInArea(t *testing.T) {
 	changed, err = patchPropInArea(area, "ro.boot.vbmeta.device_state", "locked")
 	if err != nil || !changed {
 		t.Fatalf("patch device_state: changed=%v err=%v", changed, err)
+	}
+	if ch, err := patchPropInArea(area, "ro.oem_unlock_supported", "0"); err != nil || !ch {
+		t.Fatalf("patch ro.oem_unlock_supported: changed=%v err=%v", ch, err)
+	}
+	if v, ok := readPropInArea(area, "ro.oem_unlock_supported"); !ok || v != "0" {
+		t.Fatalf("ro.oem_unlock_supported after patch = %q ok=%v", v, ok)
 	}
 	if v, ok := readPropInArea(area, "ro.boot.verifiedbootstate"); !ok || v != "green" {
 		t.Fatalf("verifiedbootstate after patch = %q ok=%v", v, ok)
@@ -114,7 +121,7 @@ func TestPatchPropInArea(t *testing.T) {
 	if _, err := patchPropInArea(area, "ro.boot.verifiedbootstate", "longer-than-green"); err != errTooLong {
 		t.Fatalf("expected errTooLong, got %v", err)
 	}
-	if binary.LittleEndian.Uint32(area[4:8]) != 12 {
-		t.Fatalf("area serial = %d, want 12", binary.LittleEndian.Uint32(area[4:8]))
+	if binary.LittleEndian.Uint32(area[4:8]) != 13 {
+		t.Fatalf("area serial = %d, want 13", binary.LittleEndian.Uint32(area[4:8]))
 	}
 }

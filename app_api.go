@@ -374,6 +374,14 @@ func (m apiMobile) PurgeMobile(ctx context.Context, ref, confirm string) error {
 	return m.svc.PurgeMobileDevice(ctx, d.ID)
 }
 
+func (m apiMobile) MobilePlayProtectInfo(ctx context.Context, id string) (vm.PlayProtectInfo, error) {
+	return m.svc.MobilePlayProtectInfo(ctx, id)
+}
+
+func (m apiMobile) FixMobilePlayProtect(ctx context.Context, id string) error {
+	return m.svc.FixMobilePlayProtect(ctx, id)
+}
+
 type apiAPK struct{ svc *service.Service }
 
 func (a apiAPK) toAPIAPK(rec store.MobileAPK, countries map[string]string, running bool) api.APKApp {

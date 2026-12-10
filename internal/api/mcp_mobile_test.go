@@ -19,6 +19,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/automation"
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/control"
+	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
 type fakeMobile struct {
@@ -60,6 +61,23 @@ func (f *fakeMobile) MobileMetrics(id string) (mobile.Metrics, error) {
 }
 
 func (f *fakeMobile) MobileControl(id string) (DeviceControl, error) { return f.ctl, nil }
+
+func (f *fakeMobile) MobilePlayProtectInfo(_ context.Context, id string) (vm.PlayProtectInfo, error) {
+	return vm.PlayProtectInfo{
+		Status:          "uncertified",
+		GSFID:           "4255678537152397276",
+		IssuedAt:        1700000000,
+		ExpiresAt:       1700700000,
+		RegistrationURL: vm.PlayProtectUncertifiedURL,
+	}, nil
+}
+
+func (f *fakeMobile) FixMobilePlayProtect(_ context.Context, id string) error {
+	f.mu.Lock()
+	f.started = append(f.started, "pp-refresh:"+id)
+	f.mu.Unlock()
+	return nil
+}
 
 type fakeControl struct {
 	mu     sync.Mutex
@@ -365,5 +383,26 @@ func TestMCPMobileManageTools(t *testing.T) {
 	}
 	if out, isErr := call(t, cs, "device_purge", map[string]any{"device": "Spare", "confirm": "Spare"}); isErr || !slices.Equal(fm.purged, []string{"Spare"}) {
 		t.Fatalf("device_purge = %q (err=%v)", out, isErr)
+	}
+}
+
+func TestMCPDevicePlayProtect(t *testing.T) {
+	fm := &fakeMobile{ctl: &fakeControl{}, devices: []MobileDevice{
+		{ID: "d1", Serial: 1, Name: "Dobby", State: "running"},
+	}}
+	_, _, srv := mcpSetupWith(t, fm)
+	cs, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby"}); isErr || !strings.Contains(out, "4255678537152397276") || !strings.Contains(out, "status=uncertified") {
+		t.Fatalf("device_play_protect status = %q (err=%v)", out, isErr)
+	}
+	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "refresh"}); isErr || !strings.Contains(out, "Google accounts preserved") {
+		t.Fatalf("device_play_protect refresh = %q (err=%v)", out, isErr)
+	}
+	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "wipe"}); !isErr || !strings.Contains(out, "mobile_play_protect_action") {
+		t.Fatalf("device_play_protect invalid = %q (err=%v)", out, isErr)
 	}
 }

@@ -8,6 +8,7 @@ import {site} from '../models';
 import {engine} from '../models';
 import {macro} from '../models';
 import {mobile} from '../models';
+import {vm} from '../models';
 import {sync} from '../models';
 import {fury} from '../models';
 import {pro} from '../models';
@@ -219,6 +220,8 @@ export function MobileHostStats():Promise<mobile.HostStats>;
 export function MobileMacroRecording():Promise<string>;
 
 export function MobileMetrics(arg1:string):Promise<mobile.Metrics>;
+
+export function MobilePlayProtectInfo(arg1:string):Promise<vm.PlayProtectInfo>;
 
 export function MobilePreviewFrame(arg1:string):Promise<string>;
 

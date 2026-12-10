@@ -418,6 +418,10 @@ export function MobileMetrics(arg1) {
   return window['go']['main']['App']['MobileMetrics'](arg1);
 }
 
+export function MobilePlayProtectInfo(arg1) {
+  return window['go']['main']['App']['MobilePlayProtectInfo'](arg1);
+}
+
 export function MobilePreviewFrame(arg1) {
   return window['go']['main']['App']['MobilePreviewFrame'](arg1);
 }

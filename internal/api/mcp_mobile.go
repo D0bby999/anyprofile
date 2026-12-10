@@ -17,6 +17,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/automation"
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/control"
+	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
 type MobileDevice struct {
@@ -245,6 +246,11 @@ type deviceAFKIn struct {
 type devicePortalIn struct {
 	deviceArg
 	Enable bool `json:"enable" jsonschema:"true to enable ~50ms Accessibility Portal, false to disable"`
+}
+
+type devicePlayProtectIn struct {
+	deviceArg
+	Action string `json:"action,omitempty" jsonschema:"status (default, reads GSF ID and Play Protect verdict) or refresh (clears compliance cache without signing out Google accounts)"`
 }
 
 type deviceAppIn struct {
@@ -1096,6 +1102,37 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 				return nil, err
 			}
 			return text("Aurora Store installed and opened."), nil
+		})
+
+	addDevice(s, srv, "device_play_protect", "Inspect Google Play Protect status and GSF Android ID (action: status), or run a non-destructive compliance cache refresh without removing Google accounts (action: refresh).", false,
+		func(ctx context.Context, d MobileDevice, in devicePlayProtectIn) (*mcp.CallToolResult, error) {
+			pp, ok := s.Mobile.(interface {
+				MobilePlayProtectInfo(context.Context, string) (vm.PlayProtectInfo, error)
+				FixMobilePlayProtect(context.Context, string) error
+			})
+			if !ok {
+				return nil, apperr.New("mobile_unsupported", "Play Protect inspection is not supported by this backend")
+			}
+			action := strings.ToLower(strings.TrimSpace(in.Action))
+			if action == "" {
+				action = "status"
+			}
+			switch action {
+			case "status":
+				info, err := pp.MobilePlayProtectInfo(ctx, d.ID)
+				if err != nil {
+					return nil, err
+				}
+				return text(fmt.Sprintf("status=%s gsf_id=%s issued_at=%d expires_at=%d register_url=%s",
+					info.Status, info.GSFID, info.IssuedAt, info.ExpiresAt, info.RegistrationURL)), nil
+			case "refresh":
+				if err := pp.FixMobilePlayProtect(ctx, d.ID); err != nil {
+					return nil, err
+				}
+				return text("Refreshed Play Protect compliance cache (Google accounts preserved)."), nil
+			default:
+				return nil, apperr.New("mobile_play_protect_action", "action must be status or refresh").Never()
+			}
 		})
 }
 

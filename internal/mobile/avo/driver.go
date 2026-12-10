@@ -471,30 +471,34 @@ func ensureGPULayers(ctx context.Context, rt Runtime, a adb.Client, instDir stri
 		activateGPULayerProps(c, a)
 		return
 	}
-	if err := adbRootAndWait(c, a, nil); err != nil {
-		log.Warn("avo gpu layers root", "err", err)
-		return
-	}
-	_, _ = a.Shell(c, "mkdir -p /data/local/debug/vulkan /data/local/debug/gles && chmod 755 /data/local/debug /data/local/debug/vulkan /data/local/debug/gles")
-	pushes := []struct{ src, dst string }{
-		{filepath.Join(rt.LayersDir, "libVkLayer_avo_gfxstream_sync.so"), "/data/local/debug/vulkan/.gfxsync.new"},
-		{filepath.Join(rt.LayersDir, "libVkLayer_avo_profile.so"), "/data/local/debug/vulkan/.gpuprofile.new"},
-		{filepath.Join(rt.LayersDir, "libGLES_avo_profile.so"), "/data/local/debug/gles/.glesprofile.new"},
+	pushes := []struct{ src, tmp, dst string }{
+		{filepath.Join(rt.LayersDir, "libVkLayer_avo_gfxstream_sync.so"), "/data/local/tmp/.gfxsync.new", "/data/local/debug/vulkan/libVkLayer_avo_gfxstream_sync.so"},
+		{filepath.Join(rt.LayersDir, "libVkLayer_avo_profile.so"), "/data/local/tmp/.gpuprofile.new", "/data/local/debug/vulkan/libVkLayer_avo_profile.so"},
+		{filepath.Join(rt.LayersDir, "libGLES_avo_profile.so"), "/data/local/tmp/.glesprofile.new", "/data/local/debug/gles/libGLES_avo_profile.so"},
 	}
 	for _, f := range pushes {
 		if exists(f.src) {
-			_, _ = a.Run(c, "push", f.src, f.dst)
+			_, _ = a.Run(c, "push", f.src, f.tmp)
 		}
 	}
-	if _, err := a.Shell(c, `set -e
-chmod 644 /data/local/debug/vulkan/.*.new /data/local/debug/gles/.*.new 2>/dev/null || true
-chcon u:object_r:apk_data_file:s0 /data/local/debug /data/local/debug/vulkan /data/local/debug/gles /data/local/debug/vulkan/.*.new /data/local/debug/gles/.*.new 2>/dev/null || true
-[ -f /data/local/debug/vulkan/.gfxsync.new ] && mv -f /data/local/debug/vulkan/.gfxsync.new /data/local/debug/vulkan/libVkLayer_avo_gfxstream_sync.so
-[ -f /data/local/debug/vulkan/.gpuprofile.new ] && mv -f /data/local/debug/vulkan/.gpuprofile.new /data/local/debug/vulkan/libVkLayer_avo_profile.so
-[ -f /data/local/debug/gles/.glesprofile.new ] && mv -f /data/local/debug/gles/.glesprofile.new /data/local/debug/gles/libGLES_avo_profile.so`); err == nil && instDir != "" {
-		_ = os.WriteFile(marker, []byte("1\n"), 0o600)
-		activateGPULayerProps(c, a)
+	installLayers := `set -e
+mkdir -p /data/local/debug/vulkan /data/local/debug/gles
+chmod 755 /data/local/debug /data/local/debug/vulkan /data/local/debug/gles
+[ -f /data/local/tmp/.gfxsync.new ] && mv -f /data/local/tmp/.gfxsync.new /data/local/debug/vulkan/libVkLayer_avo_gfxstream_sync.so
+[ -f /data/local/tmp/.gpuprofile.new ] && mv -f /data/local/tmp/.gpuprofile.new /data/local/debug/vulkan/libVkLayer_avo_profile.so
+[ -f /data/local/tmp/.glesprofile.new ] && mv -f /data/local/tmp/.glesprofile.new /data/local/debug/gles/libGLES_avo_profile.so
+chmod 644 /data/local/debug/vulkan/*.so /data/local/debug/gles/*.so 2>/dev/null || true
+chcon u:object_r:apk_data_file:s0 /data/local/debug /data/local/debug/vulkan /data/local/debug/gles /data/local/debug/vulkan/*.so /data/local/debug/gles/*.so 2>/dev/null || true`
+	if _, err := a.Shell(c, "su 0 sh -c '"+installLayers+"'"); err != nil {
+		if _, err2 := a.Shell(c, installLayers); err2 != nil {
+			log.Warn("avo gpu layers install", "err", err2)
+			return
+		}
 	}
+	if instDir != "" {
+		_ = os.WriteFile(marker, []byte("1\n"), 0o600)
+	}
+	activateGPULayerProps(c, a)
 }
 
 const gpuLayerPropsScript = `setprop debug.vulkan.layer.9 VK_LAYER_AVO_gfxstream_sync

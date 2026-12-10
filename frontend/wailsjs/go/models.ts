@@ -2284,3 +2284,28 @@ export namespace sync {
 
 }
 
+export namespace vm {
+	
+	export class PlayProtectInfo {
+	    status: string;
+	    gsfId: string;
+	    issuedAt?: number;
+	    expiresAt?: number;
+	    registrationUrl: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new PlayProtectInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.gsfId = source["gsfId"];
+	        this.issuedAt = source["issuedAt"];
+	        this.expiresAt = source["expiresAt"];
+	        this.registrationUrl = source["registrationUrl"];
+	    }
+	}
+
+}
+

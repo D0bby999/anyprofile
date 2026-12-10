@@ -317,6 +317,7 @@ func TestBuildLaunchSpecConsistentLegacyAliasAndReleaseProps(t *testing.T) {
 		"ro.boot.verifiedbootstate=green",
 		"ro.boot.vbmeta.device_state=locked",
 		"ro.boot.flash.locked=1",
+		"ro.bootloader=e3q-S928BXXU1AXB5",
 	} {
 		if !strings.Contains(spec.PropertiesText, want) {
 			t.Fatalf("PropertiesText missing %q:\n%s", want, spec.PropertiesText)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 export * as Api from '../wailsjs/go/main/App'
-export { api, engine, main, mobile, service, site, store, netproxy } from '../wailsjs/go/models'
+export { api, engine, main, mobile, service, site, store, netproxy, vm } from '../wailsjs/go/models'
 import { EventsOn } from '../wailsjs/runtime/runtime'
 import { BrowserOpenURL, ClipboardSetText } from '../wailsjs/runtime/runtime'
 import { debounce } from './lib/debounce'

@@ -43,6 +43,7 @@ let previewEco = false
 let previewWinDriver = 'avo'
 let previewFocusAudio = true
 let previewHotkeys = true
+const previewPlayProtectCertified = new Set<string>()
 const previewMobileDevices: Array<Record<string, unknown>> = (mobileDevices as unknown as Array<Record<string, unknown>>).map((d) => ({ ...d }))
 const answers: Record<string, unknown> = {
   Language: async () => (params.get('lang') === 'vi' ? 'vi' : 'en'),
@@ -240,7 +241,14 @@ Highlights:
   },
   SetMobileFocusAudio: async (on: boolean) => { previewFocusAudio = on },
   SetMobileHotkeysEnabled: async (on: boolean) => { previewHotkeys = on },
-  FixMobilePlayProtect: async () => {},
+  MobilePlayProtectInfo: async (id: string) => ({
+    status: previewPlayProtectCertified.has(id) ? 'certified' : 'uncertified',
+    gsfId: '4255678537152397276',
+    issuedAt: 1796800000,
+    expiresAt: 1797500000,
+    registrationUrl: 'https://www.google.com/android/uncertified/',
+  }),
+  FixMobilePlayProtect: async (id: string) => { previewPlayProtectCertified.add(id) },
   CompactMobileDisk: async () => ({ beforeMb: 4820, afterMb: 3410, freedMb: 1410 }),
   CloneMobileDevice: async (srcId: string, baseName: string, count: number) => {
     const src = previewMobileDevices.find((d) => d.id === srcId) ?? previewMobileDevices[0]

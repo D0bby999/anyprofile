@@ -9,6 +9,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/macro"
 	mobilesync "github.com/D0bby999/anyprofile/internal/mobile/sync"
+	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 	"github.com/D0bby999/anyprofile/internal/service"
 	"github.com/D0bby999/anyprofile/internal/store"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -341,6 +342,13 @@ func (a *App) SyncMobileSharedFolder(id, direction string) (int, error) {
 		return 0, err
 	}
 	return a.svc.SyncMobileSharedFolder(a.ctx, id, direction)
+}
+
+func (a *App) MobilePlayProtectInfo(id string) (vm.PlayProtectInfo, error) {
+	if err := a.ready(); err != nil {
+		return vm.PlayProtectInfo{}, err
+	}
+	return a.svc.MobilePlayProtectInfo(a.ctx, id)
 }
 
 func (a *App) FixMobilePlayProtect(id string) error {

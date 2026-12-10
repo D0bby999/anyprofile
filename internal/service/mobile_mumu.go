@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -359,6 +360,48 @@ loop:
 	return res
 }
 
+func (s *Service) MobilePlayProtectInfo(ctx context.Context, id string) (vm.PlayProtectInfo, error) {
+	info := vm.PlayProtectInfo{
+		Status:          "unknown",
+		RegistrationURL: vm.PlayProtectUncertifiedURL,
+	}
+	if _, err := s.liveMobile(id); err != nil {
+		return info, err
+	}
+	c, err := s.MobileControl(id)
+	if err != nil {
+		return info, err
+	}
+	const readCache = "base64 /data/data/com.google.android.gms/files/gmscompliance/shared/cache.pb 2>/dev/null"
+	out, err := c.ADB.Shell(ctx, "su 0 sh -c '"+readCache+"'")
+	if err != nil {
+		out, _ = c.ADB.Shell(ctx, readCache)
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
+			return -1
+		}
+		return r
+	}, out)
+	if cleaned != "" {
+		if raw, decErr := base64.StdEncoding.DecodeString(cleaned); decErr == nil {
+			if parsed, _, ok := vm.ParsePlayProtectCompliance(raw); ok {
+				info = parsed
+			}
+		}
+	}
+	if info.GSFID == "" {
+		// char(...) spells "android_id" without single quotes inside su 0 sh -c '...'.
+		const readGSF = `sqlite3 /data/data/com.google.android.gsf/databases/gservices.db "SELECT value FROM main WHERE name=char(97,110,100,114,111,105,100,95,105,100) LIMIT 1;" 2>/dev/null`
+		gsfOut, gerr := c.ADB.Shell(ctx, "su 0 sh -c '"+readGSF+"'")
+		if gerr != nil {
+			gsfOut, _ = c.ADB.Shell(ctx, readGSF)
+		}
+		info.GSFID = vm.ParseGSFID(gsfOut)
+	}
+	return info, nil
+}
+
 func (s *Service) FixMobilePlayProtect(ctx context.Context, id string) error {
 	if _, err := s.liveMobile(id); err != nil {
 		return err
@@ -367,7 +410,7 @@ func (s *Service) FixMobilePlayProtect(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	cmd := vm.PlayProtectClearScript
+	cmd := vm.PlayProtectRefreshScript
 	if _, err := c.ADB.Shell(ctx, "su 0 sh -c '"+cmd+"'"); err != nil {
 		if _, err2 := c.ADB.Shell(ctx, cmd); err2 != nil {
 			return apperr.New("mobile_play_protect", err2.Error())

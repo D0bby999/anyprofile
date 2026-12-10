@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	gappsReadyStamp = "cuttlefish-mtg-16.0-v6\n"
+	gappsReadyStamp = "cuttlefish-mtg-16.0-v8\n"
 	cleanReadyStamp = "cuttlefish-clean-16.0-v3\n"
 	bakedGMSMarker  = ".baked_gms"
 	superGMSName    = "super-gms.img"

@@ -278,6 +278,10 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 		setProp("ro.boot.verifiedbootstate", "green")
 		setProp("ro.boot.vbmeta.device_state", "locked")
 		setProp("ro.boot.flash.locked", "1")
+		// Do not override ro.build.version.security_patch: downgrading it below the image date breaks KeyMint FBE key unwrap on existing userdata.
+		if devName, inc := props["ro.product.device"], props["ro.build.version.incremental"]; devName != "" && inc != "" {
+			setProp("ro.bootloader", devName+"-"+inc)
+		}
 	}
 	if hasID && props["debug.avo.gl.vendor"] == "" && id.GLVendor != "" {
 		setProp("debug.avo.gl.vendor", id.GLVendor)
