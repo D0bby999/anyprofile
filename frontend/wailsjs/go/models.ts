@@ -511,6 +511,98 @@ export namespace service {
 	        this.agentManage = source["agentManage"];
 	    }
 	}
+	export class APKAccountRow {
+	    id: string;
+	    name: string;
+	    driver: string;
+	    platform: string;
+	    driverRef: string;
+	    proxyId: string;
+	    ramMb: number;
+	    cpus: number;
+	    preset: string;
+	    screenW: number;
+	    screenH: number;
+	    density: number;
+	    withGms: boolean;
+	    identityJson?: string;
+	    playProtectJson?: string;
+	    imageVersion: string;
+	    notes: string;
+	    tags: string[];
+	    pinned: boolean;
+	    serial: number;
+	    createdAt: string;
+	    updatedAt: string;
+	    lastOpenAt: string;
+	    backedUpAt: string;
+	    deletedAt: string;
+	    state: string;
+	    error: string;
+	    adbPort?: number;
+	    landscape?: boolean;
+	    afkBackground?: boolean;
+	    playProtect?: vm.PlayProtectInfo;
+	    package: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new APKAccountRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.driver = source["driver"];
+	        this.platform = source["platform"];
+	        this.driverRef = source["driverRef"];
+	        this.proxyId = source["proxyId"];
+	        this.ramMb = source["ramMb"];
+	        this.cpus = source["cpus"];
+	        this.preset = source["preset"];
+	        this.screenW = source["screenW"];
+	        this.screenH = source["screenH"];
+	        this.density = source["density"];
+	        this.withGms = source["withGms"];
+	        this.identityJson = source["identityJson"];
+	        this.playProtectJson = source["playProtectJson"];
+	        this.imageVersion = source["imageVersion"];
+	        this.notes = source["notes"];
+	        this.tags = source["tags"];
+	        this.pinned = source["pinned"];
+	        this.serial = source["serial"];
+	        this.createdAt = source["createdAt"];
+	        this.updatedAt = source["updatedAt"];
+	        this.lastOpenAt = source["lastOpenAt"];
+	        this.backedUpAt = source["backedUpAt"];
+	        this.deletedAt = source["deletedAt"];
+	        this.state = source["state"];
+	        this.error = source["error"];
+	        this.adbPort = source["adbPort"];
+	        this.landscape = source["landscape"];
+	        this.afkBackground = source["afkBackground"];
+	        this.playProtect = this.convertValues(source["playProtect"], vm.PlayProtectInfo);
+	        this.package = source["package"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class APKHostConfig {
 	    profile: string;
 	    ramMb: number;
@@ -1217,6 +1309,7 @@ export namespace service {
 	    density: number;
 	    withGms: boolean;
 	    identityJson?: string;
+	    playProtectJson?: string;
 	    imageVersion: string;
 	    notes: string;
 	    tags: string[];
@@ -1232,6 +1325,7 @@ export namespace service {
 	    adbPort?: number;
 	    landscape?: boolean;
 	    afkBackground?: boolean;
+	    playProtect?: vm.PlayProtectInfo;
 	
 	    static createFrom(source: any = {}) {
 	        return new MobileRow(source);
@@ -1253,6 +1347,7 @@ export namespace service {
 	        this.density = source["density"];
 	        this.withGms = source["withGms"];
 	        this.identityJson = source["identityJson"];
+	        this.playProtectJson = source["playProtectJson"];
 	        this.imageVersion = source["imageVersion"];
 	        this.notes = source["notes"];
 	        this.tags = source["tags"];
@@ -1268,7 +1363,26 @@ export namespace service {
 	        this.adbPort = source["adbPort"];
 	        this.landscape = source["landscape"];
 	        this.afkBackground = source["afkBackground"];
+	        this.playProtect = this.convertValues(source["playProtect"], vm.PlayProtectInfo);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class MobileStart {
 	    warning: string;
@@ -1915,6 +2029,7 @@ export namespace store {
 	    density: number;
 	    withGms: boolean;
 	    identityJson?: string;
+	    playProtectJson?: string;
 	    imageVersion: string;
 	    notes: string;
 	    tags: string[];
@@ -1946,6 +2061,7 @@ export namespace store {
 	        this.density = source["density"];
 	        this.withGms = source["withGms"];
 	        this.identityJson = source["identityJson"];
+	        this.playProtectJson = source["playProtectJson"];
 	        this.imageVersion = source["imageVersion"];
 	        this.notes = source["notes"];
 	        this.tags = source["tags"];
@@ -2288,9 +2404,11 @@ export namespace vm {
 	
 	export class PlayProtectInfo {
 	    status: string;
+	    kind: string;
 	    gsfId: string;
 	    issuedAt?: number;
 	    expiresAt?: number;
+	    checkedAt?: number;
 	    registrationUrl: string;
 	
 	    static createFrom(source: any = {}) {
@@ -2300,9 +2418,11 @@ export namespace vm {
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.status = source["status"];
+	        this.kind = source["kind"];
 	        this.gsfId = source["gsfId"];
 	        this.issuedAt = source["issuedAt"];
 	        this.expiresAt = source["expiresAt"];
+	        this.checkedAt = source["checkedAt"];
 	        this.registrationUrl = source["registrationUrl"];
 	    }
 	}

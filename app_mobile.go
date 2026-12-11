@@ -355,6 +355,13 @@ func (a *App) FixMobilePlayProtect(id string) error {
 	return a.must(func() error { return a.svc.FixMobilePlayProtect(a.ctx, id) })
 }
 
+func (a *App) VerifyMobilePlayProtect(id string) (vm.PlayProtectInfo, error) {
+	if err := a.ready(); err != nil {
+		return vm.PlayProtectInfo{}, err
+	}
+	return a.svc.VerifyMobilePlayProtect(a.ctx, id)
+}
+
 func (a *App) CloneMobileDevice(sourceID, baseName string, count int, resetGoogleIDs bool) ([]store.MobileDevice, error) {
 	if err := a.ready(); err != nil {
 		return nil, err

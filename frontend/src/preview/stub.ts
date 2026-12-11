@@ -44,7 +44,48 @@ let previewWinDriver = 'avo'
 let previewFocusAudio = true
 let previewHotkeys = true
 const previewPlayProtectCertified = new Set<string>()
-const previewMobileDevices: Array<Record<string, unknown>> = (mobileDevices as unknown as Array<Record<string, unknown>>).map((d) => ({ ...d }))
+const previewMobileDevices: Array<Record<string, unknown>> = (mobileDevices as unknown as Array<Record<string, unknown>>).map((d, idx) => ({
+  ...d,
+  ...(d.withGms ? {
+    playProtect: idx === 0
+      ? { status: 'uncertified', kind: 'uncertified', gsfId: '4255678537152397276', issuedAt: 1796800000, expiresAt: 1797500000, checkedAt: 1796900000, registrationUrl: 'https://www.google.com/android/uncertified/' }
+      : idx === 1
+        ? { status: 'certified', kind: 'temporary', gsfId: '3611007867591652951', issuedAt: 1796880000, expiresAt: 1796970000, checkedAt: 1796900000, registrationUrl: 'https://www.google.com/android/uncertified/' }
+        : { status: 'certified', kind: 'permanent', gsfId: '4525919961892551114', issuedAt: 1796800000, expiresAt: 1797570000, checkedAt: 1796900000, registrationUrl: 'https://www.google.com/android/uncertified/' },
+  } : {}),
+}))
+let previewAPKAccounts: Array<Record<string, unknown>> = [
+  {
+    ...(mobileDevices[0] as unknown as Record<string, unknown>),
+    id: 'apk-acc-1',
+    name: 'TikTok #1',
+    package: 'com.zhiliaoapp.musically',
+    preset: 'afk',
+    proxyId: previewProxies[0]?.id ?? '',
+    state: 'running',
+    afkBackground: false,
+  },
+  {
+    ...(mobileDevices[0] as unknown as Record<string, unknown>),
+    id: 'apk-acc-2',
+    name: 'TikTok #2',
+    package: 'com.zhiliaoapp.musically',
+    preset: 'afk',
+    proxyId: previewProxies[1]?.id ?? '',
+    state: 'running',
+    afkBackground: true,
+  },
+  {
+    ...(mobileDevices[0] as unknown as Record<string, unknown>),
+    id: 'apk-acc-3',
+    name: 'TikTok #3',
+    package: 'com.zhiliaoapp.musically',
+    preset: 'afk',
+    proxyId: '',
+    state: 'stopped',
+    afkBackground: false,
+  },
+]
 const answers: Record<string, unknown> = {
   Language: async () => (params.get('lang') === 'vi' ? 'vi' : 'en'),
   Onboarded: async () => true,
@@ -201,7 +242,7 @@ Highlights:
   },
   BulkRotateMobileDevices: async (ids: string[]) => ({ ok: ids.length, failed: 0 }),
   SendMobileToAFK: async (id: string) => {
-    const dev = previewMobileDevices.find((d) => d.id === id) as Record<string, unknown> | undefined
+    const dev = (previewMobileDevices.find((d) => d.id === id) ?? previewAPKAccounts.find((d) => d.id === id)) as Record<string, unknown> | undefined
     if (dev) dev.afkBackground = true
   },
   BulkSendMobileToAFK: async (ids: string[]) => {
@@ -217,13 +258,36 @@ Highlights:
     previewApkHost = { ...previewApkHost, ...cfg }
     return previewApkHost
   },
-  CloneAPKToMobile: async (_pkg: string, baseName: string, count: number, _withGms?: boolean, _mode?: string, autoProxy?: boolean) => {
+  StartMobileDevice: async (id: string) => {
+    const dev = (previewMobileDevices.find((d) => d.id === id) ?? previewAPKAccounts.find((d) => d.id === id)) as Record<string, unknown> | undefined
+    if (dev) {
+      dev.state = 'running'
+      dev.afkBackground = false
+      emitEvent('mobile:changed', { deviceId: id, state: 'running', error: '' })
+    }
+    return { warning: '' }
+  },
+  StopMobileDevice: async (id: string) => {
+    const dev = (previewMobileDevices.find((d) => d.id === id) ?? previewAPKAccounts.find((d) => d.id === id)) as Record<string, unknown> | undefined
+    if (dev) {
+      dev.state = 'stopped'
+      dev.afkBackground = false
+      emitEvent('mobile:changed', { deviceId: id, state: 'stopped', error: '' })
+    }
+  },
+  ListAPKAccounts: async (pkg: string) => (pkg ? previewAPKAccounts.filter((a) => a.package === pkg) : previewAPKAccounts),
+  DeleteAPKAccount: async (id: string) => {
+    previewAPKAccounts = previewAPKAccounts.filter((a) => a.id !== id)
+    emitEvent('data:changed', 'apk')
+  },
+  CloneAPKToMobile: async (pkg: string, baseName: string, count: number, _withGms?: boolean, _mode?: string, autoProxy?: boolean) => {
     const made = []
     for (let i = 0; i < count; i++) {
       const copy = {
         ...previewMobileDevices[0],
         id: `afk-${Date.now()}-${i}`,
         name: count > 1 ? `${baseName} #${i + 1}` : baseName,
+        package: pkg,
         preset: 'afk',
         ramMb: 3072,
         cpus: 2,
@@ -233,22 +297,52 @@ Highlights:
         landscape: true,
         proxyId: autoProxy && previewProxies[i] ? previewProxies[i].id : '',
         state: 'stopped',
+        afkBackground: false,
       }
-      previewMobileDevices.push(copy)
+      previewAPKAccounts.push(copy)
       made.push(copy)
     }
+    emitEvent('data:changed', 'apk')
     return made
   },
   SetMobileFocusAudio: async (on: boolean) => { previewFocusAudio = on },
   SetMobileHotkeysEnabled: async (on: boolean) => { previewHotkeys = on },
-  MobilePlayProtectInfo: async (id: string) => ({
-    status: previewPlayProtectCertified.has(id) ? 'certified' : 'uncertified',
-    gsfId: '4255678537152397276',
-    issuedAt: 1796800000,
-    expiresAt: 1797500000,
-    registrationUrl: 'https://www.google.com/android/uncertified/',
-  }),
-  FixMobilePlayProtect: async (id: string) => { previewPlayProtectCertified.add(id) },
+  MobilePlayProtectInfo: async (id: string) => {
+    const dev = previewMobileDevices.find((d) => d.id === id)
+    const base = (dev?.playProtect as Record<string, unknown> | undefined)
+    const cert = previewPlayProtectCertified.has(id)
+    return {
+      status: cert ? 'certified' : String(base?.status ?? 'uncertified'),
+      kind: cert ? 'permanent' : String(base?.kind ?? 'uncertified'),
+      gsfId: String(base?.gsfId ?? '4255678537152397276'),
+      issuedAt: 1796800000,
+      expiresAt: cert ? 1797570000 : Number(base?.expiresAt ?? 1797500000),
+      checkedAt: Math.floor(Date.now() / 1000),
+      registrationUrl: 'https://www.google.com/android/uncertified/',
+    }
+  },
+  FixMobilePlayProtect: async (id: string) => {
+    previewPlayProtectCertified.add(id)
+    const dev = previewMobileDevices.find((d) => d.id === id)
+    if (dev) dev.playProtect = { status: 'certified', kind: 'permanent', gsfId: '4255678537152397276', issuedAt: 1796800000, expiresAt: 1797570000, checkedAt: Math.floor(Date.now() / 1000), registrationUrl: 'https://www.google.com/android/uncertified/' }
+    emitEvent('data:changed', 'mobile')
+  },
+  VerifyMobilePlayProtect: async (id: string) => {
+    previewPlayProtectCertified.add(id)
+    const info = {
+      status: 'certified',
+      kind: 'permanent',
+      gsfId: '4255678537152397276',
+      issuedAt: 1796800000,
+      expiresAt: 1797570000,
+      checkedAt: Math.floor(Date.now() / 1000),
+      registrationUrl: 'https://www.google.com/android/uncertified/',
+    }
+    const dev = previewMobileDevices.find((d) => d.id === id)
+    if (dev) dev.playProtect = info
+    emitEvent('data:changed', 'mobile')
+    return info
+  },
   CompactMobileDisk: async () => ({ beforeMb: 4820, afterMb: 3410, freedMb: 1410 }),
   CloneMobileDevice: async (srcId: string, baseName: string, count: number) => {
     const src = previewMobileDevices.find((d) => d.id === srcId) ?? previewMobileDevices[0]

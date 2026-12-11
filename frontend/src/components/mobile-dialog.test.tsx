@@ -51,4 +51,19 @@ describe('MobileDialog', () => {
     createDeferred.resolve({ id: 'new-device' })
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith('new-device'))
   })
+
+  it('lets the user switch to Aurora Store (No GMS) directly without opening Advanced', async () => {
+    const onSaved = vi.fn()
+    render(<MobileDialog existingNames={[]} onClose={vi.fn()} onSaved={onSaved} />)
+
+    fireEvent.click(screen.getByRole('button', { name: t.mobile.storeModeAurora }))
+    expect(screen.getByText(t.mobile.storeModeAuroraHint)).toBeTruthy()
+    const create = screen.getByRole('button', { name: t.mobile.create }) as HTMLButtonElement
+    await waitFor(() => expect(create.disabled).toBe(false))
+    fireEvent.click(create)
+
+    expect(createMobileDevice).toHaveBeenCalledWith(expect.objectContaining({ withGms: false }))
+    createDeferred.resolve({ id: 'aurora-device' })
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('aurora-device'))
+  })
 })

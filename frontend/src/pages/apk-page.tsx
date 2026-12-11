@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Api, mobile as mobileModels, onDataChanged, service, store } from '../api'
+import { Api, mobile as mobileModels, onDataChanged, onMobileChanged, service, store } from '../api'
 import { t } from '../i18n'
 import { errorText, fold } from '../lib/format'
 import { countryFlag, countryName } from '../lib/flags'
@@ -26,6 +26,8 @@ type Props = {
 export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChanged }: Props) {
   const { avail } = mobile
   const [apps, setApps] = useState<store.MobileAPK[]>([])
+  const [accounts, setAccounts] = useState<service.APKAccountRow[]>([])
+  const [busyAccId, setBusyAccId] = useState('')
   const [proxies, setProxies] = useState<service.ProxyRow[]>([])
   const [query, setQuery] = useState('')
   const [activePkg, setActivePkg] = useState<string | null>(null)
@@ -67,6 +69,12 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     [apps],
   )
 
+  const reloadAccounts = useCallback(() => {
+    Api.ListAPKAccounts?.('')
+      .then((list) => setAccounts(list ?? []))
+      .catch(() => {})
+  }, [])
+
   const reload = useCallback(() => {
     Api.ListAPKs()
       .then((list) => {
@@ -74,7 +82,8 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
         onChanged?.()
       })
       .catch((e) => setError(errorText(e)))
-  }, [onChanged])
+    reloadAccounts()
+  }, [onChanged, reloadAccounts])
 
   const reloadProxies = () => {
     Api.ListProxies()
@@ -86,6 +95,12 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   useEffect(reloadProxies, [])
   useEffect(() => onDataChanged(['apk'], reload), [reload])
   useEffect(() => onDataChanged(['proxies'], reloadProxies), [])
+  useEffect(() => onMobileChanged((info) => {
+    setAccounts((cur) => {
+      if (!cur.some((a) => a.id === info.deviceId)) return cur
+      return cur.map((a) => (a.id === info.deviceId ? service.APKAccountRow.createFrom({ ...a, state: info.state, error: info.error ?? '' }) : a))
+    })
+  }), [])
 
   const refreshHost = useCallback(() => {
     Api.MobileHostStats?.().then((st) => { if (st && st.totalRamMb > 0) setHostStats(st) }).catch(() => {})
@@ -146,16 +161,76 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   const runMultiAcc = async () => {
     if (!multiAccApp || multiAccBusy) return
     setMultiAccBusy(true)
+    const targetPkg = multiAccApp.package
     try {
       const base = multiAccName.trim() || multiAccApp.label
-      const created = await Api.CloneAPKToMobile(multiAccApp.package, base, multiAccCount, multiAccGms, multiAccMode, multiAccAutoProxy)
+      const created = await Api.CloneAPKToMobile(targetPkg, base, multiAccCount, multiAccGms, multiAccMode, multiAccAutoProxy)
       toast.success(t.apk.multiAccDone(created?.length ?? multiAccCount))
       setMultiAccApp(null)
-      onOpenMobile()
+      reloadAccounts()
+      setActivePkg(targetPkg)
     } catch (e) {
       toast.error(errorText(e))
     } finally {
       setMultiAccBusy(false)
+    }
+  }
+
+  const startAccount = async (acc: service.APKAccountRow) => {
+    setBusyAccId(acc.id)
+    try {
+      const res = await Api.StartMobileDevice(acc.id)
+      if (res?.warning === 'ram_tight') toast.error(t.mobile.ramTight)
+      reloadAccounts()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBusyAccId('')
+    }
+  }
+
+  const stopAccount = async (acc: service.APKAccountRow) => {
+    setBusyAccId(acc.id)
+    try {
+      await Api.StopMobileDevice(acc.id)
+      reloadAccounts()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBusyAccId('')
+    }
+  }
+
+  const afkAccount = async (acc: service.APKAccountRow) => {
+    setBusyAccId(acc.id)
+    try {
+      await Api.SendMobileToAFK(acc.id)
+      toast.success(t.mobile.afkBgDone)
+      reloadAccounts()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBusyAccId('')
+    }
+  }
+
+  const deleteAccount = async (acc: service.APKAccountRow) => {
+    const ok = await confirm({
+      title: t.apk.multiAccDeleteTitle(acc.name),
+      body: t.apk.multiAccDeleteBody,
+      confirm: t.common.delete,
+      danger: true,
+    })
+    if (!ok) return
+    setBusyAccId(acc.id)
+    try {
+      await Api.DeleteAPKAccount(acc.id)
+      toast.success(t.apk.multiAccDeleted(acc.name))
+      reloadAccounts()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBusyAccId('')
     }
   }
 
@@ -326,6 +401,15 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
 
   const active = activePkg ? apps.find((a) => a.package === activePkg) ?? null : null
   const proxyById = useMemo(() => new Map(proxies.map((p) => [p.id, p])), [proxies])
+  const accountsByPkg = useMemo(() => {
+    const m = new Map<string, service.APKAccountRow[]>()
+    for (const acc of accounts) {
+      const list = m.get(acc.package) ?? []
+      list.push(acc)
+      m.set(acc.package, list)
+    }
+    return m
+  }, [accounts])
 
   const visible = useMemo(() => {
     const q = fold(query.trim())
@@ -651,6 +735,8 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                     {visible.map((app, i) => {
                       const working = busyPkg === app.package
                       const isActive = activePkg === app.package
+                      const appAccounts = accountsByPkg.get(app.package) ?? []
+                      const runningAccs = appAccounts.filter((a) => a.state === 'running').length
                       return (
                         <tr
                           key={app.package}
@@ -694,6 +780,18 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                                 ) : (
                                   <div className="apk-name-row">
                                     <div className="apk-name" title={app.label}>{app.label}</div>
+                                    {appAccounts.length > 0 && (
+                                      <button
+                                        type="button"
+                                        className={`chip${runningAccs > 0 ? ' ok' : ''} apk-acc-pill`}
+                                        onClick={() => setActivePkg(app.package)}
+                                      >
+                                        {runningAccs > 0 && <span className="dot" aria-hidden="true" />}
+                                        {runningAccs > 0
+                                          ? t.apk.multiAccRunningBadge(runningAccs, appAccounts.length)
+                                          : t.apk.multiAccBadge(appAccounts.length)}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       className="iconbtn sm apk-rename-btn"
@@ -789,12 +887,18 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
               key={active.package}
               app={active}
               proxies={proxies}
+              accounts={accountsByPkg.get(active.package) ?? []}
+              busyAccountId={busyAccId}
               canUse={canUse}
               working={busyPkg === active.package}
               hostRunning={hostRunning}
               onClose={() => setActivePkg(null)}
               onOpen={launch}
               onMultiAcc={(a) => { setMultiAccName(a.label); setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(a) }}
+              onStartAccount={startAccount}
+              onStopAccount={stopAccount}
+              onAfkAccount={afkAccount}
+              onDeleteAccount={deleteAccount}
               onCloseApp={closeApp}
               onClearCache={clearCache}
               onClearData={clearData}

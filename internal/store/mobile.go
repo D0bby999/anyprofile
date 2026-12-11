@@ -24,9 +24,10 @@ type MobileDevice struct {
 	ScreenW      int      `json:"screenW"`
 	ScreenH      int      `json:"screenH"`
 	Density      int      `json:"density"`
-	WithGMS      bool     `json:"withGms"`
-	IdentityJSON string   `json:"identityJson,omitempty"`
-	ImageVersion string   `json:"imageVersion"`
+	WithGMS         bool     `json:"withGms"`
+	IdentityJSON    string   `json:"identityJson,omitempty"`
+	PlayProtectJSON string   `json:"playProtectJson,omitempty"`
+	ImageVersion    string   `json:"imageVersion"`
 	Notes        string   `json:"notes"`
 	Tags         []string `json:"tags"`
 	Pinned       bool     `json:"pinned"`
@@ -48,14 +49,14 @@ type MobileLaunch struct {
 }
 
 const mobileCols = `id, name, driver, platform, driver_ref, COALESCE(proxy_id, ''), ram_mb, cpus,
-	preset, screen_w, screen_h, density, with_gms, identity_json, image_version, notes, tags, pinned, serial, created_at, updated_at,
+	preset, screen_w, screen_h, density, with_gms, identity_json, play_protect_json, image_version, notes, tags, pinned, serial, created_at, updated_at,
 	COALESCE(last_open_at, ''), COALESCE(backed_up_at, ''), COALESCE(deleted_at, '')`
 
 func scanMobile(row interface{ Scan(...any) error }) (MobileDevice, error) {
 	var d MobileDevice
 	var tags string
 	err := row.Scan(&d.ID, &d.Name, &d.Driver, &d.Platform, &d.DriverRef, &d.ProxyID, &d.RAMMB, &d.CPUs,
-		&d.Preset, &d.ScreenW, &d.ScreenH, &d.Density, &d.WithGMS, &d.IdentityJSON, &d.ImageVersion, &d.Notes, &tags, &d.Pinned, &d.Serial,
+		&d.Preset, &d.ScreenW, &d.ScreenH, &d.Density, &d.WithGMS, &d.IdentityJSON, &d.PlayProtectJSON, &d.ImageVersion, &d.Notes, &tags, &d.Pinned, &d.Serial,
 		&d.CreatedAt, &d.UpdatedAt, &d.LastOpenAt, &d.BackedUpAt, &d.DeletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return d, ErrNotFound
@@ -118,6 +119,12 @@ func (s *Store) SetMobileDriverState(id, ref, imageVersion string) error {
 func (s *Store) SetMobileDriver(id, driver string) error {
 	res, err := s.db.Exec(`UPDATE mobile_devices SET driver=?, updated_at=? WHERE id=?`,
 		driver, now(), id)
+	return affected(res, err)
+}
+
+func (s *Store) SetMobilePlayProtect(id, rawJSON string) error {
+	res, err := s.db.Exec(`UPDATE mobile_devices SET play_protect_json=? WHERE id=?`,
+		rawJSON, id)
 	return affected(res, err)
 }
 

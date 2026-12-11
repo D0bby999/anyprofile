@@ -9,6 +9,12 @@ import { ApkPage } from './apk-page'
 
 const mockApi = vi.hoisted(() => ({
   ListAPKs: vi.fn(),
+  ListAPKAccounts: vi.fn().mockResolvedValue([]),
+  DeleteAPKAccount: vi.fn().mockResolvedValue(undefined),
+  CloneAPKToMobile: vi.fn().mockResolvedValue([]),
+  StartMobileDevice: vi.fn().mockResolvedValue({ warning: '' }),
+  StopMobileDevice: vi.fn().mockResolvedValue(undefined),
+  SendMobileToAFK: vi.fn().mockResolvedValue(undefined),
   ListProxies: vi.fn().mockResolvedValue([]),
   PickAPKFile: vi.fn(),
   InspectAPK: vi.fn(),
@@ -45,8 +51,10 @@ const mockApi = vi.hoisted(() => ({
 vi.mock('../api', () => ({
   Api: mockApi,
   onDataChanged: () => () => {},
+  onMobileChanged: () => () => {},
   onAPKProgress: () => () => {},
   service: {
+    APKAccountRow: { createFrom: (x: unknown) => x },
     APKInput: { createFrom: (x: unknown) => x },
     APKUpdate: { createFrom: (x: unknown) => x },
     APKStoreApp: { createFrom: (x: unknown) => x },
@@ -305,5 +313,63 @@ describe('ApkPage', () => {
     expect(screen.getByRole('menuitemcheckbox', { name: t.apk.hostKeepAlive })).toBeTruthy()
     fireEvent.click(screen.getByRole('menuitemcheckbox', { name: t.mobile.govFocusAudio }))
     await waitFor(() => expect(mockApi.SetMobileFocusAudio).toHaveBeenCalledWith(true))
+  })
+
+  it('keeps multi-accounts inside the APK tab and manages them from the APK drawer', async () => {
+    const onOpenMobile = vi.fn()
+    mockApi.ListAPKs.mockResolvedValue([
+      {
+        package: 'com.farm.game',
+        label: 'Farm Game',
+        versionName: '1.2',
+        versionCode: 1,
+        launchActivity: '',
+        orientation: 'landscape',
+        abis: ['arm64-v8a'],
+        filePath: '',
+        iconData: '',
+        deviceId: '',
+        proxyId: '',
+        notes: '',
+        shortcutPath: '',
+        installedAt: '',
+        lastOpenAt: '',
+      },
+    ])
+    mockApi.ListAPKAccounts
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        { id: 'acc-1', name: 'Farm #1', package: 'com.farm.game', proxyId: '', state: 'stopped', afkBackground: false },
+        { id: 'acc-2', name: 'Farm #2', package: 'com.farm.game', proxyId: '', state: 'running', afkBackground: false },
+      ])
+    mockApi.CloneAPKToMobile.mockResolvedValue([
+      { id: 'acc-1', name: 'Farm #1' },
+      { id: 'acc-2', name: 'Farm #2' },
+    ])
+
+    render(
+      <ToastProvider>
+        <ConfirmProvider>
+          <ApkPage mobile={baseMobile(true)} onOpenPro={vi.fn()} onOpenMobile={onOpenMobile} />
+        </ConfirmProvider>
+      </ToastProvider>,
+    )
+
+    expect(await screen.findByText('Farm Game')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: t.apk.multiAccTitle('Farm Game') }))
+    fireEvent.click(screen.getByRole('button', { name: t.apk.multiAccRun(3) }))
+
+    await waitFor(() => {
+      expect(mockApi.CloneAPKToMobile).toHaveBeenCalledWith('com.farm.game', 'Farm Game', 3, true, 'clean', true)
+    })
+    expect(onOpenMobile).not.toHaveBeenCalled()
+    expect(await screen.findByText('Farm #1')).toBeTruthy()
+    expect(screen.getByText('Farm #2')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: `${t.apk.open} Farm #1` }))
+    await waitFor(() => expect(mockApi.StartMobileDevice).toHaveBeenCalledWith('acc-1'))
+
+    fireEvent.click(screen.getByRole('button', { name: `${t.apk.closeApp} Farm #2` }))
+    await waitFor(() => expect(mockApi.StopMobileDevice).toHaveBeenCalledWith('acc-2'))
   })
 })

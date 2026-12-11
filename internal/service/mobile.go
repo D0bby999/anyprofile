@@ -66,11 +66,12 @@ type MobileAvailability struct {
 
 type MobileRow struct {
 	store.MobileDevice
-	State         mobile.State `json:"state"`
-	Error         string       `json:"error"`
-	ADBPort       int          `json:"adbPort,omitempty"`
-	Landscape     bool         `json:"landscape,omitempty"`
-	AFKBackground bool         `json:"afkBackground,omitempty"`
+	State         mobile.State        `json:"state"`
+	Error         string              `json:"error"`
+	ADBPort       int                 `json:"adbPort,omitempty"`
+	Landscape     bool                `json:"landscape,omitempty"`
+	AFKBackground bool                `json:"afkBackground,omitempty"`
+	PlayProtect   *vm.PlayProtectInfo `json:"playProtect,omitempty"`
 }
 
 type MobileInput struct {
@@ -132,6 +133,9 @@ func (s *Service) MobileAvailability() MobileAvailability {
 		counts := map[string]int{}
 		if devs, err := s.Store.ListMobileDevices(store.ProfileFilter{}); err == nil {
 			for _, d := range devs {
+				if isAPKManagedDevice(d.Notes) {
+					continue
+				}
 				counts[d.Driver]++
 			}
 		}
@@ -267,6 +271,29 @@ func (s *Service) mobileReady() error {
 	return s.Mobile.Driver().Available()
 }
 
+func (s *Service) mobileRow(d store.MobileDevice) MobileRow {
+	s.upgradeMobileDriver(&d)
+	row := MobileRow{
+		MobileDevice: d,
+		State:        mobile.Stopped,
+		Landscape:    d.ScreenW > d.ScreenH,
+		PlayProtect:  vm.ParsePlayProtectJSON(d.PlayProtectJSON),
+	}
+	if s.Mobile != nil {
+		in := s.Mobile.Info(d.ID)
+		row.State, row.Error, row.ADBPort = in.State, in.Error, in.ADBPort
+		if in.State == mobile.Running {
+			if dd, ok := s.Mobile.Driver().(interface {
+				DisplayDims(mobile.Device) (int, int, bool)
+			}); ok {
+				_, _, row.Landscape = dd.DisplayDims(mobileDevice(d))
+			}
+			row.AFKBackground = s.MobileAFKBackground(d.ID)
+		}
+	}
+	return row
+}
+
 func (s *Service) ListMobileDevices(f store.ProfileFilter) ([]MobileRow, error) {
 	ds, err := s.Store.ListMobileDevices(f)
 	if err != nil {
@@ -274,24 +301,10 @@ func (s *Service) ListMobileDevices(f store.ProfileFilter) ([]MobileRow, error) 
 	}
 	out := make([]MobileRow, 0, len(ds))
 	for _, d := range ds {
-		if d.Notes == apkHostNotes {
+		if isAPKManagedDevice(d.Notes) {
 			continue
 		}
-		s.upgradeMobileDriver(&d)
-		row := MobileRow{MobileDevice: d, State: mobile.Stopped, Landscape: d.ScreenW > d.ScreenH}
-		if s.Mobile != nil {
-			in := s.Mobile.Info(d.ID)
-			row.State, row.Error, row.ADBPort = in.State, in.Error, in.ADBPort
-			if in.State == mobile.Running {
-				if dd, ok := s.Mobile.Driver().(interface {
-					DisplayDims(mobile.Device) (int, int, bool)
-				}); ok {
-					_, _, row.Landscape = dd.DisplayDims(mobileDevice(d))
-				}
-				row.AFKBackground = s.MobileAFKBackground(d.ID)
-			}
-		}
-		out = append(out, row)
+		out = append(out, s.mobileRow(d))
 	}
 	return out, nil
 }
@@ -464,21 +477,25 @@ func (s *Service) CreateMobileDevice(ctx context.Context, in MobileInput) (store
 	if err := s.Store.CreateMobileDevice(&d); err != nil {
 		return d, err
 	}
-	s.notify("mobile")
+	notifyKind := "mobile"
+	if isAPKManagedDevice(d.Notes) {
+		notifyKind = "apk"
+	}
+	s.notify(notifyKind)
 	ref, img, err := s.Mobile.Create(ctx, mobileDevice(d))
 	if err != nil {
 		if perr := s.Store.PurgeMobileDevice(d.ID); perr != nil {
 			s.Log.Warn("remove a device that could not be made", "device", d.ID, "err", perr)
 		}
 		os.RemoveAll(s.Dirs.MobileDevice(d.ID))
-		s.notify("mobile")
+		s.notify(notifyKind)
 		return d, err
 	}
 	if err := s.Store.SetMobileDriverState(d.ID, ref, img); err != nil {
 		return d, err
 	}
 	d.DriverRef, d.ImageVersion = ref, img
-	s.notify("mobile")
+	s.notify(notifyKind)
 	return d, nil
 }
 
@@ -507,22 +524,24 @@ func (s *Service) UpdateMobileDevice(ctx context.Context, id string, in MobileIn
 		d.WithGMS = *in.WithGMS
 	}
 	if in.IdentityTemplate != "" {
+		prevTpl := ""
+		if cur, ok := vm.ParseIdentity(d.IdentityJSON); ok {
+			prevTpl = cur.Template
+		}
 		seed := d.ID
 		tpl := in.IdentityTemplate
 		if tpl == "regen" || strings.HasPrefix(tpl, "regen:") {
 			seed = d.ID + ":" + randomHex(4)
 			tpl = strings.TrimPrefix(tpl, "regen:")
 			if tpl == "regen" {
-				if cur, ok := vm.ParseIdentity(d.IdentityJSON); ok {
-					tpl = cur.Template
-				} else {
-					tpl = ""
-				}
+				tpl = prevTpl
 			}
 		} else if tpl == "auto" {
 			tpl = ""
 		}
-		d.IdentityJSON = vm.MarshalIdentity(s.pickMobileIdentity(seed, tpl, d.ID))
+		nextID := s.pickMobileIdentity(seed, tpl, d.ID)
+		d.IdentityJSON = vm.MarshalIdentity(nextID)
+		s.Log.Info("mobile identity changed", "device", id, "from", prevTpl, "to", nextID.Template, "with_gms", d.WithGMS)
 	} else if d.WithGMS && d.IdentityJSON == "" {
 		d.IdentityJSON = vm.MarshalIdentity(s.pickMobileIdentity(d.ID, "", d.ID))
 	}
@@ -772,7 +791,7 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 	if err := s.Store.MarkMobileOpened(id); err != nil {
 		s.Log.Warn("mark mobile device opened", "device", id, "err", err)
 	}
-	if d.Notes != apkHostNotes {
+	if !isAPKManagedDevice(d.Notes) {
 		go func() {
 			actx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
@@ -784,9 +803,16 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 				s.Log.Warn("ensure aurora store", "device", id, "err", err)
 			}
 		}()
+		if d.WithGMS {
+			go s.syncMobilePlayProtectAfterBoot(id)
+		}
 	}
 	s.scheduleMobilePause(id)
-	s.notify("mobile")
+	if isAPKManagedDevice(d.Notes) {
+		s.notify("apk")
+	} else {
+		s.notify("mobile")
+	}
 	return res, nil
 }
 
@@ -898,7 +924,11 @@ func (s *Service) StopMobileDevice(ctx context.Context, id string) error {
 	s.recMu.Lock()
 	delete(s.recordings, id)
 	s.recMu.Unlock()
-	s.notify("mobile")
+	if isAPKManagedDevice(d.Notes) {
+		s.notify("apk")
+	} else {
+		s.notify("mobile")
+	}
 	return nil
 }
 
@@ -1238,19 +1268,12 @@ func (s *Service) RestoreMobileDevice(id string) error {
 	return nil
 }
 
-func (s *Service) PurgeMobileDevice(ctx context.Context, id string) error {
-	d, err := s.Store.GetMobileDevice(id)
-	if err != nil {
-		return err
-	}
-	if d.DeletedAt == "" {
-		return apperr.New("mobile_not_trashed", "move the device to the trash first")
-	}
+func (s *Service) destroyMobileDevice(ctx context.Context, d store.MobileDevice) error {
 	if s.Mobile != nil && d.Platform == runtime.GOOS && s.supportsMobileDriver(d.Driver) {
 		if err := s.Mobile.Stop(ctx, mobileDevice(d)); err != nil {
 			return err
 		}
-		err := s.Mobile.Busy(id, mobile.Working, func() error {
+		err := s.Mobile.Busy(d.ID, mobile.Working, func() error {
 			if d.DriverRef == "" {
 				return nil
 			}
@@ -1260,12 +1283,23 @@ func (s *Service) PurgeMobileDevice(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	for _, dir := range []string{s.Dirs.MobileDevice(id), s.Dirs.MobileBackup(id)} {
+	for _, dir := range []string{s.Dirs.MobileDevice(d.ID), s.Dirs.MobileBackup(d.ID)} {
 		if err := os.RemoveAll(dir); err != nil {
 			return err
 		}
 	}
-	if err := s.Store.PurgeMobileDevice(id); err != nil {
+	return s.Store.PurgeMobileDevice(d.ID)
+}
+
+func (s *Service) PurgeMobileDevice(ctx context.Context, id string) error {
+	d, err := s.Store.GetMobileDevice(id)
+	if err != nil {
+		return err
+	}
+	if d.DeletedAt == "" {
+		return apperr.New("mobile_not_trashed", "move the device to the trash first")
+	}
+	if err := s.destroyMobileDevice(ctx, d); err != nil {
 		return err
 	}
 	s.notify("mobile")

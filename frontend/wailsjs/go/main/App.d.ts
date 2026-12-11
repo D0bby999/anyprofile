@@ -109,6 +109,8 @@ export function Defaults():Promise<service.Defaults>;
 
 export function DeleteAPK(arg1:string,arg2:boolean):Promise<void>;
 
+export function DeleteAPKAccount(arg1:string):Promise<void>;
+
 export function DeleteAllSnapshots():Promise<void>;
 
 export function DeleteExtension(arg1:string):Promise<void>;
@@ -184,6 +186,8 @@ export function InstallUpdate():Promise<void>;
 export function Language():Promise<string>;
 
 export function LaunchAPK(arg1:string,arg2:string):Promise<void>;
+
+export function ListAPKAccounts(arg1:string):Promise<Array<service.APKAccountRow>>;
 
 export function ListAPKs():Promise<Array<store.MobileAPK>>;
 
@@ -464,3 +468,5 @@ export function UpdateSite(arg1:string,arg2:service.SiteInput):Promise<void>;
 export function UpdateStatus():Promise<service.UpdateStatus>;
 
 export function UpdateTemplate(arg1:store.Template):Promise<void>;
+
+export function VerifyMobilePlayProtect(arg1:string):Promise<vm.PlayProtectInfo>;

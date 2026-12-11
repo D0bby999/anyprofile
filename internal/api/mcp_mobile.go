@@ -250,7 +250,7 @@ type devicePortalIn struct {
 
 type devicePlayProtectIn struct {
 	deviceArg
-	Action string `json:"action,omitempty" jsonschema:"status (default, reads GSF ID and Play Protect verdict) or refresh (clears compliance cache without signing out Google accounts)"`
+	Action string `json:"action,omitempty" jsonschema:"status (default, reads GSF ID and Play Protect verdict; returns cached status when stopped), refresh (clears compliance cache without signing out Google accounts), or verify (refreshes and polls for updated verdict)"`
 }
 
 type deviceAppIn struct {
@@ -1104,7 +1104,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			return text("Aurora Store installed and opened."), nil
 		})
 
-	addDevice(s, srv, "device_play_protect", "Inspect Google Play Protect status and GSF Android ID (action: status), or run a non-destructive compliance cache refresh without removing Google accounts (action: refresh).", false,
+	addDevice(s, srv, "device_play_protect", "Inspect Google Play Protect status and GSF Android ID (action: status, supports cached status while stopped), clear compliance cache without removing Google accounts (action: refresh), or refresh and verify updated verdict (action: verify).", false,
 		func(ctx context.Context, d MobileDevice, in devicePlayProtectIn) (*mcp.CallToolResult, error) {
 			pp, ok := s.Mobile.(interface {
 				MobilePlayProtectInfo(context.Context, string) (vm.PlayProtectInfo, error)
@@ -1112,6 +1112,18 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			})
 			if !ok {
 				return nil, apperr.New("mobile_unsupported", "Play Protect inspection is not supported by this backend")
+			}
+			formatInfo := func(info vm.PlayProtectInfo) string {
+				kind := info.Kind
+				if kind == "" {
+					kind = vm.ClassifyPlayProtectKind(info.Status, info.IssuedAt, info.ExpiresAt)
+				}
+				extra := ""
+				if d.State == "stopped" {
+					extra = " cached=true"
+				}
+				return fmt.Sprintf("status=%s kind=%s gsf_id=%s issued_at=%d expires_at=%d register_url=%s%s",
+					info.Status, kind, info.GSFID, info.IssuedAt, info.ExpiresAt, info.RegistrationURL, extra)
 			}
 			action := strings.ToLower(strings.TrimSpace(in.Action))
 			if action == "" {
@@ -1123,15 +1135,32 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 				if err != nil {
 					return nil, err
 				}
-				return text(fmt.Sprintf("status=%s gsf_id=%s issued_at=%d expires_at=%d register_url=%s",
-					info.Status, info.GSFID, info.IssuedAt, info.ExpiresAt, info.RegistrationURL)), nil
+				return text(formatInfo(info)), nil
 			case "refresh":
 				if err := pp.FixMobilePlayProtect(ctx, d.ID); err != nil {
 					return nil, err
 				}
 				return text("Refreshed Play Protect compliance cache (Google accounts preserved)."), nil
+			case "verify":
+				if vpp, ok := s.Mobile.(interface {
+					VerifyMobilePlayProtect(context.Context, string) (vm.PlayProtectInfo, error)
+				}); ok {
+					info, err := vpp.VerifyMobilePlayProtect(ctx, d.ID)
+					if err != nil {
+						return nil, err
+					}
+					return text(formatInfo(info)), nil
+				}
+				if err := pp.FixMobilePlayProtect(ctx, d.ID); err != nil {
+					return nil, err
+				}
+				info, err := pp.MobilePlayProtectInfo(ctx, d.ID)
+				if err != nil {
+					return nil, err
+				}
+				return text(formatInfo(info)), nil
 			default:
-				return nil, apperr.New("mobile_play_protect_action", "action must be status or refresh").Never()
+				return nil, apperr.New("mobile_play_protect_action", "action must be status, refresh, or verify").Never()
 			}
 		})
 }

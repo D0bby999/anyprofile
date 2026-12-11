@@ -123,4 +123,12 @@ func TestMobileDriverMigrationFrom30(t *testing.T) {
 	if err := s.CreateMobileDevice(&mumu); err != nil {
 		t.Fatalf("create mumu12 device: %v", err)
 	}
+	raw := `{"status":"uncertified","kind":"uncertified","gsfId":"4255678537152397276"}`
+	if err := s.SetMobilePlayProtect("m2", raw); err != nil {
+		t.Fatalf("SetMobilePlayProtect: %v", err)
+	}
+	got, err := s.GetMobileDevice("m2")
+	if err != nil || got.PlayProtectJSON != raw {
+		t.Fatalf("PlayProtectJSON = %q, err = %v", got.PlayProtectJSON, err)
+	}
 }

@@ -616,6 +616,46 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 	if _, err := os.Stat(unreferencedAPK); !os.IsNotExist(err) {
 		t.Fatal("expected unreferencedAPK to be pruned")
 	}
+
+	userPhone, err := s.CreateMobileDevice(ctx, MobileInput{Name: "Personal Phone"})
+	if err != nil {
+		t.Fatalf("CreateMobileDevice: %v", err)
+	}
+	mobileRows, err := s.ListMobileDevices(store.ProfileFilter{})
+	if err != nil {
+		t.Fatalf("ListMobileDevices: %v", err)
+	}
+	if len(mobileRows) != 1 || mobileRows[0].ID != userPhone.ID {
+		t.Fatalf("APK multi-accounts leaked into Mobile list: %+v", mobileRows)
+	}
+	apkAccs, err := s.ListAPKAccounts("com.farm.game")
+	if err != nil || len(apkAccs) != 2 {
+		t.Fatalf("ListAPKAccounts(com.farm.game) = %d, %v; want 2", len(apkAccs), err)
+	}
+	if apkAccs[0].Package != "com.farm.game" || apkAccs[1].Package != "com.farm.game" {
+		t.Fatalf("unexpected account package metadata: %+v", apkAccs)
+	}
+	if other, err := s.ListAPKAccounts("com.other.game"); err != nil || len(other) != 0 {
+		t.Fatalf("ListAPKAccounts(other) = %d, %v; want 0", len(other), err)
+	}
+	if err := s.DeleteAPKAccount(ctx, userPhone.ID); err == nil {
+		t.Fatal("DeleteAPKAccount must refuse regular Mobile devices")
+	}
+	if err := s.DeleteAPKAccount(ctx, devs[0].ID); err != nil {
+		t.Fatalf("DeleteAPKAccount: %v", err)
+	}
+	if apkAccs, err := s.ListAPKAccounts(""); err != nil || len(apkAccs) != 1 || apkAccs[0].ID != devs[1].ID {
+		t.Fatalf("ListAPKAccounts after single delete = %+v, %v", apkAccs, err)
+	}
+	if err := s.DeleteAPK(ctx, "com.farm.game", false); err != nil {
+		t.Fatalf("DeleteAPK: %v", err)
+	}
+	if apkAccs, err := s.ListAPKAccounts(""); err != nil || len(apkAccs) != 0 {
+		t.Fatalf("ListAPKAccounts after DeleteAPK = %+v, %v; want 0", apkAccs, err)
+	}
+	if mobileRows, err := s.ListMobileDevices(store.ProfileFilter{}); err != nil || len(mobileRows) != 1 || mobileRows[0].ID != userPhone.ID {
+		t.Fatalf("DeleteAPK must not affect regular Mobile devices: %+v, %v", mobileRows, err)
+	}
 }
 
 func TestTrashRestorePurgeAPK(t *testing.T) {

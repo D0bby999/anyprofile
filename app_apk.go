@@ -161,6 +161,17 @@ func (a *App) CloneAPKToMobile(pkg, baseName string, count int, withGMS bool, mo
 	return a.svc.CloneAPKToMobile(a.ctx, pkg, baseName, count, withGMS, mode, autoProxy)
 }
 
+func (a *App) ListAPKAccounts(pkg string) ([]service.APKAccountRow, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	return a.svc.ListAPKAccounts(pkg)
+}
+
+func (a *App) DeleteAPKAccount(id string) error {
+	return a.must(func() error { return a.svc.DeleteAPKAccount(a.ctx, id) })
+}
+
 func (a *App) StopAPKHost() error {
 	return a.must(func() error { return a.svc.StopAPKHost(a.ctx) })
 }

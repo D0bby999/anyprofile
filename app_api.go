@@ -382,6 +382,10 @@ func (m apiMobile) FixMobilePlayProtect(ctx context.Context, id string) error {
 	return m.svc.FixMobilePlayProtect(ctx, id)
 }
 
+func (m apiMobile) VerifyMobilePlayProtect(ctx context.Context, id string) (vm.PlayProtectInfo, error) {
+	return m.svc.VerifyMobilePlayProtect(ctx, id)
+}
+
 type apiAPK struct{ svc *service.Service }
 
 func (a apiAPK) toAPIAPK(rec store.MobileAPK, countries map[string]string, running bool) api.APKApp {
@@ -505,6 +509,69 @@ func (a apiAPK) UpdateAPK(ctx context.Context, pkg string, in api.APKPatch) (api
 
 func (a apiAPK) DeleteAPK(ctx context.Context, pkg string, uninstall bool) error {
 	return a.svc.DeleteAPK(ctx, pkg, uninstall)
+}
+
+func (a apiAPK) APKAccounts(pkg string) ([]api.APKAccount, error) {
+	rows, err := a.svc.ListAPKAccounts(pkg)
+	if err != nil {
+		return nil, err
+	}
+	countries := a.proxyCountries()
+	labels := map[string]string{}
+	if ps, err := a.svc.Store.ListProxies(); err == nil {
+		for _, p := range ps {
+			labels[p.ID] = p.Label
+		}
+	}
+	out := make([]api.APKAccount, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, api.APKAccount{
+			ID:            r.ID,
+			Name:          r.Name,
+			Package:       r.Package,
+			State:         string(r.State),
+			AFKBackground: r.AFKBackground,
+			Country:       countries[r.ProxyID],
+			ProxyLabel:    labels[r.ProxyID],
+		})
+	}
+	return out, nil
+}
+
+func (a apiAPK) CreateAPKAccounts(ctx context.Context, pkg, baseName string, count int, withGMS bool, mode string, autoProxy bool) ([]api.APKAccount, error) {
+	created, err := a.svc.CloneAPKToMobile(ctx, pkg, baseName, count, withGMS, mode, autoProxy)
+	if err != nil {
+		return nil, err
+	}
+	countries := a.proxyCountries()
+	out := make([]api.APKAccount, 0, len(created))
+	for _, d := range created {
+		out = append(out, api.APKAccount{
+			ID:      d.ID,
+			Name:    d.Name,
+			Package: pkg,
+			State:   "stopped",
+			Country: countries[d.ProxyID],
+		})
+	}
+	return out, nil
+}
+
+func (a apiAPK) OpenAPKAccount(ctx context.Context, id string, show bool) error {
+	if show {
+		_, err := a.svc.StartMobileDevice(ctx, id)
+		return err
+	}
+	_, err := a.svc.StartMobileDeviceHeadless(ctx, id)
+	return err
+}
+
+func (a apiAPK) CloseAPKAccount(ctx context.Context, id string) error {
+	return a.svc.StopMobileDevice(ctx, id)
+}
+
+func (a apiAPK) APKAccountControl(id string) (api.DeviceControl, error) {
+	return a.svc.MobileControl(id)
 }
 
 func (a *App) restartAPI() {

@@ -396,11 +396,14 @@ func TestMCPDevicePlayProtect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby"}); isErr || !strings.Contains(out, "4255678537152397276") || !strings.Contains(out, "status=uncertified") {
+	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby"}); isErr || !strings.Contains(out, "4255678537152397276") || !strings.Contains(out, "status=uncertified") || !strings.Contains(out, "kind=uncertified") {
 		t.Fatalf("device_play_protect status = %q (err=%v)", out, isErr)
 	}
 	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "refresh"}); isErr || !strings.Contains(out, "Google accounts preserved") {
 		t.Fatalf("device_play_protect refresh = %q (err=%v)", out, isErr)
+	}
+	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "verify"}); isErr || !strings.Contains(out, "4255678537152397276") || !strings.Contains(out, "status=uncertified") {
+		t.Fatalf("device_play_protect verify = %q (err=%v)", out, isErr)
 	}
 	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "wipe"}); !isErr || !strings.Contains(out, "mobile_play_protect_action") {
 		t.Fatalf("device_play_protect invalid = %q (err=%v)", out, isErr)

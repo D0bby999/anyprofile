@@ -13,12 +13,18 @@ import { useToast } from './toast'
 type Props = {
   app: store.MobileAPK
   proxies: service.ProxyRow[]
+  accounts?: service.APKAccountRow[]
+  busyAccountId?: string
   canUse: boolean
   working: boolean
   hostRunning?: boolean
   onClose: () => void
   onOpen: (app: store.MobileAPK) => void
   onMultiAcc?: (app: store.MobileAPK) => void
+  onStartAccount?: (acc: service.APKAccountRow) => void
+  onStopAccount?: (acc: service.APKAccountRow) => void
+  onAfkAccount?: (acc: service.APKAccountRow) => void
+  onDeleteAccount?: (acc: service.APKAccountRow) => void
   onCloseApp?: (app: store.MobileAPK) => void
   onClearCache?: (app: store.MobileAPK) => void
   onClearData?: (app: store.MobileAPK) => void
@@ -28,7 +34,7 @@ type Props = {
 }
 
 export function ApkDrawer({
-  app, proxies, canUse, working, hostRunning = false, onClose, onOpen, onMultiAcc, onCloseApp, onClearCache, onClearData, onCreateShortcut, onRemove, onChanged,
+  app, proxies, accounts = [], busyAccountId = '', canUse, working, hostRunning = false, onClose, onOpen, onMultiAcc, onStartAccount, onStopAccount, onAfkAccount, onDeleteAccount, onCloseApp, onClearCache, onClearData, onCreateShortcut, onRemove, onChanged,
 }: Props) {
   const toast = useToast()
   const [proxyId, setProxyId] = useState(app.proxyId || '')
@@ -116,6 +122,112 @@ export function ApkDrawer({
       </header>
 
       <div className="drawer-body">
+        {accounts.length > 0 && (
+          <section className="dgroup" aria-label={t.apk.multiAccSection}>
+            <div className="apk-acc-head">
+              <h3>
+                {t.apk.multiAccSection}
+                <span className="chip">{accounts.length}</span>
+              </h3>
+              {onMultiAcc && (
+                <button
+                  type="button"
+                  className="btn sm"
+                  disabled={!canUse || working}
+                  onClick={() => onMultiAcc(app)}
+                >
+                  <Icon name="plus" className="icon xs" />{t.apk.multiAccAdd}
+                </button>
+              )}
+            </div>
+            <div className="apk-acc-list">
+              {accounts.map((acc) => {
+                const accBusy = busyAccountId === acc.id || acc.state === 'starting' || acc.state === 'stopping' || acc.state === 'working'
+                const running = acc.state === 'running'
+                const afk = running && !!acc.afkBackground
+                const px = acc.proxyId ? proxies.find((p) => p.id === acc.proxyId) : undefined
+                const proxyLabel = px ? `${px.label}${px.country ? ` · ${px.country}` : ''}` : t.common.direct
+                const stateLabel = afk ? t.mobile.afkBgShort : (t.mobile.state[acc.state] || acc.state)
+                return (
+                  <div key={acc.id} className="apk-acc-row">
+                    <div className="apk-acc-info">
+                      <div className="apk-acc-title">
+                        <span className={`apk-acc-dot${afk ? ' is-afk' : running ? ' is-run' : ''}`} aria-hidden="true" />
+                        <span className="apk-acc-name" title={acc.name}>{acc.name}</span>
+                      </div>
+                      <span className="apk-meta" title={`${stateLabel} · ${proxyLabel}`}>
+                        {stateLabel} · {proxyLabel}
+                      </span>
+                    </div>
+                    <div className="apk-acc-actions">
+                      {!running && onStartAccount && (
+                        <button
+                          type="button"
+                          className="btn sm open"
+                          disabled={!canUse || accBusy}
+                          aria-busy={accBusy}
+                          aria-label={`${t.apk.open} ${acc.name}`}
+                          onClick={() => onStartAccount(acc)}
+                        >
+                          <Icon name={accBusy ? 'refresh' : 'play'} className={accBusy ? 'icon xs spin' : 'icon xs'} />
+                          {t.apk.open}
+                        </button>
+                      )}
+                      {running && afk && onStartAccount && (
+                        <button
+                          type="button"
+                          className="iconbtn sm"
+                          disabled={accBusy}
+                          aria-label={`${t.apk.multiAccShow} ${acc.name}`}
+                          title={t.apk.multiAccShow}
+                          onClick={() => onStartAccount(acc)}
+                        >
+                          <Icon name="mobile" className="icon sm" />
+                        </button>
+                      )}
+                      {running && !afk && onAfkAccount && (
+                        <button
+                          type="button"
+                          className="iconbtn sm"
+                          disabled={accBusy}
+                          aria-label={`${t.apk.multiAccAfk} ${acc.name}`}
+                          title={t.apk.multiAccAfk}
+                          onClick={() => onAfkAccount(acc)}
+                        >
+                          <Icon name="moon" className="icon sm" />
+                        </button>
+                      )}
+                      {running && onStopAccount && (
+                        <button
+                          type="button"
+                          className="iconbtn sm"
+                          disabled={accBusy}
+                          aria-label={`${t.apk.closeApp} ${acc.name}`}
+                          title={t.apk.closeApp}
+                          onClick={() => onStopAccount(acc)}
+                        >
+                          <Icon name="stop" className="icon sm" />
+                        </button>
+                      )}
+                      {onDeleteAccount && (
+                        <button
+                          type="button"
+                          className="iconbtn sm danger"
+                          disabled={accBusy}
+                          aria-label={`${t.common.delete} ${acc.name}`}
+                          title={t.common.delete}
+                          onClick={() => onDeleteAccount(acc)}
+                        >
+                          <Icon name="trash" className="icon sm" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )}
         <section className="dgroup" aria-label={t.drawer.network}>
           <h3>{t.drawer.network}</h3>
           <div className="row nowrap-row">

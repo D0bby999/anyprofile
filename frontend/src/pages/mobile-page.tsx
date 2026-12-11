@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Api, mobile as mobileModels, onEngineProgress, openExternal, service, type EngineProgress } from '../api'
+import { Api, copyText, mobile as mobileModels, onEngineProgress, openExternal, service, type EngineProgress } from '../api'
 import { language, t } from '../i18n'
 import { errorText, fold, relativeTime, sinceSpan } from '../lib/format'
 import { countryFlag, countryName } from '../lib/flags'
@@ -370,6 +370,23 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     refreshHostStats()
   }
 
+  const bulkCopyGsf = async () => {
+    const picked = rows.filter((r) => selected.has(r.id) && r.playProtect?.gsfId)
+    if (!picked.length) {
+      toast.info(t.mobile.bulkCopyGsfNone)
+      return
+    }
+    const text = picked.length === 1
+      ? picked[0].playProtect!.gsfId
+      : picked.map((r) => `${r.name}: ${r.playProtect!.gsfId}`).join('\n')
+    try {
+      await copyText(text)
+      toast.success(t.mobile.bulkCopyGsfDone(picked.length))
+    } catch (e) {
+      toast.error(errorText(e))
+    }
+  }
+
   const runningRows = rows.filter((r) => r.state === 'running')
   const runningSig = rows.map((r) => `${r.id}:${r.state}:${r.afkBackground ? 1 : 0}:${r.landscape ? 1 : 0}`).join('|')
 
@@ -565,6 +582,9 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
             <span className="mumu-spec-pill">{r.ramMb / 1024} GB</span>
             {r.landscape && <span className="mumu-spec-pill">{t.mobile.oriLandscape}</span>}
             {r.afkBackground && <span className="chip ok">{t.mobile.afkBgShort}</span>}
+            {r.withGms && r.playProtect?.status === 'uncertified' && (
+              <span className="chip warn" title={t.mobile.playProtectUncertified}>{t.mobile.playProtectShortWarn}</span>
+            )}
             <span className="sr-only">{specs}</span>
           </div>
           <div className="mumu-card-meta">
@@ -597,6 +617,9 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
           )}
           <span>{specLine}</span>
           {r.withGms && <span className="chip engine-tag">Play</span>}
+          {r.withGms && r.playProtect?.status === 'uncertified' && (
+            <span className="chip warn" title={t.mobile.playProtectUncertified}>{t.mobile.playProtectShortWarn}</span>
+          )}
           {tags}
         </span>
         {error}
@@ -742,6 +765,11 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
                 <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkRotate}>{t.mobile.bulkRotate}</button>
                 <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkAfk}>{t.mobile.bulkAfk}</button>
                 <button type="button" className="btn sm" disabled={!!busy} onClick={bulkInstall}>{t.mobile.bulkInstall}</button>
+                {rows.some((r) => selected.has(r.id) && r.withGms) && (
+                  <button type="button" className="btn sm" disabled={!!busy} onClick={bulkCopyGsf}>
+                    <Icon name="copy" className="icon sm" />{t.mobile.bulkCopyGsf}
+                  </button>
+                )}
                 <button type="button" className="btn sm danger" disabled={!!busy} onClick={trashSelected}>
                   <Icon name="trash" className="icon sm" />{t.common.delete}
                 </button>

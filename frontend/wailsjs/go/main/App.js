@@ -194,6 +194,10 @@ export function DeleteAPK(arg1, arg2) {
   return window['go']['main']['App']['DeleteAPK'](arg1, arg2);
 }
 
+export function DeleteAPKAccount(arg1) {
+  return window['go']['main']['App']['DeleteAPKAccount'](arg1);
+}
+
 export function DeleteAllSnapshots() {
   return window['go']['main']['App']['DeleteAllSnapshots']();
 }
@@ -344,6 +348,10 @@ export function Language() {
 
 export function LaunchAPK(arg1, arg2) {
   return window['go']['main']['App']['LaunchAPK'](arg1, arg2);
+}
+
+export function ListAPKAccounts(arg1) {
+  return window['go']['main']['App']['ListAPKAccounts'](arg1);
 }
 
 export function ListAPKs() {
@@ -904,4 +912,8 @@ export function UpdateStatus() {
 
 export function UpdateTemplate(arg1) {
   return window['go']['main']['App']['UpdateTemplate'](arg1);
+}
+
+export function VerifyMobilePlayProtect(arg1) {
+  return window['go']['main']['App']['VerifyMobilePlayProtect'](arg1);
 }

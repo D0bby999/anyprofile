@@ -3,6 +3,7 @@
 package vm
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -13,16 +14,55 @@ const (
 	ComplianceStatusUncertified uint64 = 1
 	ComplianceStatusCertified   uint64 = 2
 
+	// Certified TTLs of 25h-48h are provisional; settled certifications last ~8-9 days.
+	playProtectPermanentTTLSeconds int64 = 48 * 3600
+
 	// Non-destructive compliance cache refresh: preserves Google accounts and GSF ID.
 	PlayProtectRefreshScript = `am force-stop com.android.vending; am force-stop com.google.android.gms; rm -f /data/data/com.google.android.gms/files/gmscompliance/shared/cache.pb /data/data/com.android.vending/cache/gmscompliance.pb; am broadcast -a android.server.checkin.CHECKIN >/dev/null 2>&1 || true`
 )
 
 type PlayProtectInfo struct {
 	Status          string `json:"status"`
+	Kind            string `json:"kind"`
 	GSFID           string `json:"gsfId"`
 	IssuedAt        int64  `json:"issuedAt,omitempty"`
 	ExpiresAt       int64  `json:"expiresAt,omitempty"`
+	CheckedAt       int64  `json:"checkedAt,omitempty"`
 	RegistrationURL string `json:"registrationUrl"`
+}
+
+func ClassifyPlayProtectKind(status string, issuedAt, expiresAt int64) string {
+	switch status {
+	case "uncertified":
+		return "uncertified"
+	case "certified":
+		if issuedAt > 0 && expiresAt > issuedAt && expiresAt-issuedAt > playProtectPermanentTTLSeconds {
+			return "permanent"
+		}
+		return "temporary"
+	default:
+		return "unknown"
+	}
+}
+
+func ParsePlayProtectJSON(raw string) *PlayProtectInfo {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var info PlayProtectInfo
+	if err := json.Unmarshal([]byte(raw), &info); err != nil {
+		return nil
+	}
+	if info.Status == "" {
+		info.Status = "unknown"
+	}
+	if info.Kind == "" {
+		info.Kind = ClassifyPlayProtectKind(info.Status, info.IssuedAt, info.ExpiresAt)
+	}
+	if info.RegistrationURL == "" {
+		info.RegistrationURL = PlayProtectUncertifiedURL
+	}
+	return &info
 }
 
 // ParsePlayProtectCompliance decodes GMS gmscompliance/shared/cache.pb
@@ -30,6 +70,7 @@ type PlayProtectInfo struct {
 func ParsePlayProtectCompliance(raw []byte) (PlayProtectInfo, uint64, bool) {
 	info := PlayProtectInfo{
 		Status:          "unknown",
+		Kind:            "unknown",
 		RegistrationURL: PlayProtectUncertifiedURL,
 	}
 	outer, ok := protoBytesField(raw, 1)
@@ -65,6 +106,7 @@ func ParsePlayProtectCompliance(raw []byte) (PlayProtectInfo, uint64, bool) {
 			info.GSFID = strconv.FormatUint(v, 10)
 		}
 	}
+	info.Kind = ClassifyPlayProtectKind(info.Status, info.IssuedAt, info.ExpiresAt)
 	return info, status, true
 }
 

@@ -55,6 +55,24 @@ type APKPatch struct {
 	Notes            *string
 }
 
+type APKAccount struct {
+	ID            string
+	Name          string
+	Package       string
+	State         string
+	AFKBackground bool
+	Country       string
+	ProxyLabel    string
+}
+
+type APKAccountBackend interface {
+	APKAccounts(pkg string) ([]APKAccount, error)
+	CreateAPKAccounts(ctx context.Context, pkg, baseName string, count int, withGMS bool, mode string, autoProxy bool) ([]APKAccount, error)
+	OpenAPKAccount(ctx context.Context, id string, show bool) error
+	CloseAPKAccount(ctx context.Context, id string) error
+	APKAccountControl(id string) (DeviceControl, error)
+}
+
 type APKManageBackend interface {
 	AddAPK(ctx context.Context, in APKCreate) (APKApp, error)
 	UpdateAPK(ctx context.Context, pkg string, in APKPatch) (APKApp, error)
@@ -772,6 +790,164 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 				return nil, err
 			}
 			return text("Revoked " + in.Permission + " from " + a.Package + "."), nil
+		})
+
+	if accs, ok := s.APK.(APKAccountBackend); ok {
+		s.addAPKAccountTools(srv, accs)
+	}
+}
+
+func apkAccountLine(a APKAccount) string {
+	st := a.State
+	if a.AFKBackground && st == "running" {
+		st = "afk"
+	}
+	parts := []string{a.ID, a.Name, "(" + a.Package + ")", st}
+	if a.Country != "" {
+		parts = append(parts, a.Country)
+	}
+	if a.ProxyLabel != "" {
+		parts = append(parts, "proxy="+a.ProxyLabel)
+	}
+	return strings.Join(parts, "  ")
+}
+
+func resolveAPKAccount(accs APKAccountBackend, ref string) (APKAccount, error) {
+	list, err := accs.APKAccounts("")
+	if err != nil {
+		return APKAccount{}, err
+	}
+	q := strings.TrimSpace(ref)
+	for _, a := range list {
+		if a.ID == q || strings.EqualFold(a.Name, q) {
+			return a, nil
+		}
+	}
+	return APKAccount{}, apperr.Newf("apk_account_not_found", "no APK account %q; see list_apk_accounts", ref)
+}
+
+type apkAccountsListIn struct {
+	APK string `json:"apk,omitempty" jsonschema:"optional APK package or label filter"`
+}
+
+func (i apkAccountsListIn) who() string { return i.APK }
+
+type apkAccountsCreateIn struct {
+	APK       string `json:"apk" jsonschema:"APK package or label"`
+	Name      string `json:"name,omitempty" jsonschema:"name prefix (defaults to APK label)"`
+	Count     int    `json:"count,omitempty" jsonschema:"number of accounts (1-10, default 1)"`
+	Mode      string `json:"mode,omitempty" jsonschema:"clean (default) or clone (instant APFS copy-on-write)"`
+	WithGMS   *bool  `json:"with_gms,omitempty" jsonschema:"include Google Play Services (default true)"`
+	AutoProxy *bool  `json:"auto_proxy,omitempty" jsonschema:"auto-assign free proxies (default false)"`
+}
+
+func (i apkAccountsCreateIn) who() string { return i.APK }
+
+type apkAccountOpenIn struct {
+	Account string `json:"account" jsonschema:"APK account id or exact name (see list_apk_accounts)"`
+	Show    bool   `json:"show,omitempty" jsonschema:"open visible window (default false)"`
+}
+
+func (i apkAccountOpenIn) who() string { return i.Account }
+
+type apkAccountRefIn struct {
+	Account string `json:"account" jsonschema:"APK account id or exact name (see list_apk_accounts)"`
+}
+
+func (i apkAccountRefIn) who() string { return i.Account }
+
+type apkAccountShotIn struct {
+	Account  string `json:"account" jsonschema:"APK account id or exact name"`
+	Annotate bool   `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark boxes"`
+}
+
+func (i apkAccountShotIn) who() string { return i.Account }
+
+func (s *Server) addAPKAccountTools(srv *mcp.Server, accs APKAccountBackend) {
+	add(s, srv, "list_apk_accounts", "List isolated multi-accounts created inside the APK tab (separate from Mobile devices).", true,
+		func(_ context.Context, in apkAccountsListIn) (*mcp.CallToolResult, error) {
+			pkg := ""
+			if strings.TrimSpace(in.APK) != "" {
+				a, err := s.apk(in.APK)
+				if err != nil {
+					return nil, err
+				}
+				pkg = a.Package
+			}
+			list, err := accs.APKAccounts(pkg)
+			if err != nil {
+				return nil, err
+			}
+			if len(list) == 0 {
+				return text("No APK accounts."), nil
+			}
+			var sb strings.Builder
+			for _, a := range list {
+				sb.WriteString(apkAccountLine(a) + "\n")
+			}
+			return text(sb.String()), nil
+		})
+
+	add(s, srv, "apk_create_accounts", "Create 1-10 isolated multi-accounts for an APK inside the APK tab (does not create Mobile tab devices).", false,
+		func(ctx context.Context, in apkAccountsCreateIn) (*mcp.CallToolResult, error) {
+			a, err := s.apk(in.APK)
+			if err != nil {
+				return nil, err
+			}
+			withGMS := true
+			if in.WithGMS != nil {
+				withGMS = *in.WithGMS
+			}
+			autoProxy := false
+			if in.AutoProxy != nil {
+				autoProxy = *in.AutoProxy
+			}
+			created, err := accs.CreateAPKAccounts(ctx, a.Package, in.Name, in.Count, withGMS, in.Mode, autoProxy)
+			if err != nil {
+				return nil, err
+			}
+			var sb strings.Builder
+			for _, c := range created {
+				sb.WriteString(apkAccountLine(c) + "\n")
+			}
+			return text(sb.String()), nil
+		})
+
+	add(s, srv, "open_apk_account", "Start an isolated APK multi-account VM (pass show: true to display its window).", false,
+		func(ctx context.Context, in apkAccountOpenIn) (*mcp.CallToolResult, error) {
+			a, err := resolveAPKAccount(accs, in.Account)
+			if err != nil {
+				return nil, err
+			}
+			if err := accs.OpenAPKAccount(ctx, a.ID, in.Show); err != nil {
+				return nil, err
+			}
+			return text(fmt.Sprintf("Opened %s (%s).", a.Name, a.ID)), nil
+		})
+
+	add(s, srv, "close_apk_account", "Stop a running APK multi-account VM.", false,
+		func(ctx context.Context, in apkAccountRefIn) (*mcp.CallToolResult, error) {
+			a, err := resolveAPKAccount(accs, in.Account)
+			if err != nil {
+				return nil, err
+			}
+			if err := accs.CloseAPKAccount(ctx, a.ID); err != nil {
+				return nil, err
+			}
+			return text(fmt.Sprintf("Closed %s (%s).", a.Name, a.ID)), nil
+		})
+
+	add(s, srv, "apk_account_screenshot", "Take a screenshot of a running APK multi-account.", true,
+		func(ctx context.Context, in apkAccountShotIn) (*mcp.CallToolResult, error) {
+			a, err := resolveAPKAccount(accs, in.Account)
+			if err != nil {
+				return nil, err
+			}
+			c, err := accs.APKAccountControl(a.ID)
+			if err != nil {
+				return nil, err
+			}
+			return screenshotWithAnnotate(ctx, c, in.Annotate)
 		})
 }
 

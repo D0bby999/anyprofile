@@ -611,3 +611,32 @@ func TestStartMobilePopulatesMissingGMSIdentity(t *testing.T) {
 		t.Fatalf("expected populated certified identity, got %+v", filled)
 	}
 }
+
+func TestMobilePlayProtectOfflineCache(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newMobileService(t, "active")
+	d, err := s.CreateMobileDevice(ctx, MobileInput{Name: "Dobby"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MobilePlayProtectInfo(ctx, d.ID); err == nil {
+		t.Fatal("expected mobile_not_running when stopped without cached status")
+	}
+	s.saveMobilePlayProtect(d.ID, vm.PlayProtectInfo{
+		Status:          "uncertified",
+		Kind:            "uncertified",
+		GSFID:           "4519623168241069461",
+		IssuedAt:        1700000000,
+		ExpiresAt:       1700700000,
+		CheckedAt:       1700000100,
+		RegistrationURL: vm.PlayProtectUncertifiedURL,
+	})
+	info, err := s.MobilePlayProtectInfo(ctx, d.ID)
+	if err != nil || info.GSFID != "4519623168241069461" || info.Kind != "uncertified" {
+		t.Fatalf("cached MobilePlayProtectInfo = (%+v, %v)", info, err)
+	}
+	rows, err := s.ListMobileDevices(store.ProfileFilter{})
+	if err != nil || len(rows) != 1 || rows[0].PlayProtect == nil || rows[0].PlayProtect.GSFID != "4519623168241069461" {
+		t.Fatalf("ListMobileDevices PlayProtect = %+v, err = %v", rows, err)
+	}
+}

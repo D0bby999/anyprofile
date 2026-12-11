@@ -107,6 +107,18 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
           </button>
         </div>
       </div>
+      <div className="field">
+        <span className="label">{t.mobile.storeModeLabel}</span>
+        <div className="seg" role="group" aria-label={t.mobile.storeModeLabel}>
+          <button type="button" disabled={busy} aria-pressed={withGms} onClick={() => setHardware({ ...hardware, withGms: true })}>
+            {t.mobile.storeModeGms}
+          </button>
+          <button type="button" disabled={busy} aria-pressed={!withGms} onClick={() => setHardware({ ...hardware, withGms: false })}>
+            {t.mobile.storeModeAurora}
+          </button>
+        </div>
+        <span className="hint">{withGms ? t.mobile.storeModeGmsHint : t.mobile.storeModeAuroraHint}</span>
+      </div>
       <div className="mobile-spec-strip" aria-label={t.mobile.preset}>
         <div className="mobile-spec-cell">
           <span className="mobile-spec-label">CPU · RAM</span>
@@ -117,8 +129,8 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
           <span className="mobile-spec-val">{screenW}×{screenH} <span className="mobile-spec-sub">{density} dpi</span></span>
         </div>
         <div className="mobile-spec-cell">
-          <span className="mobile-spec-label">Google Play</span>
-          <span className="mobile-spec-val">{withGms ? 'GMS' : 'AOSP'}</span>
+          <span className="mobile-spec-label">{t.mobile.storeModeLabel}</span>
+          <span className="mobile-spec-val">{withGms ? 'GMS' : 'Aurora'}</span>
         </div>
       </div>
       <details className="mobile-create-advanced">
@@ -167,11 +179,6 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
               <option value="game900">{t.mobile.screenGame900}</option>
             </select>
           </label>
-          <label className="row checkrow">
-            <input type="checkbox" checked={withGms} disabled={busy} onChange={(e) => setHardware({ ...hardware, withGms: e.target.checked })} />
-            {t.mobile.withGms}
-          </label>
-          <span className="hint">{t.mobile.withGmsHint}</span>
           {withGms && <label className="field">
             <span className="label">{t.mobile.deviceModel}</span>
             <select className="select" value={identityTemplate} disabled={busy} onChange={(e) => setIdentityTemplate(e.target.value)}>

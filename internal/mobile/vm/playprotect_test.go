@@ -29,6 +29,9 @@ func TestParsePlayProtectCompliance(t *testing.T) {
 	if uInfo.RegistrationURL != PlayProtectUncertifiedURL {
 		t.Fatalf("registration url = %q", uInfo.RegistrationURL)
 	}
+	if uInfo.Kind != "uncertified" {
+		t.Fatalf("uncertified kind = %q", uInfo.Kind)
+	}
 
 	cRaw, err := base64.StdEncoding.DecodeString(realCertified)
 	if err != nil {
@@ -38,8 +41,27 @@ func TestParsePlayProtectCompliance(t *testing.T) {
 	if !ok || cStatus != ComplianceStatusCertified || cInfo.Status != "certified" {
 		t.Fatalf("certified = (%+v, %d, %v)", cInfo, cStatus, ok)
 	}
+	if cInfo.Kind != "temporary" {
+		t.Fatalf("25h certified kind = %q, want temporary", cInfo.Kind)
+	}
 	if cInfo.GSFID == "" || cInfo.GSFID == uInfo.GSFID {
 		t.Fatalf("certified GSFID = %q (same as uncertified=%q)", cInfo.GSFID, uInfo.GSFID)
+	}
+
+	if got := ClassifyPlayProtectKind("certified", 1000, 1000+90000); got != "temporary" {
+		t.Fatalf("25h kind = %q", got)
+	}
+	if got := ClassifyPlayProtectKind("certified", 1000, 1000+172800); got != "temporary" {
+		t.Fatalf("48h kind = %q", got)
+	}
+	if got := ClassifyPlayProtectKind("certified", 1000, 1000+771494); got != "permanent" {
+		t.Fatalf("9d kind = %q", got)
+	}
+	if got := ParsePlayProtectJSON(`{"status":"certified","gsfId":"123","issuedAt":1000,"expiresAt":800000}`); got == nil || got.Kind != "permanent" || got.RegistrationURL != PlayProtectUncertifiedURL {
+		t.Fatalf("ParsePlayProtectJSON = %+v", got)
+	}
+	if ParsePlayProtectJSON("") != nil || ParsePlayProtectJSON("{bad") != nil {
+		t.Fatal("ParsePlayProtectJSON accepted empty/invalid JSON")
 	}
 
 	if _, _, ok := ParsePlayProtectCompliance(uRaw[:20]); ok {
