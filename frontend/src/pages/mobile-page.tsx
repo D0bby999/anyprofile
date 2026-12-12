@@ -211,6 +211,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     else if (avail && !avail.pro) onOpenPro()
   }, [createSeq, canUse, avail, onOpenPro])
   const canOpen = (_r: service.MobileRow) => canUse
+  const repairRuntime = avail?.reason === 'anymobile_runtime_mismatch'
   const unpublished = !!avail?.install && !avail.install.runtime.installed && !avail.install.runtime.latest
   const update = avail?.engines?.find((st) => st.canUpdate) ?? (avail?.install?.canUpdate ? avail.install : undefined)
   const needsEngineUpdate = !!avail?.pro && avail.ready && !!update
@@ -582,9 +583,6 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
             <span className="mumu-spec-pill">{r.ramMb / 1024} GB</span>
             {r.landscape && <span className="mumu-spec-pill">{t.mobile.oriLandscape}</span>}
             {r.afkBackground && <span className="chip ok">{t.mobile.afkBgShort}</span>}
-            {r.withGms && r.playProtect?.status === 'uncertified' && (
-              <span className="chip warn" title={t.mobile.playProtectUncertified}>{t.mobile.playProtectShortWarn}</span>
-            )}
             <span className="sr-only">{specs}</span>
           </div>
           <div className="mumu-card-meta">
@@ -617,9 +615,6 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
           )}
           <span>{specLine}</span>
           {r.withGms && <span className="chip engine-tag">Play</span>}
-          {r.withGms && r.playProtect?.status === 'uncertified' && (
-            <span className="chip warn" title={t.mobile.playProtectUncertified}>{t.mobile.playProtectShortWarn}</span>
-          )}
           {tags}
         </span>
         {error}
@@ -671,10 +666,10 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
         )}
         {avail?.pro && !avail.ready && installReasons.includes(avail.reason) && (
           <section className="card pad">
-            <h2>{t.mobile.installTitle}</h2>
-            <p className="desc">{unpublished ? t.mobile.comingSoon : avail.reason === 'anymobile_runtime_mismatch' ? t.errors[avail.reason] : t.mobile.installText}</p>
+            <h2>{repairRuntime ? t.mobile.repairRuntimeTitle : t.mobile.installTitle}</h2>
+            <p className="desc">{unpublished ? t.mobile.comingSoon : repairRuntime ? t.errors.anymobile_runtime_mismatch : t.mobile.installText}</p>
             {unpublished ? null : installing ? <InstallProgress progress={installing} /> : (
-              <div className="row"><button className="btn primary" onClick={install}><Icon name="download" />{t.mobile.install}</button></div>
+              <div className="row"><button className="btn primary" onClick={install}><Icon name="download" />{repairRuntime ? t.engines.reinstall : t.mobile.install}</button></div>
             )}
           </section>
         )}

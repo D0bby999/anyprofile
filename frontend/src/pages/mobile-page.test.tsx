@@ -96,6 +96,21 @@ describe('MobilePage', () => {
     await waitFor(() => expect(api.InstallMobileRuntime).toHaveBeenCalled())
   })
 
+  it('offers a runtime repair instead of an Android download for a checksum mismatch', async () => {
+    page([device()], avail({ ready: false, reason: 'anymobile_runtime_mismatch' }))
+    expect(screen.getByText(t.mobile.repairRuntimeTitle)).toBeTruthy()
+    expect(screen.queryByText(t.mobile.installTitle)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: t.engines.reinstall }))
+    await waitFor(() => expect(api.InstallMobileRuntime).toHaveBeenCalledTimes(1))
+  })
+
+  it('keeps certification out of device cards and list rows', () => {
+    page([device({ withGms: true, playProtect: { status: 'uncertified' } })], avail())
+    expect(screen.queryByText(t.mobile.playProtectUncertified)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: t.mobile.views.list }))
+    expect(screen.queryByText(t.mobile.playProtectUncertified)).toBeNull()
+  })
+
   it('allows opening migrated legacy QEMU devices on Metal', () => {
     page([device({ driver: 'vm' })], avail({ driver: 'avo', ready: true }))
     expect((screen.getByRole('button', { name: t.mobile.open }) as HTMLButtonElement).disabled).toBe(false)
