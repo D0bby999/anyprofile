@@ -309,6 +309,10 @@ func parseThirdPartyPackages(out string, known map[string]bool) []string {
 }
 
 func (s *Service) ImportInstalledAPK(ctx context.Context, in APKImportInput) (store.MobileAPK, error) {
+	if !s.apkAccountMu.TryLock() {
+		return store.MobileAPK{}, mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	if err := s.mobileAllowed(); err != nil {
 		return store.MobileAPK{}, err
 	}

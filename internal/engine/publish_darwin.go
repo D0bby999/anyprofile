@@ -8,7 +8,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func publishTree(tree, dir string) error {
+// PublishTree swaps a staged directory into place. The caller cleans up tree after success.
+func PublishTree(tree, dir string) error {
 	if _, err := os.Lstat(dir); os.IsNotExist(err) {
 		return os.Rename(tree, dir)
 	} else if err != nil {

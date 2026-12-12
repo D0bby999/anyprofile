@@ -81,6 +81,12 @@ func FetchAPK(ctx context.Context, dir, name, url, sha string) (string, error) {
 	return p, os.Rename(tmp, p)
 }
 
+func (a Client) ShellWithInput(ctx context.Context, line string, input []byte) ([]byte, error) {
+	cmd := a.command(ctx, "-s", a.Serial(), "shell", "-T", line)
+	cmd.Stdin = bytes.NewReader(input)
+	return cmd.Output()
+}
+
 func (a Client) Shell(ctx context.Context, line string) (string, error) {
 	return a.Run(ctx, "shell", line)
 }

@@ -94,6 +94,34 @@ func TestDriverAutoMigratesFromLegacyQEMU(t *testing.T) {
 	}
 }
 
+func TestLegacyDeviceNeverGetsBlankDisks(t *testing.T) {
+	d := New(t.TempDir(), t.TempDir(), nil)
+	dev := mobile.Device{ID: "legacy", Driver: "vm"}
+	if err := os.MkdirAll(d.dir(dev), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(d.dir(dev), "vdb.qcow2")
+	if err := os.WriteFile(old, []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rt := Runtime{ImageDir: t.TempDir()}
+	base := cleanBaseDir(rt)
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range append([]string{"READY"}, instanceDisks...) {
+		if err := os.WriteFile(filepath.Join(base, f), []byte(cleanReadyStamp), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.ensureDisks(context.Background(), rt, dev, d.instDir(dev)); err == nil {
+		t.Fatal("initialized blank disks over a legacy device")
+	}
+	if b, err := os.ReadFile(old); err != nil || string(b) != "legacy" || exists(filepath.Join(d.instDir(dev), "userdata.img")) {
+		t.Fatalf("legacy disk not preserved: %v", err)
+	}
+}
+
 func TestBootKeepsHealthyADBTransport(t *testing.T) {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "adb")
@@ -547,8 +575,18 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 	if st0.Runtime.Installed != "" || st0.Runtime.Latest != "1.0.0" {
 		t.Fatalf("initial InstallStatus = %+v", st0)
 	}
+	legacy := filepath.Join(drv.qemuRuntime, "image", "legacy.img")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte("legacy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := drv.Install(context.Background(), nil); err != nil {
 		t.Fatalf("Install: %v", err)
+	}
+	if !exists(legacy) {
+		t.Error("install deleted the legacy image")
 	}
 	if err := drv.Available(); err != nil {
 		t.Fatalf("Available after Install: %v", err)
@@ -583,6 +621,19 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(rt.VMM, []byte("unexpected runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.Available(); err == nil || drv.InstallStatus().CanUpdate {
+		t.Fatal("expected explicit repair, not auto-update, for a modified runtime")
+	}
+	if err := drv.Install(context.Background(), func(component string, _, _ int64) {
+		if component == ImageEngine {
+			t.Fatal("runtime repair must not replace Android")
+		}
+	}); err != nil || drv.Available() != nil {
+		t.Fatalf("repair runtime: %v", err)
+	}
 	if err := os.Remove(filepath.Join(gmsBaseDir(rt), "READY")); err != nil {
 		t.Fatal(err)
 	}
@@ -594,6 +645,12 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 	}
 	if _, ready := gmsBaseReady(rt); ready {
 		t.Fatal("cancelled base marked ready")
+	}
+	if err := os.Remove(filepath.Join(rt.ImageDir, "boot.img")); err != nil {
+		t.Fatal(err)
+	}
+	if err := drv.Install(context.Background(), nil); err == nil || exists(filepath.Join(rt.ImageDir, "boot.img")) {
+		t.Fatal("silently replaced an incomplete existing image")
 	}
 }
 

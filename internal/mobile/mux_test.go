@@ -26,6 +26,21 @@ func (n *namedFake) Start(ctx context.Context, d Device, o StartOptions) (Run, e
 	return n.fakeDriver.Start(ctx, d, o)
 }
 
+func (n *namedFake) CloneDevice(_ context.Context, _, dst Device, resetGoogleIDs bool) (string, string, error) {
+	if !resetGoogleIDs {
+		return "", "", errors.New("missing reset option")
+	}
+	return dst.ID, n.drvName, nil
+}
+
+func TestMuxCloneUsesSourceDriver(t *testing.T) {
+	mux := NewMux("ldplayer", newNamedFake("avo"), newNamedFake("ldplayer"))
+	ref, driver, err := mux.CloneDevice(context.Background(), Device{Driver: "avo"}, Device{ID: "copy"}, true)
+	if err != nil || ref != "copy" || driver != "avo" {
+		t.Fatalf("clone = %s, %s, %v", ref, driver, err)
+	}
+}
+
 func TestMuxDriverRoutesByDeviceAndSwitchesDefault(t *testing.T) {
 	avo := newNamedFake("avo")
 	ld := newNamedFake("ldplayer")

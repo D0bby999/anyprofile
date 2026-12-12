@@ -28,7 +28,7 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 	if d.proc(src.ID) != nil {
 		return "", "", errors.New("stop the source device before cloning")
 	}
-	rt, err := Locate(d.avoRoot)
+	rt, err := d.checkedRuntime()
 	if err != nil {
 		return "", "", err
 	}
@@ -37,37 +37,39 @@ func (d *Driver) CloneDevice(ctx context.Context, src, dst mobile.Device, resetG
 		return "", "", errors.New("source device disks are not initialized yet")
 	}
 	dstInst := d.instDir(dst)
-	if err := os.MkdirAll(dstInst, 0o700); err != nil {
+	if err := os.Mkdir(d.dir(dst), 0o700); err != nil {
 		return "", "", err
 	}
-	for _, f := range instanceDisks {
-		sPath := filepath.Join(srcInst, f)
-		if !exists(sPath) {
+	complete := false
+	defer func() {
+		if !complete {
 			_ = os.RemoveAll(d.dir(dst))
-			return "", "", fmt.Errorf("source device is missing disk %s", f)
 		}
-		if err := vm.CloneOrCopy(sPath, filepath.Join(dstInst, f)); err != nil {
-			_ = os.RemoveAll(d.dir(dst))
-			return "", "", err
-		}
+	}()
+	if err := os.Mkdir(dstInst, 0o700); err != nil {
+		return "", "", err
 	}
-	for _, marker := range instanceMarkers {
-		if b, err := os.ReadFile(filepath.Join(srcInst, marker)); err == nil {
-			_ = os.WriteFile(filepath.Join(dstInst, marker), b, 0o600)
-		}
+	if err := copyInstance(ctx, srcInst, dstInst); err != nil {
+		return "", "", err
 	}
 	if b, err := os.ReadFile(filepath.Join(srcInst, "identity.prop")); err == nil {
-		_ = os.WriteFile(filepath.Join(dstInst, "identity.prop"), b, 0o600)
+		if err := os.WriteFile(filepath.Join(dstInst, "identity.prop"), b, 0o600); err != nil {
+			return "", "", err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", "", err
 	}
 	mode := "ids\n"
 	if resetGoogleIDs {
 		mode = "full\n"
 	}
 	if err := os.WriteFile(filepath.Join(dstInst, cloneReinitMarker), []byte(mode), 0o600); err != nil {
-		_ = os.RemoveAll(d.dir(dst))
 		return "", "", err
 	}
-	_ = ctx
+	if err := ctx.Err(); err != nil {
+		return "", "", err
+	}
+	complete = true
 	return dst.ID, "cuttlefish-" + rt.ImageVersion, nil
 }
 
@@ -206,7 +208,7 @@ func (d *Driver) CompactDisk(ctx context.Context, dev mobile.Device) (beforeByte
 }
 
 func (d *Driver) headlessCompact(ctx context.Context, dev mobile.Device, inst string) error {
-	rt, err := Locate(d.avoRoot)
+	rt, err := d.checkedRuntime()
 	if err != nil {
 		return err
 	}

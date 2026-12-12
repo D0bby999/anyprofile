@@ -249,7 +249,7 @@ func (s *Service) SendMobileToAFK(ctx context.Context, id string) error {
 	s.SetMobileKeepAlive(id, true)
 	s.setMobileAFKBackground(id, true)
 	notifyKind := "mobile"
-	if isAPKManagedDevice(d.Notes) {
+	if isAPKManagedDevice(d) {
 		notifyKind = "apk"
 	}
 	if s.Mobile != nil {
@@ -370,7 +370,7 @@ var (
 	playProtectPollWait  = 10 * time.Second
 )
 
-func (s *Service) saveMobilePlayProtect(id string, info vm.PlayProtectInfo) {
+func (s *Service) saveMobilePlayProtect(d store.MobileDevice, info vm.PlayProtectInfo) {
 	if info.Status == "unknown" && info.GSFID == "" {
 		return
 	}
@@ -378,9 +378,18 @@ func (s *Service) saveMobilePlayProtect(id string, info vm.PlayProtectInfo) {
 	if err != nil {
 		return
 	}
-	if err := s.Store.SetMobilePlayProtect(id, string(raw)); err != nil {
-		s.Log.Warn("save mobile play protect cache", "device", id, "err", err)
+	if string(raw) == d.PlayProtectJSON {
 		return
+	}
+	if err := s.Store.SetMobilePlayProtect(d.ID, string(raw)); err != nil {
+		s.Log.Warn("save mobile play protect cache", "device", d.ID, "err", err)
+		return
+	}
+	if prev := vm.ParsePlayProtectJSON(d.PlayProtectJSON, info.CheckedAt); prev != nil {
+		prev.CheckedAt = info.CheckedAt
+		if *prev == info {
+			return
+		}
 	}
 	s.notify("mobile")
 }
@@ -406,7 +415,7 @@ func (s *Service) MobilePlayProtectInfo(ctx context.Context, id string) (vm.Play
 		return info, err
 	}
 	if !s.mobileRunning(id) {
-		if cached := vm.ParsePlayProtectJSON(d.PlayProtectJSON); cached != nil {
+		if cached := vm.ParsePlayProtectJSON(d.PlayProtectJSON, s.now().Unix()); cached != nil {
 			return *cached, nil
 		}
 		return info, apperr.New("mobile_not_running", "open the device first")
@@ -442,8 +451,15 @@ func (s *Service) MobilePlayProtectInfo(ctx context.Context, id string) (vm.Play
 		}
 		info.GSFID = vm.ParseGSFID(gsfOut)
 	}
+	if err := ctx.Err(); err != nil {
+		return vm.PlayProtectInfo{}, err
+	}
 	info.CheckedAt = s.now().Unix()
-	s.saveMobilePlayProtect(id, info)
+	if s.Mobile.Info(id).State != mobile.Running {
+		return vm.PlayProtectInfo{}, mobile.ErrNotRunning
+	}
+	info = info.At(info.CheckedAt)
+	s.saveMobilePlayProtect(d, info)
 	return info, nil
 }
 
@@ -469,32 +485,37 @@ func (s *Service) VerifyMobilePlayProtect(ctx context.Context, id string) (vm.Pl
 	if err != nil {
 		return vm.PlayProtectInfo{}, err
 	}
-	var prevIssued int64
-	if prev := vm.ParsePlayProtectJSON(d.PlayProtectJSON); prev != nil {
-		prevIssued = prev.IssuedAt
+	before, err := s.MobilePlayProtectInfo(ctx, id)
+	if err != nil {
+		return vm.PlayProtectInfo{}, err
+	}
+	started := s.now().Unix()
+	if cached := vm.ParsePlayProtectJSON(d.PlayProtectJSON, started); cached != nil {
+		before.IssuedAt = max(before.IssuedAt, cached.IssuedAt)
 	}
 	if err := s.FixMobilePlayProtect(ctx, id); err != nil {
 		return vm.PlayProtectInfo{}, err
 	}
-	var latest vm.PlayProtectInfo
 	for attempt := 0; attempt < 4; attempt++ {
 		if playProtectPollWait > 0 {
 			select {
 			case <-ctx.Done():
-				return latest, ctx.Err()
+				return vm.PlayProtectInfo{}, ctx.Err()
 			case <-time.After(playProtectPollWait):
 			}
 		}
-		info, rerr := s.MobilePlayProtectInfo(ctx, id)
-		if rerr != nil {
-			return latest, rerr
+		info, err := s.MobilePlayProtectInfo(ctx, id)
+		if err != nil {
+			return vm.PlayProtectInfo{}, err
 		}
-		latest = info
-		if info.Status == "certified" || (info.IssuedAt > 0 && info.IssuedAt != prevIssued) {
+		if s.Mobile.Info(id).State != mobile.Running {
+			return vm.PlayProtectInfo{}, mobile.ErrNotRunning
+		}
+		if info.Status != "unknown" && info.IssuedAt >= started && info.IssuedAt > before.IssuedAt {
 			return info, nil
 		}
 	}
-	return latest, nil
+	return vm.PlayProtectInfo{}, apperr.New("mobile_play_protect_pending", "no new Play Protect result yet; try again later")
 }
 
 func (s *Service) CloneMobileDevice(ctx context.Context, sourceID, baseName string, count int, resetGoogleIDs bool) ([]store.MobileDevice, error) {
@@ -510,6 +531,9 @@ func (s *Service) CloneMobileDevice(ctx context.Context, sourceID, baseName stri
 	src, err := s.liveMobile(sourceID)
 	if err != nil {
 		return nil, err
+	}
+	if isAPKManagedDevice(src) {
+		return nil, apperr.New("mobile_apk_managed", "manage this device from the APK tab")
 	}
 	if s.mobileRunning(sourceID) {
 		return nil, apperr.New("mobile_running", "stop the source device before cloning")
@@ -542,7 +566,7 @@ func (s *Service) CloneMobileDevice(ctx context.Context, sourceID, baseName stri
 		dst := store.MobileDevice{
 			ID:           devID,
 			Name:         name,
-			Driver:       s.Mobile.Driver().Name(),
+			Driver:       src.Driver,
 			Platform:     runtime.GOOS,
 			RAMMB:        src.RAMMB,
 			CPUs:         src.CPUs,
@@ -558,16 +582,18 @@ func (s *Service) CloneMobileDevice(ctx context.Context, sourceID, baseName stri
 		if err := s.Store.CreateMobileDevice(&dst); err != nil {
 			return created, err
 		}
-		ref, img, err := cloner.CloneDevice(ctx, mobileDevice(src), mobileDevice(dst), resetGoogleIDs)
+		err := s.Mobile.Busy(src.ID, mobile.Working, func() error {
+			ref, image, err := cloner.CloneDevice(ctx, mobileDevice(src), mobileDevice(dst), resetGoogleIDs)
+			dst.DriverRef, dst.ImageVersion = ref, image
+			return err
+		})
 		if err != nil {
 			_ = s.Store.PurgeMobileDevice(dst.ID)
-			_ = os.RemoveAll(s.Dirs.MobileDevice(dst.ID))
 			return created, err
 		}
-		if err := s.Store.SetMobileDriverState(dst.ID, ref, img); err != nil {
+		if err := s.Store.SetMobileDriverState(dst.ID, dst.DriverRef, dst.ImageVersion); err != nil {
 			return created, err
 		}
-		dst.DriverRef, dst.ImageVersion = ref, img
 		created = append(created, dst)
 	}
 	s.notify("mobile")

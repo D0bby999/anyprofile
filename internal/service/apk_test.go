@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
+	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
@@ -655,6 +656,186 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 	}
 	if mobileRows, err := s.ListMobileDevices(store.ProfileFilter{}); err != nil || len(mobileRows) != 1 || mobileRows[0].ID != userPhone.ID {
 		t.Fatalf("DeleteAPK must not affect regular Mobile devices: %+v, %v", mobileRows, err)
+	}
+}
+
+func TestCloneAPKUsesInstallerNotHostDisks(t *testing.T) {
+	s, _ := newMobileService(t, "active")
+	ctx := context.Background()
+	host, err := s.CreateMobileDevice(ctx, MobileInput{Name: "Source"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg := "com.example.isolated"
+	path := filepath.Join(t.TempDir(), "demo.apk")
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{Package: pkg, Label: "Demo", DeviceID: host.ID, FilePath: path}); err != nil {
+		t.Fatal(err)
+	}
+	clone := func() ([]store.MobileDevice, error) {
+		return s.CloneAPKToMobile(ctx, pkg, "", 1, false, "clone", false)
+	}
+	if _, err := clone(); code(err) != "apk_not_ready" {
+		t.Fatalf("missing installer: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("installer"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	devices, err := clone()
+	if err != nil || len(devices) != 1 || devices[0].WithGMS != host.WithGMS || devices[0].ID == host.ID {
+		t.Fatalf("isolated clone: %+v %v", devices, err)
+	}
+	data, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(devices[0].ID), "inst", ".auto_install_apk"))
+	if err != nil || !strings.Contains(string(data), pkg) || !strings.Contains(string(data), "demo.apk") {
+		t.Fatalf("installer not queued: %s, %v", data, err)
+	}
+	if rows, err := s.ListAPKAccounts(pkg); err != nil || len(rows) != 1 {
+		t.Fatalf("unexpected accounts after retry: %d, %v", len(rows), err)
+	}
+	if err := s.TrashMobileDevice(ctx, devices[0].ID); err == nil {
+		t.Fatal("account can disappear into the hidden device trash")
+	}
+	if err := s.Store.DeleteMobileAPK(pkg); err == nil {
+		t.Fatal("removed catalog entry with an attached account")
+	}
+}
+
+func TestPurgeAPKLeavesUnrelatedFilesAlone(t *testing.T) {
+	s, _ := newMobileService(t, "active")
+	const pkg = "com.example.safe"
+	dir := s.apkCacheDir() + "-personal"
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "demo.apk")
+	if err := os.WriteFile(file, []byte("personal"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{Package: pkg, Label: "Demo", FilePath: file, ShortcutPath: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := s.Store.GetMobileAPK(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteAPK(context.Background(), pkg, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{file, rec.ShortcutPath} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("removed unrelated path %s", filepath.Base(path))
+		}
+	}
+}
+
+func TestAPKOwnershipNeverComesFromLegacyNotes(t *testing.T) {
+	s, _ := newMobileService(t, "active")
+	ctx := context.Background()
+	const pkg = "com.example.legacy"
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{Package: pkg, Label: "Game"}); err != nil {
+		t.Fatal(err)
+	}
+	d := store.MobileDevice{ID: "personal", Name: "Game", Platform: runtime.GOOS, Driver: "vm", Notes: apkAccountNotesPrefix + pkg, Tags: []string{"apk-acc"}}
+	if err := s.Store.CreateMobileDevice(&d); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.ListMobileDevices(store.ProfileFilter{}); err != nil || len(rows) != 1 || rows[0].ID != d.ID {
+		t.Errorf("legacy device hidden by notes: %d rows, %v", len(rows), err)
+	}
+	if rows, err := s.ListAPKAccounts(pkg); err != nil || len(rows) != 0 {
+		t.Errorf("unverified APK accounts: %d, %v", len(rows), err)
+	}
+	if err := s.TrashAPK(ctx, pkg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PurgeAPK(ctx, pkg); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Store.GetMobileDevice(d.ID); err != nil || got.Notes != d.Notes {
+		t.Fatalf("purge touched legacy device: %v", err)
+	}
+	if err := s.DeleteAPKAccount(ctx, d.ID); code(err) != "apk_account_invalid" {
+		t.Fatalf("delete by notes: %v", err)
+	}
+}
+
+func TestPurgeAPKPreservesCatalogOnAccountFailure(t *testing.T) {
+	s, driver := newMobileService(t, "active")
+	ctx := context.Background()
+	const pkg = "com.example.busy"
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{Package: pkg, Label: "Busy"}); err != nil {
+		t.Fatal(err)
+	}
+	in := MobileInput{Name: "Account", Notes: apkAccountNotesPrefix + pkg}
+	if _, err := s.CreateMobileDevice(ctx, in); err == nil {
+		t.Fatal("ordinary device accepted an APK ownership marker")
+	}
+	for range 2 {
+		if _, err := s.createMobileDevice(ctx, MobileInput{Name: "Account"}, pkg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.PurgeAPK(ctx, pkg); code(err) != "apk_not_trashed" {
+		t.Fatalf("purged active app: %v", err)
+	}
+	if err := s.TrashAPK(ctx, pkg); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CloneAPKToMobile(ctx, pkg, "", 1, false, "clean", false); code(err) != "apk_trashed" {
+		t.Fatalf("cloned trashed app: %v", err)
+	}
+	s.apkAccountMu.Lock()
+	err := s.PurgeAPK(ctx, pkg)
+	_, updateErr := s.UpdateAPK(ctx, APKUpdate{Package: pkg, Label: "Reused"})
+	s.apkAccountMu.Unlock()
+	if !errors.Is(updateErr, mobile.ErrBusy) {
+		t.Fatalf("concurrent label change: %v", updateErr)
+	}
+	if !errors.Is(err, mobile.ErrBusy) {
+		t.Fatalf("concurrent purge: %v", err)
+	}
+	accounts, err := s.ListAPKAccounts(pkg)
+	if err != nil || len(accounts) != 2 {
+		t.Fatalf("accounts: %v, %v", accounts, err)
+	}
+	if _, err := s.StartMobileDevice(ctx, accounts[0].ID); code(err) != "apk_trashed" {
+		t.Fatalf("started account while package trashed: %v", err)
+	}
+	err = s.Mobile.Busy(accounts[1].ID, mobile.Working, func() error {
+		return s.PurgeAPK(ctx, pkg)
+	})
+	if !errors.Is(err, mobile.ErrBusy) {
+		t.Fatalf("purge while busy: %v", err)
+	}
+	if len(driver.deleted) != 0 {
+		t.Fatal("began deleting siblings while an account was busy")
+	}
+	driver.deleteErr = errors.New("driver failed")
+	if err := s.PurgeAPK(ctx, pkg); !errors.Is(err, driver.deleteErr) {
+		t.Fatalf("driver failure: %v", err)
+	}
+	driver.deleteErr = nil
+	if len(s.pendingAPKUninstalls()) != 0 {
+		t.Fatal("queued host uninstall despite account failure")
+	}
+	if rows, err := s.ListTrashedAPKs(); err != nil || len(rows) != 1 {
+		t.Fatalf("missing retryable trash entry: %v, %v", rows, err)
+	}
+	if rows, err := s.ListAPKAccounts(pkg); err != nil || len(rows) != 2 {
+		t.Fatalf("partial deletion: %v, %v", rows, err)
+	}
+	driver.failDeleteRef, driver.deleteErr = accounts[1].DriverRef, errors.New("second account failed")
+	if err := s.PurgeAPK(ctx, pkg); !errors.Is(err, driver.deleteErr) || !strings.Contains(err.Error(), "1/2") {
+		t.Fatalf("missing partial purge details: %v", err)
+	}
+	if rows, err := s.ListAPKAccounts(pkg); err != nil || len(rows) != 1 || rows[0].ID != accounts[1].ID {
+		t.Fatalf("wrong account left for retry: %+v, %v", rows, err)
+	}
+	driver.deleteErr = nil
+	if err := s.PurgeAPK(ctx, pkg); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := s.ListAPKAccounts(pkg); err != nil || len(rows) != 0 {
+		t.Fatalf("accounts after retry: %v, %v", rows, err)
 	}
 }
 

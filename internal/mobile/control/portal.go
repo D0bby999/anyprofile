@@ -69,7 +69,7 @@ func PortalOutline(raw []byte) (string, map[string]Rect, error) {
 			if n.Text != "" && !n.Password {
 				fmt.Fprintf(&b, " %q", clip(n.Text, 200))
 			}
-			if n.Desc != "" && n.Desc != n.Text {
+			if !n.Password && n.Desc != "" && n.Desc != n.Text {
 				fmt.Fprintf(&b, " (%s)", clip(n.Desc, 200))
 			}
 			if id != "" {

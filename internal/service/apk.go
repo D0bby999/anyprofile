@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -75,17 +76,11 @@ const (
 	settingAPKPendingUninstall = "apk_pending_uninstall"
 )
 
-func apkAccountNotes(pkg string) string { return apkAccountNotesPrefix + pkg }
-
-func apkAccountPackage(notes string) (string, bool) {
-	if !strings.HasPrefix(notes, apkAccountNotesPrefix) {
-		return "", false
-	}
-	pkg := strings.TrimPrefix(notes, apkAccountNotesPrefix)
-	return pkg, pkg != ""
+func isAPKManagedDevice(d store.MobileDevice) bool {
+	return d.Notes == apkHostNotes || d.APKPackage != ""
 }
 
-func isAPKManagedDevice(notes string) bool {
+func reservedAPKNotes(notes string) bool {
 	return notes == apkHostNotes || strings.HasPrefix(notes, apkAccountNotesPrefix)
 }
 
@@ -240,6 +235,10 @@ func (s *Service) AddAPK(ctx context.Context, in APKInput) (store.MobileAPK, err
 }
 
 func (s *Service) addAPK(ctx context.Context, in APKInput, cacheFile bool) (store.MobileAPK, error) {
+	if !s.apkAccountMu.TryLock() {
+		return store.MobileAPK{}, mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	if err := s.mobileAllowed(); err != nil {
 		return store.MobileAPK{}, err
 	}
@@ -525,6 +524,10 @@ func (s *Service) apkHostID(preferredID string) (string, bool) {
 }
 
 func (s *Service) UpdateAPK(ctx context.Context, in APKUpdate) (store.MobileAPK, error) {
+	if !s.apkAccountMu.TryLock() {
+		return store.MobileAPK{}, mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	if err := s.mobileAllowed(); err != nil {
 		return store.MobileAPK{}, err
 	}
@@ -567,7 +570,9 @@ func (s *Service) UpdateAPK(ctx context.Context, in APKUpdate) (store.MobileAPK,
 		}
 	}
 	if rec.ShortcutPath != "" {
-		_ = os.RemoveAll(rec.ShortcutPath)
+		if err := apk.RemoveShortcut(rec.ShortcutPath, rec.Package); err != nil {
+			return rec, err
+		}
 		if sc, serr := s.makeAPKShortcut(rec); serr == nil {
 			_ = s.Store.SetMobileAPKShortcut(rec.Package, sc)
 			rec.ShortcutPath = sc
@@ -902,19 +907,38 @@ func (s *Service) CloneAPKToMobile(ctx context.Context, pkg, baseName string, co
 	if count > 10 {
 		return nil, apperr.New("mobile_clone_limit", "create at most 10 accounts at once")
 	}
+	if !s.apkAccountMu.TryLock() {
+		return nil, mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	rec, err := s.Store.GetMobileAPK(pkg)
 	if err != nil {
 		return nil, err
+	}
+	if rec.DeletedAt != "" {
+		return nil, apperr.New("apk_trashed", "restore the app before creating accounts")
 	}
 	baseName = strings.TrimSpace(baseName)
 	if baseName == "" {
 		baseName = rec.Label
 	}
 	if strings.EqualFold(strings.TrimSpace(mode), "clone") {
-		return s.cloneAPKViaAPFS(ctx, rec, baseName, count, autoProxy)
+		hostID, ok := s.apkHostID(rec.DeviceID)
+		if !ok {
+			return nil, apperr.New("apk_not_ready", "open the app on the APK host first")
+		}
+		host, err := s.liveMobile(hostID)
+		if err != nil {
+			return nil, err
+		}
+		// A host disk can contain other apps' sessions, even after clearing this package.
+		withGMS = host.WithGMS
 	}
 
 	bundlePath := s.resolveAPKBundleForClone(ctx, rec)
+	if bundlePath == "" {
+		return nil, apperr.New("apk_not_ready", "open the app on the APK host or import its installer first")
+	}
 	screenW, screenH, density := 720, 1280, 240
 	if rec.Orientation == "landscape" {
 		screenW, screenH = 1280, 720
@@ -934,7 +958,7 @@ func (s *Service) CloneAPKToMobile(ctx context.Context, pkg, baseName string, co
 			}
 		}
 		gms := withGMS
-		dev, err := s.CreateMobileDevice(ctx, MobileInput{
+		dev, err := s.createMobileDevice(ctx, MobileInput{
 			Name:    name,
 			ProxyID: proxyID,
 			Preset:  "afk",
@@ -944,100 +968,15 @@ func (s *Service) CloneAPKToMobile(ctx context.Context, pkg, baseName string, co
 			ScreenH: screenH,
 			Density: density,
 			WithGMS: &gms,
-			Notes:   apkAccountNotes(rec.Package),
 			Tags:    []string{"apk-acc"},
-		})
+		}, rec.Package)
 		if err != nil {
 			return created, err
 		}
-		if bundlePath != "" {
-			s.writeAutoInstallMarker(dev.ID, bundlePath, rec.Package)
+		if err := s.writeAutoInstallMarker(dev.ID, bundlePath, rec.Package); err != nil {
+			return created, errors.Join(err, s.destroyMobileDevice(ctx, dev))
 		}
 		created = append(created, dev)
-	}
-	s.notify("apk")
-	return created, nil
-}
-
-func (s *Service) cloneAPKViaAPFS(ctx context.Context, rec store.MobileAPK, baseName string, count int, autoProxy bool) ([]store.MobileDevice, error) {
-	cloner, ok := s.Mobile.Driver().(interface {
-		CloneDevice(context.Context, mobile.Device, mobile.Device, bool) (string, string, error)
-	})
-	if !ok {
-		return nil, errMobileUnsupported
-	}
-	hostID, ok := s.apkHostID(rec.DeviceID)
-	if !ok {
-		return nil, apperr.New("apk_not_ready", "open this app once before creating instant APFS clones")
-	}
-	host, err := s.liveMobile(hostID)
-	if err != nil {
-		return nil, err
-	}
-	if s.mobileRunning(hostID) {
-		s.cancelAPKIdleStop()
-		if err := s.StopMobileDevice(ctx, hostID); err != nil {
-			return nil, err
-		}
-	}
-	screenW, screenH, density := 720, 1280, 240
-	if rec.Orientation == "landscape" {
-		screenW, screenH = 1280, 720
-	}
-	created := make([]store.MobileDevice, 0, count)
-	for i := 0; i < count; i++ {
-		name := baseName
-		if count > 1 {
-			name = fmt.Sprintf("%s #%d", baseName, i+1)
-		}
-		proxyID := ""
-		if autoProxy {
-			if id, perr := s.nextFreeProxy(); perr == nil && id != "" {
-				if _, nerr := s.proxyNetwork(ctx, id); nerr == nil {
-					proxyID = id
-				}
-			}
-		}
-		devID := randomHex(8)
-		identityJSON := vm.MarshalIdentity(s.pickMobileIdentity(devID, "", ""))
-		dst := store.MobileDevice{
-			ID:           devID,
-			Name:         name,
-			Driver:       s.Mobile.Driver().Name(),
-			Platform:     runtime.GOOS,
-			ProxyID:      proxyID,
-			RAMMB:        3072,
-			CPUs:         2,
-			Preset:       "afk",
-			ScreenW:      screenW,
-			ScreenH:      screenH,
-			Density:      density,
-			WithGMS:      host.WithGMS,
-			IdentityJSON: identityJSON,
-			Notes:        apkAccountNotes(rec.Package),
-			Tags:         []string{"apk-acc"},
-		}
-		if err := s.Store.CreateMobileDevice(&dst); err != nil {
-			return created, err
-		}
-		ref, img, err := cloner.CloneDevice(ctx, mobileDevice(host), mobileDevice(dst), true)
-		if err != nil {
-			_ = s.Store.PurgeMobileDevice(dst.ID)
-			_ = os.RemoveAll(s.Dirs.MobileDevice(dst.ID))
-			return created, err
-		}
-		if err := s.Store.SetMobileDriverState(dst.ID, ref, img); err != nil {
-			return created, err
-		}
-		if mobile.ValidPackage(rec.Package) {
-			instDir := filepath.Join(s.Dirs.MobileDevice(dst.ID), "inst")
-			_ = os.MkdirAll(instDir, 0o700)
-			reinit := filepath.Join(instDir, ".clone_reinit")
-			directives := fmt.Sprintf("full\nclear_pkg:%s\nlaunch_pkg:%s\n", rec.Package, rec.Package)
-			_ = os.WriteFile(reinit, []byte(directives), 0o600)
-		}
-		dst.DriverRef, dst.ImageVersion = ref, img
-		created = append(created, dst)
 	}
 	s.notify("apk")
 	return created, nil
@@ -1050,21 +989,24 @@ func (s *Service) ListAPKAccounts(pkg string) ([]APKAccountRow, error) {
 	}
 	out := make([]APKAccountRow, 0)
 	for _, d := range ds {
-		accPkg, ok := apkAccountPackage(d.Notes)
-		if !ok || (pkg != "" && accPkg != pkg) {
+		if d.APKPackage == "" || (pkg != "" && d.APKPackage != pkg) {
 			continue
 		}
-		out = append(out, APKAccountRow{MobileRow: s.mobileRow(d), Package: accPkg})
+		out = append(out, APKAccountRow{MobileRow: s.mobileRow(d), Package: d.APKPackage})
 	}
 	return out, nil
 }
 
 func (s *Service) DeleteAPKAccount(ctx context.Context, id string) error {
+	if !s.apkAccountMu.TryLock() {
+		return mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	d, err := s.Store.GetMobileDevice(id)
 	if err != nil {
 		return err
 	}
-	if _, ok := apkAccountPackage(d.Notes); !ok {
+	if d.APKPackage == "" {
 		return apperr.New("apk_account_invalid", "not an APK multi-account")
 	}
 	if err := s.destroyMobileDevice(ctx, d); err != nil {
@@ -1074,9 +1016,11 @@ func (s *Service) DeleteAPKAccount(ctx context.Context, id string) error {
 	return nil
 }
 
-func (s *Service) writeAutoInstallMarker(devID, bundlePath, pkg string) {
+func (s *Service) writeAutoInstallMarker(devID, bundlePath, pkg string) error {
 	instDir := filepath.Join(s.Dirs.MobileDevice(devID), "inst")
-	_ = os.MkdirAll(instDir, 0o700)
+	if err := os.MkdirAll(instDir, 0o700); err != nil {
+		return err
+	}
 	payload, err := json.Marshal(struct {
 		Path       string `json:"path"`
 		Package    string `json:"package,omitempty"`
@@ -1087,14 +1031,14 @@ func (s *Service) writeAutoInstallMarker(devID, bundlePath, pkg string) {
 		AutoLaunch: true,
 	})
 	if err != nil {
-		return
+		return err
 	}
-	_ = os.WriteFile(filepath.Join(instDir, ".auto_install_apk"), payload, 0o600)
+	return os.WriteFile(filepath.Join(instDir, ".auto_install_apk"), payload, 0o600)
 }
 
 func (s *Service) resolveAPKBundleForClone(ctx context.Context, rec store.MobileAPK) string {
 	if rec.FilePath != "" {
-		if st, err := os.Stat(rec.FilePath); err == nil && !st.IsDir() && st.Size() > 0 {
+		if st, err := os.Stat(rec.FilePath); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
 			return rec.FilePath
 		}
 	}
@@ -1223,6 +1167,10 @@ func (s *Service) SetAPKDevice(pkg, deviceID string) error {
 }
 
 func (s *Service) CreateAPKShortcut(pkg string) (string, error) {
+	if !s.apkAccountMu.TryLock() {
+		return "", mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	if err := s.mobileAllowed(); err != nil {
 		return "", err
 	}
@@ -1234,7 +1182,9 @@ func (s *Service) CreateAPKShortcut(pkg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_ = s.Store.SetMobileAPKShortcut(pkg, sc)
+	if err := s.Store.SetMobileAPKShortcut(pkg, sc); err != nil {
+		return "", err
+	}
 	s.notify("apk")
 	return sc, nil
 }
@@ -1244,6 +1194,10 @@ func (s *Service) ListTrashedAPKs() ([]store.MobileAPK, error) {
 }
 
 func (s *Service) TrashAPK(ctx context.Context, pkg string) error {
+	if !s.apkAccountMu.TryLock() {
+		return mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	if _, err := s.Store.GetMobileAPK(pkg); err != nil {
 		return err
 	}
@@ -1256,6 +1210,10 @@ func (s *Service) TrashAPK(ctx context.Context, pkg string) error {
 }
 
 func (s *Service) RestoreAPK(pkg string) error {
+	if !s.apkAccountMu.TryLock() {
+		return mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	if err := s.Store.RestoreMobileAPK(pkg); err != nil {
 		return err
 	}
@@ -1264,13 +1222,47 @@ func (s *Service) RestoreAPK(pkg string) error {
 }
 
 func (s *Service) PurgeAPK(ctx context.Context, pkg string) error {
-	return s.DeleteAPK(ctx, pkg, true)
+	return s.deleteAPK(ctx, pkg, true, true)
 }
 
 func (s *Service) DeleteAPK(ctx context.Context, pkg string, uninstall bool) error {
+	return s.deleteAPK(ctx, pkg, uninstall, false)
+}
+
+func (s *Service) deleteAPK(ctx context.Context, pkg string, uninstall, requireTrash bool) error {
+	if !s.apkAccountMu.TryLock() {
+		return mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
 	rec, err := s.Store.GetMobileAPK(pkg)
 	if err != nil {
 		return err
+	}
+	if requireTrash && rec.DeletedAt == "" {
+		return apperr.New("apk_not_trashed", "move the app to the trash first")
+	}
+	devices, err := s.Store.ListMobileDevices(store.ProfileFilter{})
+	if err != nil {
+		return err
+	}
+	var accounts []store.MobileDevice
+	for _, d := range devices {
+		if d.APKPackage != rec.Package {
+			continue
+		}
+		if s.Mobile != nil {
+			state := s.Mobile.Info(d.ID).State
+			if state != mobile.Stopped && state != mobile.Running {
+				return mobile.ErrBusy
+			}
+		}
+		accounts = append(accounts, d)
+	}
+	for i, d := range accounts {
+		if err := s.destroyMobileDevice(ctx, d); err != nil {
+			s.notify("apk")
+			return fmt.Errorf("deleted %d/%d APK accounts; failed on %q: %w", i, len(accounts), d.Name, err)
+		}
 	}
 	if uninstall && apk.ValidPackageName(rec.Package) {
 		s.addPendingAPKUninstall(rec.Package)
@@ -1298,19 +1290,13 @@ func (s *Service) DeleteAPK(ctx context.Context, pkg string, uninstall bool) err
 			}
 		}
 	}
-	if rec.ShortcutPath != "" {
-		_ = os.RemoveAll(rec.ShortcutPath)
+	if err := apk.RemoveShortcut(rec.ShortcutPath, rec.Package); err != nil {
+		return err
 	}
-	if rec.FilePath != "" && strings.HasPrefix(rec.FilePath, s.apkCacheDir()) {
-		_ = os.Remove(rec.FilePath)
-	}
-	if ds, derr := s.Store.ListMobileDevices(store.ProfileFilter{}); derr == nil {
-		for _, d := range ds {
-			if accPkg, ok := apkAccountPackage(d.Notes); ok && accPkg == rec.Package {
-				if err := s.destroyMobileDevice(ctx, d); err != nil {
-					s.Log.Warn("purge apk account", "package", rec.Package, "device", d.ID, "err", err)
-				}
-			}
+	if filepath.Dir(rec.FilePath) == s.apkCacheDir() && apk.IsSupportedPackage(rec.FilePath) &&
+		filepath.Base(rec.FilePath) == rec.Package+filepath.Ext(rec.FilePath) {
+		if err := os.Remove(rec.FilePath); err != nil && !os.IsNotExist(err) {
+			return err
 		}
 	}
 	if err := s.Store.DeleteMobileAPK(pkg); err != nil {
@@ -1566,14 +1552,14 @@ func (s *Service) ensureAPKDevice(ctx context.Context, preferredID string) (stri
 	if cfg.Profile == "game" {
 		preset = "afk"
 	}
-	created, err := s.CreateMobileDevice(ctx, MobileInput{
+	created, err := s.createMobileDevice(ctx, MobileInput{
 		Name:    defaultAPKDeviceName,
 		Preset:  preset,
 		RAMMB:   cfg.RAMMB,
 		CPUs:    cfg.CPUs,
 		WithGMS: &withGMS,
 		Notes:   apkHostNotes,
-	})
+	}, "")
 	if err != nil {
 		return "", err
 	}

@@ -234,7 +234,7 @@ phát hành: chưa đạt thì không phát hành. Cách máy mobile chạy: `do
 11. Chạy recipe `mobile-check-ip` với một máy: agent báo đúng IP và quốc gia của proxy.
 12. Chạy `tiktok-app-upload` với tài khoản TikTok phụ, privacy `everyone`: agent dừng trước nút Đăng và hỏi.
     Chạy lại với `only_me`: video đăng ở chế độ Chỉ mình tôi.
-13. Bảo agent gõ một caption tiếng Việt có emoji: chữ hiện đúng trong ô.
+13. Trên máy thử sạch, dùng `device_type`, `device_batch` và `apk_type` nhập tiếng Việt có emoji, ký tự `%s`, chèn ở con trỏ và thử `clear: true`. Chữ phải đúng, không cài APK, không đổi bàn phím, không có cảnh báo Play Protect. Thử chuỗi giả trong ô mật khẩu: phải từ chối, không gửi Enter hoặc chụp ảnh lỗi.
 
 ### Không chặn phát hành, nên làm trước khi quảng cáo
 

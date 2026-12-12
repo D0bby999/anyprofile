@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,7 +132,7 @@ func (d *Driver) Available() error {
 	if err := checkHypervisorReady(); err != nil {
 		return err
 	}
-	_, err := Locate(d.avoRoot)
+	_, err := d.checkedRuntime()
 	return err
 }
 
@@ -189,33 +190,29 @@ func (d *Driver) ensureDisks(ctx context.Context, rt Runtime, dev mobile.Device,
 		}
 		return nil
 	}
-	var err error
-	if dev.WithGMS {
-		if _, err = d.PrepareGMSBase(ctx, rt); err != nil {
+	for _, name := range []string{"vda.qcow2", "vdb.qcow2"} {
+		if _, err := os.Lstat(filepath.Join(d.dir(dev), name)); err == nil {
+			return errors.New("legacy QEMU disks require migration; no files were replaced")
+		} else if !os.IsNotExist(err) {
 			return err
 		}
-		err = cloneGMSDisks(rt, inst)
-	} else {
-		if _, err = d.PrepareCleanBase(ctx, rt); err != nil {
-			return err
-		}
-		err = cloneCleanDisks(rt, inst)
 	}
-	if err != nil {
+	if dev.WithGMS {
+		if _, err := d.PrepareGMSBase(ctx, rt); err != nil {
+			return err
+		}
+		return cloneGMSDisks(rt, inst)
+	}
+	if _, err := d.PrepareCleanBase(ctx, rt); err != nil {
 		return err
 	}
-	// Clean up legacy QEMU disks if this device was migrated from driver "vm".
-	devDir := d.dir(dev)
-	for _, old := range []string{"vda.qcow2", "vdb.qcow2", "ram.state", "ram.json", "efi_vars.fd", "qemu.log", "serial.log", "clean"} {
-		_ = os.RemoveAll(filepath.Join(devDir, old))
-	}
-	return nil
+	return cloneCleanDisks(rt, inst)
 }
 
 // Create provisions a new Cuttlefish device directory by cloning the pre-warmed
 // GMS or clean Cuttlefish disk set via APFS clonefile (<50ms after one-time setup).
 func (d *Driver) Create(ctx context.Context, dev mobile.Device) (string, string, error) {
-	rt, err := Locate(d.avoRoot)
+	rt, err := d.checkedRuntime()
 	if err != nil {
 		return "", "", err
 	}
@@ -224,7 +221,6 @@ func (d *Driver) Create(ctx context.Context, dev mobile.Device) (string, string,
 		return "", "", err
 	}
 	if err := d.ensureDisks(ctx, rt, dev, inst); err != nil {
-		_ = os.RemoveAll(d.dir(dev))
 		return "", "", err
 	}
 	return dev.ID, "cuttlefish-" + rt.ImageVersion, nil
@@ -233,11 +229,14 @@ func (d *Driver) Create(ctx context.Context, dev mobile.Device) (string, string,
 // Start boots the Cuttlefish device on vnet with Metal GPU acceleration.
 func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOptions) (mobile.Run, error) {
 	started := time.Now()
-	rt, err := Locate(d.avoRoot)
+	rt, err := d.checkedRuntime()
 	if err != nil {
 		return mobile.Run{}, err
 	}
 	inst := d.instDir(dev)
+	if dev.Ref != "" && !exists(filepath.Join(inst, "userdata.img")) {
+		return mobile.Run{}, errors.New("existing device data is missing or requires migration; restore a backup before starting")
+	}
 	if err := d.ensureDisks(ctx, rt, dev, inst); err != nil {
 		return mobile.Run{}, err
 	}
@@ -350,7 +349,6 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 		batch.WriteString(gpuLayerPropsScript)
 		batch.WriteByte('\n')
 	}
-	batch.WriteString("locksettings set-disabled true >/dev/null 2>&1 || true\nwm dismiss-keyguard\n")
 	if dev.IdentityJSON != "" {
 		batch.WriteString(vm.BatteryShellScript(dev.ID))
 		batch.WriteByte('\n')
@@ -857,13 +855,13 @@ func (d *Driver) Reset(ctx context.Context, dev mobile.Device, mode string) erro
 			return err
 		}
 	}
-	inst := d.instDir(dev)
-	_ = os.RemoveAll(inst)
-	rt, err := Locate(d.avoRoot)
+	rt, err := d.checkedRuntime()
 	if err != nil {
 		return err
 	}
-	return d.ensureDisks(ctx, rt, dev, inst)
+	return d.replaceInstance(ctx, dev, func(stage string) error {
+		return d.ensureDisks(ctx, rt, dev, stage)
+	})
 }
 
 func (d *Driver) Delete(ctx context.Context, dev mobile.Device) error {
@@ -881,62 +879,75 @@ func (d *Driver) Backup(ctx context.Context, dev mobile.Device, dir string) erro
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	inst := d.instDir(dev)
-	for _, f := range instanceDisks {
-		src := filepath.Join(inst, f)
-		if !exists(src) {
-			return fmt.Errorf("missing device disk %s", f)
+	return copyInstance(ctx, d.instDir(dev), dir)
+}
+
+func copyInstance(ctx context.Context, src, dst string) error {
+	for _, name := range slices.Concat(instanceDisks, instanceMarkers) {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if err := vm.CloneOrCopy(src, filepath.Join(dir, f)); err != nil {
+		path := filepath.Join(src, name)
+		fi, err := os.Lstat(path)
+		marker := slices.Contains(instanceMarkers, name)
+		if marker && os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !fi.Mode().IsRegular() || (!marker && fi.Size() == 0) {
+			return fmt.Errorf("invalid device file %s", name)
+		}
+		if err := vm.CloneOrCopy(path, filepath.Join(dst, name)); err != nil {
 			return err
 		}
 	}
-	for _, m := range instanceMarkers {
-		if b, err := os.ReadFile(filepath.Join(inst, m)); err == nil {
-			if err := os.WriteFile(filepath.Join(dir, m), b, 0o600); err != nil {
-				return err
-			}
-		}
-	}
 	return nil
+}
+
+func (d *Driver) replaceInstance(ctx context.Context, dev mobile.Device, prepare func(string) error) error {
+	if err := os.MkdirAll(d.dir(dev), 0o700); err != nil {
+		return err
+	}
+	stage, err := os.MkdirTemp(d.dir(dev), ".inst-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(stage)
+	if err := prepare(stage); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return engine.PublishTree(stage, d.instDir(dev))
 }
 
 func (d *Driver) Restore(ctx context.Context, dev mobile.Device, dir string) error {
 	if d.proc(dev.ID) != nil {
 		return errors.New("close the device first")
 	}
-	for _, f := range instanceDisks {
-		if !exists(filepath.Join(dir, f)) {
-			return fmt.Errorf("the backup is missing %s", f)
-		}
-	}
-	inst := d.instDir(dev)
-	if err := os.MkdirAll(inst, 0o700); err != nil {
-		return err
-	}
-	for _, f := range instanceDisks {
-		dst := filepath.Join(inst, f)
-		tmp := dst + ".restore"
-		_ = os.Remove(tmp)
-		if err := vm.CloneOrCopy(filepath.Join(dir, f), tmp); err != nil {
-			_ = os.Remove(tmp)
+	return d.replaceInstance(ctx, dev, func(stage string) error {
+		if err := copyInstance(ctx, dir, stage); err != nil {
 			return err
 		}
-		if err := os.Rename(tmp, dst); err != nil {
+		inst := d.instDir(dev)
+		entries, err := os.ReadDir(inst)
+		if err != nil && !os.IsNotExist(err) {
 			return err
 		}
-	}
-	for _, m := range instanceMarkers {
-		dst := filepath.Join(inst, m)
-		if b, err := os.ReadFile(filepath.Join(dir, m)); err == nil {
-			if err := os.WriteFile(dst, b, 0o600); err != nil {
+		for _, entry := range entries {
+			name := entry.Name()
+			if slices.Contains(instanceDisks, name) || slices.Contains(instanceMarkers, name) {
+				continue
+			}
+			if err := os.Link(filepath.Join(inst, name), filepath.Join(stage, name)); err != nil {
 				return err
 			}
-		} else {
-			_ = os.Remove(dst)
 		}
-	}
-	return nil
+		return nil
+	})
 }
 
 // Adopt reattaches to a running anyprofile-vmm process that survived app restart.

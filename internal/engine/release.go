@@ -291,7 +291,7 @@ func InstallRelease(ctx context.Context, r Release, dir string, progress Progres
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return publishTree(tree, dir)
+	return PublishTree(tree, dir)
 }
 
 func CleanStaging(engineDir string) error {

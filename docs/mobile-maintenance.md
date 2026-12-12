@@ -30,7 +30,7 @@ với mức macOS tối thiểu cố định, và phát qua máy chủ license c
 | gvisor-tap-vsock | Mạng ảo (vnet) của máy macOS | [containers/gvisor-tap-vsock](https://github.com/containers/gvisor-tap-vsock) | Apache-2.0 | v0.9.0 | `go.mod` |
 | gVisor (netstack) | Stack TCP/IP của vnet | [google/gvisor](https://github.com/google/gvisor) | Apache-2.0 | `v0.0.0-20260413194555-9680d69bf798` | `go.mod` |
 | DNS-over-HTTPS | DNS của máy macOS | Cloudflare `1.1.1.1` | — | `https://1.1.1.1/dns-query`, dự phòng TCP 53 | `internal/mobile/vm/vnet/dns.go:27` |
-| ADBKeyBoard | Agent gõ chữ (Unicode) | [senzhk/ADBKeyBoard](https://github.com/senzhk/ADBKeyBoard/releases) | GPL-2.0 | v2.5-dev (`keyboardservice-debug.apk`) | `internal/mobile/control/control.go:41-44` (URL, SHA256) |
+| FieldInput | Agent nhập Unicode | `tools/anyprofile-input/` | AGPL-3.0 | DEX nhúng, không cài APK | `internal/mobile/control/input.go` |
 | Aurora Store | Cài nhanh kho app Google Play khi người dùng bấm "Cài Aurora Store" | [F-Droid](https://f-droid.org/packages/com.aurora.store/), mã nguồn [GitLab AuroraOSS](https://gitlab.com/AuroraOSS/AuroraStore) | GPL-3.0 | 4.8.4 (`com.aurora.store_76.apk`) | `internal/mobile/control/control.go:46-49` (URL, SHA256) |
 | SocksTun | Đưa mạng LDPlayer qua proxy | [heiher/sockstun](https://github.com/heiher/sockstun/releases) | MIT | 8.0 | `internal/mobile/ldplayer/tunnel.go:23-25` (phiên bản, URL, SHA256) |
 | LDPlayer 9 | Máy Android trên Windows | Người dùng tự cài từ ldplayer.net | Phần mềm đóng | Không ghim | Tìm qua registry `internal/mobile/ldplayer/find_windows.go:15`, dự phòng `C:\LDPlayer\LDPlayer9` (dòng 33) |
@@ -54,14 +54,13 @@ Kiểm ngày 2026-10-24. Cập nhật bảng này mỗi lần rà phiên bản.
 |---|---|---|
 | Image LineageOS | `v2026.10.20`: LineageOS **24.0** (`UTM-VM-lineage-24.0-20261020-jqssun-virtio_arm64only.zip`) | Chưa chạy thử, chưa ghim |
 | scrcpy | v5.0.1 | Đang dùng |
-| ADBKeyBoard | v2.5-dev | Đang dùng |
 | SocksTun | 8.0 | Đang dùng |
 | gvisor-tap-vsock | v0.9.0 | Đang dùng |
 
 Lệnh rà nhanh:
 
 ```bash
-for r in jqssun/android-lineage-qemu Genymobile/scrcpy senzhk/ADBKeyBoard heiher/sockstun containers/gvisor-tap-vsock; do
+for r in jqssun/android-lineage-qemu Genymobile/scrcpy heiher/sockstun containers/gvisor-tap-vsock; do
   gh api repos/$r/releases --jq ".[0] | \"$r \(.tag_name) \(.published_at[:10])\""
 done
 ```
@@ -100,12 +99,17 @@ done
   `runtimes[]` (`engine`, `version`, `platform`, `sha256`, `size`); app lưu kết quả đã kiểm chữ ký ở `pro_state`
   trong `settings`.
 
-### ADBKeyBoard, SocksTun
+### FieldInput
+
+Khi sửa Java, dùng JDK 17, Android SDK Platform 35, Build Tools 35.0.0 và `ANDROID_HOME` hoặc `ANDROID_SDK_ROOT`. Chạy `go generate ./internal/mobile/control` rồi giữ `field_input.dex` cùng source. Build Go bình thường không cần SDK.
+
+Helper dùng kết nối UiAutomation của Android shell và `ACTION_SET_TEXT` (API 26+). Kiểm trên từng image vì API tạo kết nối không thuộc SDK công khai. DEX tạm trong `/data/local/tmp` được dọn khi shell thoát bình thường. Không cài APK, bật dịch vụ, đổi IME, dùng clipboard hay tự gỡ bàn phím đã có. Kiểm tiếng Việt, emoji, chèn giữa chuỗi, thay thế, trường mật khẩu và IME trước/sau.
+
+### SocksTun
 
 Sửa URL và SHA256 ở dòng ghi trong bảng. Lấy SHA256 từ digest GitHub của asset
 (`gh api repos/<repo>/releases/tags/<tag> --jq '.assets[] | .name + " " + .digest'`), không tính từ file tự tải.
 
-- ADBKeyBoard: chạy `TestControl` (gõ "Xin chào 😀 tiếng Việt", kiểm bàn phím của người dùng được trả lại).
 - SocksTun: driver ghi thẳng `shared_prefs/SocksPrefs.xml`; khoá trong file đọc từ `Preferences.java` của bản đang
   dùng. Bản mới đổi khoá thì sửa `internal/mobile/ldplayer/tunnel.go`. Kiểm trên Windows thật: xem
   `docs/manual-testing.md`, Phần C.

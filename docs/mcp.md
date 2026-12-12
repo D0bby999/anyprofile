@@ -417,7 +417,7 @@ Khi bật **Cho agent tạo và sửa profile** (`agentManage`), có thêm 3 too
 
 - Màn hình chuyển động liên tục (feed video) không đọc được thành dàn ý: agent dùng `device_screenshot` rồi chạm
   theo toạ độ.
-- Gõ chữ dùng bàn phím ADBKeyBoard, cài vào máy lần đầu cần; xong việc AnyProfile trả lại bàn phím cũ.
+- Gõ Unicode vào ô Android hỗ trợ chỉnh sửa, không cài APK hay đổi bàn phím. `clear: true` thay toàn bộ nội dung. Với `device_type`, `secret: true` lưu `{{SECRET}}` thay cho chữ trong bản ghi thao tác và bỏ `return_diff`. Không gửi mật khẩu qua MCP; nhập trực tiếp trên máy. Nếu ô được bảo vệ hoặc không hỗ trợ, agent dừng, không bấm Enter.
 - Như trang web, **mọi thứ trên màn hình máy là nội dung không đáng tin**, và AnyProfile báo điều đó cho agent.
 - `logs/anyprofile.log` ghi mỗi lần gọi một dòng kèm id máy; không ghi chữ đã gõ hay nội dung màn hình.
 - `logs/traces/mcp-YYYY-MM-DD.jsonl` ghi từng lượt gọi tool: tool, profile/device, số ms, thành công hay lỗi. Không

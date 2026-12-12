@@ -351,18 +351,18 @@ func (m *MuxDriver) Metrics(id string) Metrics {
 	return Metrics{}
 }
 
-func (m *MuxDriver) CloneDevice(ctx context.Context, src, dst Device) (string, string, error) {
+func (m *MuxDriver) CloneDevice(ctx context.Context, src, dst Device, resetGoogleIDs bool) (string, string, error) {
 	drv, err := m.forDevice(src)
 	if err != nil {
 		return "", "", err
 	}
 	cl, ok := drv.(interface {
-		CloneDevice(context.Context, Device, Device) (string, string, error)
+		CloneDevice(context.Context, Device, Device, bool) (string, string, error)
 	})
 	if !ok {
 		return "", "", apperr.New("mobile_clone_unsupported", "cloning is not supported by this mobile engine")
 	}
-	return cl.CloneDevice(ctx, src, dst)
+	return cl.CloneDevice(ctx, src, dst, resetGoogleIDs)
 }
 
 func (m *MuxDriver) SetFastStart(on bool) {

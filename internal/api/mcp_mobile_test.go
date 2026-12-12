@@ -117,6 +117,9 @@ func (c *fakeControl) Swipe(context.Context, string, int, int, int, int) error {
 func (c *fakeControl) Type(_ context.Context, ref, text string, submit bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ref == "protected" {
+		return apperr.New("mobile_input_protected", "enter directly on the device")
+	}
 	c.typed = text
 	return nil
 }
@@ -242,7 +245,10 @@ func TestMCPMobileTools(t *testing.T) {
 	if out, isErr = call(t, cs, "device_tap", map[string]any{"device": "Spare", "ref": "m1"}); isErr {
 		t.Fatalf("device_tap recorded = %q (err %v)", out, isErr)
 	}
-	if out, isErr = call(t, cs, "record_stop", map[string]any{}); isErr || !strings.Contains(out, `"device": "Spare"`) || !strings.Contains(out, `"tap"`) {
+	if out, isErr = call(t, cs, "device_type", map[string]any{"device": "Spare", "text": "private-input", "secret": true, "return_diff": true}); isErr || strings.Contains(out, "private-input") {
+		t.Fatalf("device_type secret = %q", out)
+	}
+	if out, isErr = call(t, cs, "record_stop", map[string]any{}); isErr || !strings.Contains(out, `"device": "Spare"`) || !strings.Contains(out, `"tap"`) || !strings.Contains(out, "{{SECRET}}") || strings.Contains(out, "private-input") {
 		t.Fatalf("record_stop device = %q (err %v)", out, isErr)
 	}
 	if out, isErr = call(t, cs, "open_device", map[string]any{"device": "#3"}); !isErr || !strings.Contains(out, "pro_required") {
@@ -253,6 +259,35 @@ func TestMCPMobileTools(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "tool=device_type device=d1") {
 		t.Fatal("device tools are not logged with the device")
+	}
+}
+
+func TestMCPProtectedInputNeverCapturesScreen(t *testing.T) {
+	fm := &fakeMobile{ctl: &fakeControl{}, devices: []MobileDevice{{ID: "d1", Name: "Phone", State: "running"}}}
+	_, s, srv := mcpSetupWith(t, fm)
+	s.Traces = t.TempDir()
+	cs, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	for tool, args := range map[string]map[string]any{
+		"device_type":  {"device": "d1", "ref": "protected", "text": "private-input"},
+		"device_batch": {"device": "d1", "steps": []map[string]any{{"action": "type", "ref": "protected", "text": "private-input"}}},
+	} {
+		if out, bad := call(t, cs, tool, args); !bad || strings.Contains(out, "private-input") {
+			t.Fatalf("%s: %q", tool, out)
+		}
+	}
+	files, err := os.ReadDir(s.Traces)
+	if err != nil || len(files) == 0 {
+		t.Fatalf("missing traces: %v", err)
+	}
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(s.Traces, f.Name()))
+		if err != nil || !strings.HasSuffix(f.Name(), ".jsonl") || strings.Contains(string(data), "private-input") {
+			t.Fatalf("unexpected input trace: %s", f.Name())
+		}
 	}
 }
 
@@ -402,7 +437,7 @@ func TestMCPDevicePlayProtect(t *testing.T) {
 	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "refresh"}); isErr || !strings.Contains(out, "Google accounts preserved") {
 		t.Fatalf("device_play_protect refresh = %q (err=%v)", out, isErr)
 	}
-	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "verify"}); isErr || !strings.Contains(out, "4255678537152397276") || !strings.Contains(out, "status=uncertified") {
+	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "verify"}); !isErr || !strings.Contains(out, "mobile_play_protect_unsupported") {
 		t.Fatalf("device_play_protect verify = %q (err=%v)", out, isErr)
 	}
 	if out, isErr := call(t, cs, "device_play_protect", map[string]any{"device": "Dobby", "action": "wipe"}); !isErr || !strings.Contains(out, "mobile_play_protect_action") {

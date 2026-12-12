@@ -10,6 +10,13 @@ import (
 	"testing"
 )
 
+func TestPortalHidesPasswordDescription(t *testing.T) {
+	out, _, err := PortalOutline([]byte(`{"class":"android.widget.EditText","text":"private","desc":"private description","password":true,"enabled":true,"x2":80,"y2":50}`))
+	if err != nil || !strings.Contains(out, "password") || strings.Contains(out, "private") {
+		t.Fatalf("password outline: %q, %v", out, err)
+	}
+}
+
 func TestPortalOutlineAndFastSnapshot(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

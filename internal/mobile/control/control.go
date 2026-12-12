@@ -6,7 +6,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"image/jpeg"
@@ -31,11 +30,6 @@ import (
 )
 
 const (
-	keyboardIME    = "com.android.adbkeyboard/.AdbIME"
-	keyboardPkg    = "com.android.adbkeyboard"
-	keyboardURL    = "https://github.com/senzhk/ADBKeyBoard/releases/download/v2.5-dev/keyboardservice-debug.apk"
-	keyboardSHA256 = "41a8a0996d7397a2390d1ca16a75cb66c4a7bdaa89cf4e63600a4d3fb346fbbb"
-
 	auroraPkg    = "com.aurora.store"
 	auroraFile   = "aurora-store-4.8.4.apk"
 	auroraURL    = "https://f-droid.org/repo/com.aurora.store_76.apk"
@@ -326,78 +320,6 @@ func (d *Device) PressKey(ctx context.Context, key string) error {
 	return err
 }
 
-func (d *Device) Type(ctx context.Context, ref, text string, submit bool) error {
-	return d.TypeText(ctx, ref, text, false, submit)
-}
-
-func (d *Device) TypeText(ctx context.Context, ref, text string, clear, submit bool) error {
-	d.wake(ctx)
-	start := time.Now()
-	defer d.note(start)
-	if ref != "" {
-		if err := d.Tap(ctx, ref, 0, 0); err != nil {
-			return err
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-	if err := d.ensureKeyboard(ctx); err != nil {
-		return err
-	}
-	prev, _ := d.shell(ctx, "settings get secure default_input_method")
-	if _, err := d.shell(ctx, "ime enable "+keyboardIME+" >/dev/null; ime set "+keyboardIME); err != nil {
-		return err
-	}
-	defer func() {
-		if prev != "" && prev != "null" && prev != keyboardIME && !strings.ContainsAny(prev, " ;'\"$`|&") {
-			d.shell(context.Background(), "ime set "+prev)
-		}
-	}()
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if out, _ := d.shell(ctx, "dumpsys input_method"); keyboardBound(out) {
-			break
-		}
-	}
-	if clear {
-		_, _ = d.shell(ctx, "am broadcast -a ADB_CLEAR_TEXT >/dev/null")
-		time.Sleep(100 * time.Millisecond)
-	}
-	runes := []rune(text)
-	for i := 0; i < len(runes); {
-		n := 4 + rand.IntN(9)
-		if i+n > len(runes) {
-			n = len(runes) - i
-		}
-		b64 := base64.StdEncoding.EncodeToString([]byte(string(runes[i : i+n])))
-		if _, err := d.shell(ctx, "am broadcast -a ADB_INPUT_B64 --es msg "+b64+" >/dev/null"); err != nil {
-			return err
-		}
-		i += n
-		time.Sleep(time.Duration(25*n+rand.IntN(55*n)) * time.Millisecond)
-	}
-	if submit {
-		return d.PressKey(ctx, "enter")
-	}
-	return nil
-}
-
-func keyboardBound(dump string) bool {
-	return strings.Contains(dump, "mCurId="+keyboardIME) && strings.Contains(dump, "mBoundToMethod=true")
-}
-
-func (d *Device) ensureKeyboard(ctx context.Context) error {
-	if out, _ := d.shell(ctx, "pm path "+keyboardPkg); strings.HasPrefix(out, "package:") {
-		return nil
-	}
-	apk, err := adb.FetchAPK(ctx, d.Runtime, "adbkeyboard-2.5.apk", keyboardURL, keyboardSHA256)
-	if err != nil {
-		return err
-	}
-	ictx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	_, err = d.ADB.Run(ictx, "install", "-r", apk)
-	return err
-}
-
 func (d *Device) Screenshot(ctx context.Context) ([]byte, error) {
 	img, _, _, err := d.ScreenshotWithMeta(ctx, false)
 	return img, err
@@ -471,7 +393,7 @@ func (d *Device) Apps(ctx context.Context) ([]string, error) {
 	}
 	var pkgs []string
 	for _, l := range strings.Split(out, "\n") {
-		if p, ok := strings.CutPrefix(strings.TrimSpace(l), "package:"); ok && p != keyboardPkg {
+		if p, ok := strings.CutPrefix(strings.TrimSpace(l), "package:"); ok {
 			pkgs = append(pkgs, p)
 		}
 	}

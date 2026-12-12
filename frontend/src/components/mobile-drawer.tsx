@@ -68,6 +68,7 @@ export function MobileDrawer({
   const [ppInfo, setPpInfo] = useState<vm.PlayProtectInfo | null>(row.playProtect ?? null)
   const [ppLoading, setPpLoading] = useState(false)
   const [ppVerifying, setPpVerifying] = useState(false)
+  const ppRequest = useRef(0)
   const [ppCopied, setPpCopied] = useState(false)
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ overview: null, hardware: null, activity: null })
 
@@ -76,16 +77,36 @@ export function MobileDrawer({
 
   useEffect(() => {
     setPpInfo(row.playProtect ?? null)
+  }, [row.id, row.playProtect])
+
+  useEffect(() => {
+    if (!ppInfo?.expiresAt || ppInfo.kind === 'expired') return
+    const expires = ppInfo.expiresAt * 1000
+    let timer: number
+    const check = () => {
+      const delay = expires - Date.now()
+      if (delay > 0) timer = window.setTimeout(check, Math.min(delay, 2147483647))
+      else setPpInfo(prev => prev === ppInfo ? { ...prev, status: 'unknown', kind: 'expired' } : prev)
+    }
+    check()
+    return () => window.clearTimeout(timer)
+  }, [ppInfo])
+
+  useEffect(() => {
+    setPpVerifying(false)
     setPpCopied(false)
-    if (!running || !row.withGms) return
+    if (!running || !row.withGms) {
+      setPpLoading(false)
+      return
+    }
     let alive = true
     setPpLoading(true)
     Api.MobilePlayProtectInfo(row.id)
       .then((info) => { if (alive) setPpInfo(info) })
       .catch(() => {})
       .finally(() => { if (alive) setPpLoading(false) })
-    return () => { alive = false }
-  }, [running, row.id, row.withGms, row.playProtect])
+    return () => { alive = false; ppRequest.current++ }
+  }, [running, row.id, row.withGms])
 
   const copyGsfId = async () => {
     if (!ppInfo?.gsfId) return
@@ -116,9 +137,11 @@ export function MobileDrawer({
 
   const verifyPlayProtect = async () => {
     if (!running || !row.withGms || ppVerifying) return
+    const request = ++ppRequest.current
     setPpVerifying(true)
     try {
       const info = await Api.VerifyMobilePlayProtect(row.id)
+      if (request !== ppRequest.current) return
       setPpInfo(info)
       onChanged?.()
       if (info.status === 'certified') {
@@ -127,19 +150,22 @@ export function MobileDrawer({
         toast.info(t.mobile.playProtectStillUncertified)
       }
     } catch (e) {
-      toast.error(errorText(e))
+      if (request === ppRequest.current) toast.error(errorText(e))
     } finally {
-      setPpVerifying(false)
+      if (request === ppRequest.current) setPpVerifying(false)
     }
   }
 
   const refreshPlayProtect = async () => {
-    if (!onFixPlayProtect) return
+    if (!onFixPlayProtect || ppVerifying || ppLoading) return
+    const request = ++ppRequest.current
     await onFixPlayProtect(row.id)
-    if (running && row.withGms) {
-      setPpLoading(true)
-      Api.MobilePlayProtectInfo(row.id).then(setPpInfo).catch(() => {}).finally(() => setPpLoading(false))
-    }
+    if (request !== ppRequest.current || !running || !row.withGms) return
+    setPpLoading(true)
+    Api.MobilePlayProtectInfo(row.id)
+      .then(info => { if (request === ppRequest.current) setPpInfo(info) })
+      .catch(() => {})
+      .finally(() => { if (request === ppRequest.current) setPpLoading(false) })
   }
 
   const confirmIdentityChange = async () => {
@@ -323,10 +349,10 @@ export function MobileDrawer({
                   <h3 style={{ margin: 0 }}>{t.mobile.playProtectLabel}</h3>
                   {ppLoading && !ppInfo ? (
                     <span className="chip">{t.mobile.playProtectUnknown}</span>
-                  ) : ppInfo?.status === 'certified' && ppInfo?.kind === 'permanent' ? (
-                    <span className="chip ok"><span className="dot" />{t.mobile.playProtectPerm}</span>
+                  ) : ppInfo?.kind === 'expired' ? (
+                    <span className="chip">{t.mobile.playProtectExpired}</span>
                   ) : ppInfo?.status === 'certified' ? (
-                    <span className="chip warn"><span className="dot" />{t.mobile.playProtectTemp}</span>
+                    <span className="chip ok"><span className="dot" />{t.mobile.playProtectCertified}</span>
                   ) : ppInfo?.status === 'uncertified' ? (
                     <span className="chip warn"><span className="dot" />{t.mobile.playProtectUncertified}</span>
                   ) : (
@@ -345,28 +371,27 @@ export function MobileDrawer({
                     </dd>
                   </dl>
                 )}
-                {!running && ppInfo && (
-                  <span className="hint" style={{ display: 'block', marginTop: 4 }}>{t.mobile.playProtectCached}</span>
+                {ppInfo && (!running || !!ppInfo.checkedAt) && (
+                  <span className="hint" style={{ display: 'block', marginTop: 4 }}>
+                    {!running && t.mobile.playProtectCached}
+                    {!!ppInfo.checkedAt && <>{!running && ' · '}{t.mobile.playProtectChecked}: {new Date(ppInfo.checkedAt * 1000).toLocaleString()}</>}
+                  </span>
                 )}
-                {(ppInfo?.status === 'uncertified' || ppInfo?.kind === 'temporary') && (
-                  <>
-                    <span className="hint" style={{ display: 'block', marginTop: 6 }}>
-                      {ppInfo.status === 'uncertified' ? t.mobile.playProtectRegisterHint : t.mobile.playProtectTempHint}
-                    </span>
-                    <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
-                      <button type="button" className="btn sm primary" disabled={isBusy} onClick={copyAndOpenRegister}>
-                        <Icon name={ppCopied ? 'check' : 'external'} className="icon sm" />{t.mobile.playProtectCopyAndOpen}
-                      </button>
-                      <button type="button" className="btn sm" disabled={!running || isBusy || ppVerifying} aria-busy={ppVerifying} onClick={verifyPlayProtect}>
-                        <Icon name="refresh" className={ppVerifying ? 'icon sm spin' : 'icon sm'} />
-                        {ppVerifying ? t.mobile.playProtectVerifying : t.mobile.playProtectVerify}
-                      </button>
-                    </div>
-                    {!running && (
-                      <span className="hint" style={{ display: 'block', marginTop: 4 }}>{t.mobile.playProtectNeedOpen}</span>
-                    )}
-                  </>
+                {ppInfo?.status === 'uncertified' && ppInfo.gsfId && (
+                  <span className="hint" style={{ display: 'block', marginTop: 6 }}>{t.mobile.playProtectRegisterHint}</span>
                 )}
+                <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                  {ppInfo?.status === 'uncertified' && ppInfo.gsfId && (
+                    <button type="button" className="btn sm primary" disabled={isBusy} onClick={copyAndOpenRegister}>
+                      <Icon name={ppCopied ? 'check' : 'external'} className="icon sm" />{t.mobile.playProtectCopyAndOpen}
+                    </button>
+                  )}
+                  <button type="button" className="btn sm" disabled={!running || isBusy || ppLoading || ppVerifying} aria-busy={ppVerifying} onClick={verifyPlayProtect}>
+                    <Icon name="refresh" className={ppVerifying ? 'icon sm spin' : 'icon sm'} />
+                    {ppVerifying ? t.mobile.playProtectVerifying : t.mobile.playProtectVerify}
+                  </button>
+                  {!running && <span className="hint">{t.mobile.playProtectNeedOpen}</span>}
+                </div>
               </section>
             )}
 
@@ -396,7 +421,7 @@ export function MobileDrawer({
                       </button>
                     )}
                     {onFixPlayProtect && (
-                      <button type="button" className="btn sm" disabled={!running || isBusy} onClick={refreshPlayProtect}>
+                      <button type="button" className="btn sm" disabled={!running || isBusy || ppLoading || ppVerifying} onClick={refreshPlayProtect}>
                         <Icon name="refresh" className="icon sm" />{t.mobile.fixPlayProtect}
                       </button>
                     )}

@@ -43,15 +43,17 @@ let previewEco = false
 let previewWinDriver = 'avo'
 let previewFocusAudio = true
 let previewHotkeys = true
-const previewPlayProtectCertified = new Set<string>()
+const previewCheckedAt = Math.floor(Date.now() / 1000)
 const previewMobileDevices: Array<Record<string, unknown>> = (mobileDevices as unknown as Array<Record<string, unknown>>).map((d, idx) => ({
   ...d,
   ...(d.withGms ? {
-    playProtect: idx === 0
-      ? { status: 'uncertified', kind: 'uncertified', gsfId: '4255678537152397276', issuedAt: 1796800000, expiresAt: 1797500000, checkedAt: 1796900000, registrationUrl: 'https://www.google.com/android/uncertified/' }
-      : idx === 1
-        ? { status: 'certified', kind: 'temporary', gsfId: '3611007867591652951', issuedAt: 1796880000, expiresAt: 1796970000, checkedAt: 1796900000, registrationUrl: 'https://www.google.com/android/uncertified/' }
-        : { status: 'certified', kind: 'permanent', gsfId: '4525919961892551114', issuedAt: 1796800000, expiresAt: 1797570000, checkedAt: 1796900000, registrationUrl: 'https://www.google.com/android/uncertified/' },
+    playProtect: {
+      status: idx === 0 ? 'uncertified' : idx === 1 ? 'certified' : 'unknown',
+      kind: idx === 0 ? 'uncertified' : idx === 1 ? 'temporary' : 'expired',
+      gsfId: String(1000000000 + idx), issuedAt: previewCheckedAt - 3600,
+      expiresAt: previewCheckedAt + (idx < 2 ? 86400 : -60), checkedAt: previewCheckedAt - 1800,
+      registrationUrl: 'https://www.google.com/android/uncertified/',
+    },
   } : {}),
 }))
 let previewAPKAccounts: Array<Record<string, unknown>> = [
@@ -309,36 +311,18 @@ Highlights:
   SetMobileHotkeysEnabled: async (on: boolean) => { previewHotkeys = on },
   MobilePlayProtectInfo: async (id: string) => {
     const dev = previewMobileDevices.find((d) => d.id === id)
-    const base = (dev?.playProtect as Record<string, unknown> | undefined)
-    const cert = previewPlayProtectCertified.has(id)
-    return {
-      status: cert ? 'certified' : String(base?.status ?? 'uncertified'),
-      kind: cert ? 'permanent' : String(base?.kind ?? 'uncertified'),
-      gsfId: String(base?.gsfId ?? '4255678537152397276'),
-      issuedAt: 1796800000,
-      expiresAt: cert ? 1797570000 : Number(base?.expiresAt ?? 1797500000),
-      checkedAt: Math.floor(Date.now() / 1000),
-      registrationUrl: 'https://www.google.com/android/uncertified/',
-    }
+    return dev?.playProtect ?? { status: 'unknown', kind: 'unknown', gsfId: '' }
   },
-  FixMobilePlayProtect: async (id: string) => {
-    previewPlayProtectCertified.add(id)
-    const dev = previewMobileDevices.find((d) => d.id === id)
-    if (dev) dev.playProtect = { status: 'certified', kind: 'permanent', gsfId: '4255678537152397276', issuedAt: 1796800000, expiresAt: 1797570000, checkedAt: Math.floor(Date.now() / 1000), registrationUrl: 'https://www.google.com/android/uncertified/' }
-    emitEvent('data:changed', 'mobile')
-  },
+  FixMobilePlayProtect: async () => {},
   VerifyMobilePlayProtect: async (id: string) => {
-    previewPlayProtectCertified.add(id)
+    const dev = previewMobileDevices.find((d) => d.id === id)
+    const now = Math.floor(Date.now() / 1000)
     const info = {
-      status: 'certified',
-      kind: 'permanent',
-      gsfId: '4255678537152397276',
-      issuedAt: 1796800000,
-      expiresAt: 1797570000,
-      checkedAt: Math.floor(Date.now() / 1000),
+      status: 'uncertified', kind: 'uncertified',
+      gsfId: (dev?.playProtect as { gsfId?: string })?.gsfId ?? '',
+      issuedAt: now, expiresAt: now + 86400, checkedAt: now,
       registrationUrl: 'https://www.google.com/android/uncertified/',
     }
-    const dev = previewMobileDevices.find((d) => d.id === id)
     if (dev) dev.playProtect = info
     emitEvent('data:changed', 'mobile')
     return info

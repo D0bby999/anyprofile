@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/engine"
@@ -24,16 +25,18 @@ import (
 )
 
 type fakeMobile struct {
-	mu         sync.Mutex
-	avail      error
-	createErr  error
-	running    map[string]chan struct{}
-	opts       mobile.StartOptions
-	startedDev mobile.Device
-	deleted    []string
-	backedUp   string
-	restored   string
-	droppedRAM []string
+	mu            sync.Mutex
+	avail         error
+	createErr     error
+	deleteErr     error
+	failDeleteRef string
+	running       map[string]chan struct{}
+	opts          mobile.StartOptions
+	startedDev    mobile.Device
+	deleted       []string
+	backedUp      string
+	restored      string
+	droppedRAM    []string
 }
 
 func (f *fakeMobile) DropRAM(d mobile.Device) { f.droppedRAM = append(f.droppedRAM, d.ID) }
@@ -64,7 +67,10 @@ func (f *fakeMobile) Stop(ctx context.Context, d mobile.Device) error {
 
 func (f *fakeMobile) Delete(ctx context.Context, d mobile.Device) error {
 	f.deleted = append(f.deleted, d.Ref)
-	return nil
+	if f.failDeleteRef != "" && d.Ref != f.failDeleteRef {
+		return nil
+	}
+	return f.deleteErr
 }
 
 func (f *fakeMobile) Backup(ctx context.Context, d mobile.Device, dir string) error {
@@ -612,6 +618,26 @@ func TestStartMobilePopulatesMissingGMSIdentity(t *testing.T) {
 	}
 }
 
+func TestRestoreDropsPreviousPlayProtectVerdict(t *testing.T) {
+	s, _ := newMobileService(t, "active")
+	ctx := context.Background()
+	d, err := s.CreateMobileDevice(ctx, MobileInput{Name: "Restore"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BackupMobileDevice(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	s.Clock = func() time.Time { return time.Unix(100, 0) }
+	s.saveMobilePlayProtect(d, vm.PlayProtectInfo{Status: "certified", IssuedAt: 90, ExpiresAt: 110, CheckedAt: 99})
+	if err := s.RestoreMobileBackup(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MobilePlayProtectInfo(ctx, d.ID); code(err) != "mobile_not_running" {
+		t.Fatalf("restore reused a verdict from different disk contents: %v", err)
+	}
+}
+
 func TestMobilePlayProtectOfflineCache(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newMobileService(t, "active")
@@ -622,7 +648,15 @@ func TestMobilePlayProtectOfflineCache(t *testing.T) {
 	if _, err := s.MobilePlayProtectInfo(ctx, d.ID); err == nil {
 		t.Fatal("expected mobile_not_running when stopped without cached status")
 	}
-	s.saveMobilePlayProtect(d.ID, vm.PlayProtectInfo{
+	now := int64(1700000200)
+	s.Clock = func() time.Time { return time.Unix(now, 0) }
+	changes := 0
+	s.OnChange = func(kind string) {
+		if kind == "mobile" {
+			changes++
+		}
+	}
+	s.saveMobilePlayProtect(d, vm.PlayProtectInfo{
 		Status:          "uncertified",
 		Kind:            "uncertified",
 		GSFID:           "4519623168241069461",
@@ -638,5 +672,21 @@ func TestMobilePlayProtectOfflineCache(t *testing.T) {
 	rows, err := s.ListMobileDevices(store.ProfileFilter{})
 	if err != nil || len(rows) != 1 || rows[0].PlayProtect == nil || rows[0].PlayProtect.GSFID != "4519623168241069461" {
 		t.Fatalf("ListMobileDevices PlayProtect = %+v, err = %v", rows, err)
+	}
+	info.CheckedAt++
+	s.saveMobilePlayProtect(rows[0].MobileDevice, info)
+	if changes != 1 {
+		t.Fatalf("timestamp-only update triggered a reload: %d events", changes)
+	}
+	if got, err := s.MobilePlayProtectInfo(ctx, d.ID); err != nil || got.CheckedAt != info.CheckedAt {
+		t.Fatalf("latest check not persisted: %+v, %v", got, err)
+	}
+	now = info.ExpiresAt
+	if got, err := s.MobilePlayProtectInfo(ctx, d.ID); err != nil || got.Status != "unknown" || got.Kind != "expired" || got.GSFID != info.GSFID {
+		t.Fatalf("expired result: %+v, %v", got, err)
+	}
+	rows, err = s.ListMobileDevices(store.ProfileFilter{})
+	if err != nil || len(rows) != 1 || rows[0].PlayProtect == nil || rows[0].PlayProtect.Kind != "expired" {
+		t.Fatalf("expired row: %+v, %v", rows, err)
 	}
 }

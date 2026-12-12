@@ -133,7 +133,7 @@ func (s *Service) MobileAvailability() MobileAvailability {
 		counts := map[string]int{}
 		if devs, err := s.Store.ListMobileDevices(store.ProfileFilter{}); err == nil {
 			for _, d := range devs {
-				if isAPKManagedDevice(d.Notes) {
+				if isAPKManagedDevice(d) {
 					continue
 				}
 				counts[d.Driver]++
@@ -277,7 +277,7 @@ func (s *Service) mobileRow(d store.MobileDevice) MobileRow {
 		MobileDevice: d,
 		State:        mobile.Stopped,
 		Landscape:    d.ScreenW > d.ScreenH,
-		PlayProtect:  vm.ParsePlayProtectJSON(d.PlayProtectJSON),
+		PlayProtect:  vm.ParsePlayProtectJSON(d.PlayProtectJSON, s.now().Unix()),
 	}
 	if s.Mobile != nil {
 		in := s.Mobile.Info(d.ID)
@@ -301,7 +301,7 @@ func (s *Service) ListMobileDevices(f store.ProfileFilter) ([]MobileRow, error) 
 	}
 	out := make([]MobileRow, 0, len(ds))
 	for _, d := range ds {
-		if isAPKManagedDevice(d.Notes) {
+		if isAPKManagedDevice(d) {
 			continue
 		}
 		out = append(out, s.mobileRow(d))
@@ -422,15 +422,14 @@ func (s *Service) upgradeMobileDriver(d *store.MobileDevice) {
 	}
 	if _, isMulti := s.Mobile.Driver().(mobile.MultiDriver); !isMulti {
 		cur := s.Mobile.Driver().Name()
+		if cur == "avo" && d.Driver == "vm" {
+			return
+		}
 		if d.Driver != cur && s.supportsMobileDriver(d.Driver) {
 			if err := s.Store.SetMobileDriver(d.ID, cur); err == nil {
 				d.Driver = cur
 			}
 		}
-	}
-	if d.Driver == "avo" && strings.HasPrefix(d.ImageVersion, "23.") {
-		d.ImageVersion = "cuttlefish-16"
-		_ = s.Store.SetMobileDriverState(d.ID, d.DriverRef, d.ImageVersion)
 	}
 }
 
@@ -442,6 +441,13 @@ func resolveWithGMS(in MobileInput) bool {
 }
 
 func (s *Service) CreateMobileDevice(ctx context.Context, in MobileInput) (store.MobileDevice, error) {
+	if reservedAPKNotes(in.Notes) {
+		return store.MobileDevice{}, apperr.New("mobile_notes_reserved", "these notes are reserved for APK devices")
+	}
+	return s.createMobileDevice(ctx, in, "")
+}
+
+func (s *Service) createMobileDevice(ctx context.Context, in MobileInput, apkPackage string) (store.MobileDevice, error) {
 	if err := checkMobileInput(&in); err != nil {
 		return store.MobileDevice{}, err
 	}
@@ -473,12 +479,12 @@ func (s *Service) CreateMobileDevice(ctx context.Context, in MobileInput) (store
 		Platform: runtime.GOOS, ProxyID: in.ProxyID, RAMMB: in.RAMMB, CPUs: in.CPUs,
 		Preset: in.Preset, ScreenW: in.ScreenW, ScreenH: in.ScreenH, Density: in.Density,
 		WithGMS: withGMS, IdentityJSON: identityJSON,
-		Notes: in.Notes, Tags: in.Tags, Pinned: in.Pinned}
+		Notes: in.Notes, Tags: in.Tags, Pinned: in.Pinned, APKPackage: apkPackage}
 	if err := s.Store.CreateMobileDevice(&d); err != nil {
 		return d, err
 	}
 	notifyKind := "mobile"
-	if isAPKManagedDevice(d.Notes) {
+	if isAPKManagedDevice(d) {
 		notifyKind = "apk"
 	}
 	s.notify(notifyKind)
@@ -506,6 +512,9 @@ func (s *Service) UpdateMobileDevice(ctx context.Context, id string, in MobileIn
 	d, err := s.Store.GetMobileDevice(id)
 	if err != nil {
 		return err
+	}
+	if in.Notes != d.Notes && (reservedAPKNotes(in.Notes) || isAPKManagedDevice(d)) {
+		return apperr.New("mobile_notes_reserved", "these notes are reserved for APK devices")
 	}
 	hwChanged := in.ProxyID != d.ProxyID || in.RAMMB != d.RAMMB || in.CPUs != d.CPUs ||
 		in.ScreenW != d.ScreenW || in.ScreenH != d.ScreenH || in.Density != d.Density ||
@@ -690,6 +699,23 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 	if err != nil {
 		return MobileStart{}, err
 	}
+	if d.APKPackage != "" {
+		if !s.apkAccountMu.TryRLock() {
+			return MobileStart{}, mobile.ErrBusy
+		}
+		defer s.apkAccountMu.RUnlock()
+		d, err = s.liveMobile(id)
+		if err != nil {
+			return MobileStart{}, err
+		}
+		rec, err := s.Store.GetMobileAPK(d.APKPackage)
+		if err != nil {
+			return MobileStart{}, err
+		}
+		if rec.DeletedAt != "" {
+			return MobileStart{}, apperr.New("apk_trashed", "restore the app before opening an account")
+		}
+	}
 	drv := s.Mobile.Driver()
 	if routed, ok := drv.(interface{ AvailableForDevice(mobile.Device) error }); ok {
 		err = routed.AvailableForDevice(mobileDevice(d))
@@ -791,7 +817,7 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 	if err := s.Store.MarkMobileOpened(id); err != nil {
 		s.Log.Warn("mark mobile device opened", "device", id, "err", err)
 	}
-	if !isAPKManagedDevice(d.Notes) {
+	if !isAPKManagedDevice(d) {
 		go func() {
 			actx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 			defer cancel()
@@ -808,7 +834,7 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 		}
 	}
 	s.scheduleMobilePause(id)
-	if isAPKManagedDevice(d.Notes) {
+	if isAPKManagedDevice(d) {
 		s.notify("apk")
 	} else {
 		s.notify("mobile")
@@ -837,7 +863,12 @@ func (s *Service) ResetMobileDevice(ctx context.Context, id, mode string) error 
 				return err
 			}
 		}
-		err = s.Mobile.Busy(id, mobile.Working, func() error { return r.Reset(ctx, mobileDevice(d), mode) })
+		err = s.Mobile.Busy(id, mobile.Working, func() error {
+			if err := r.Reset(ctx, mobileDevice(d), mode); err != nil {
+				return err
+			}
+			return s.Store.SetMobilePlayProtect(id, "")
+		})
 	} else {
 		if !s.mobileRunning(id) {
 			return mobile.ErrNotRunning
@@ -924,7 +955,7 @@ func (s *Service) StopMobileDevice(ctx context.Context, id string) error {
 	s.recMu.Lock()
 	delete(s.recordings, id)
 	s.recMu.Unlock()
-	if isAPKManagedDevice(d.Notes) {
+	if isAPKManagedDevice(d) {
 		s.notify("apk")
 	} else {
 		s.notify("mobile")
@@ -1245,13 +1276,20 @@ func (s *Service) StopAllMobile(ctx context.Context) {
 }
 
 func (s *Service) TrashMobileDevice(ctx context.Context, id string) error {
+	d, err := s.Store.GetMobileDevice(id)
+	if err != nil {
+		return err
+	}
+	if isAPKManagedDevice(d) {
+		return apperr.New("mobile_apk_managed", "manage this device from the APK tab")
+	}
 	if err := s.StopMobileDevice(ctx, id); err != nil {
 		return err
 	}
 	if err := s.Store.TrashMobileDevice(id); err != nil {
 		return err
 	}
-	if d, err := s.Store.GetMobileDevice(id); err == nil && s.Mobile != nil && d.Platform == runtime.GOOS && s.supportsMobileDriver(d.Driver) {
+	if s.Mobile != nil && d.Platform == runtime.GOOS && s.supportsMobileDriver(d.Driver) {
 		if r, ok := s.Mobile.Driver().(interface{ DropRAM(mobile.Device) }); ok {
 			r.DropRAM(mobileDevice(d))
 		}
@@ -1320,14 +1358,14 @@ func (s *Service) BackupMobileDevice(ctx context.Context, id string) error {
 		if err := os.MkdirAll(tmp, 0o700); err != nil {
 			return err
 		}
+		defer os.RemoveAll(tmp)
 		if err := s.Mobile.Driver().Backup(ctx, mobileDevice(d), tmp); err != nil {
-			os.RemoveAll(tmp)
 			return err
 		}
-		if err := os.RemoveAll(dir); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		return os.Rename(tmp, dir)
+		return engine.PublishTree(tmp, dir)
 	})
 	if errors.Is(err, mobile.ErrBusy) {
 		return apperr.New("mobile_running", "close the device first")
@@ -1352,7 +1390,10 @@ func (s *Service) RestoreMobileBackup(ctx context.Context, id string) error {
 		return apperr.New("mobile_no_backup", "this device has no backup yet")
 	}
 	err = s.Mobile.Busy(id, mobile.Working, func() error {
-		return s.Mobile.Driver().Restore(ctx, mobileDevice(d), dir)
+		if err := s.Mobile.Driver().Restore(ctx, mobileDevice(d), dir); err != nil {
+			return err
+		}
+		return s.Store.SetMobilePlayProtect(id, "")
 	})
 	if errors.Is(err, mobile.ErrBusy) {
 		return apperr.New("mobile_running", "close the device first")

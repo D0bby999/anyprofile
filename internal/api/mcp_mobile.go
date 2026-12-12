@@ -192,6 +192,7 @@ type deviceTypeIn struct {
 	Ref        string             `json:"ref,omitempty" jsonschema:"field ref; default focused"`
 	Target     *automation.Target `json:"target,omitempty" jsonschema:"semantic target"`
 	Text       string             `json:"text" jsonschema:"text to type"`
+	Secret     bool               `json:"secret,omitempty" jsonschema:"redact the text in recorded flows and omit snapshot diffs"`
 	Clear      bool               `json:"clear,omitempty" jsonschema:"clear field first"`
 	Submit     bool               `json:"submit,omitempty" jsonschema:"press Enter after"`
 	ReturnDiff bool               `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
@@ -314,7 +315,7 @@ func addDevice[In interface{ dev() string }](s *Server, srv *mcp.Server, name, d
 		}
 		ms := time.Since(start).Milliseconds()
 		shot := ""
-		if err != nil {
+		if err != nil && name != "device_type" && name != "device_batch" {
 			shot = s.traceShot(name, d.ID, false)
 		}
 		if err == nil && !readOnly {
@@ -837,7 +838,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			return deviceActionResult(ctx, c, "Swiped.", in.ReturnDiff), nil
 		})
 
-	addDevice(s, srv, "device_type", "Type text into a field (tap ref first if given). Pass clear: true to erase existing text first. Any language and emoji.", false,
+	addDevice(s, srv, "device_type", "Type Unicode into an editable Android field. Use clear: true to replace the entire value. Enter passwords and protected data directly on the device.", false,
 		func(ctx context.Context, d MobileDevice, in deviceTypeIn) (*mcp.CallToolResult, error) {
 			c, err := s.control(d)
 			if err != nil {
@@ -856,7 +857,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			} else if err := c.Type(ctx, ref, in.Text, in.Submit); err != nil {
 				return nil, err
 			}
-			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(in.Text))), in.ReturnDiff), nil
+			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(in.Text))), in.ReturnDiff && !in.Secret), nil
 		})
 
 	addDevice(s, srv, "device_press_key", "Press a key: back, home, recents, enter, delete, tab, search, menu, volume_up or volume_down.", false,
@@ -1122,8 +1123,8 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 				if d.State == "stopped" {
 					extra = " cached=true"
 				}
-				return fmt.Sprintf("status=%s kind=%s gsf_id=%s issued_at=%d expires_at=%d register_url=%s%s",
-					info.Status, kind, info.GSFID, info.IssuedAt, info.ExpiresAt, info.RegistrationURL, extra)
+				return fmt.Sprintf("status=%s kind=%s gsf_id=%s issued_at=%d expires_at=%d checked_at=%d register_url=%s%s",
+					info.Status, kind, info.GSFID, info.IssuedAt, info.ExpiresAt, info.CheckedAt, info.RegistrationURL, extra)
 			}
 			action := strings.ToLower(strings.TrimSpace(in.Action))
 			if action == "" {
@@ -1151,14 +1152,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 					}
 					return text(formatInfo(info)), nil
 				}
-				if err := pp.FixMobilePlayProtect(ctx, d.ID); err != nil {
-					return nil, err
-				}
-				info, err := pp.MobilePlayProtectInfo(ctx, d.ID)
-				if err != nil {
-					return nil, err
-				}
-				return text(formatInfo(info)), nil
+				return nil, apperr.New("mobile_play_protect_unsupported", "this driver cannot verify a fresh result").Never()
 			default:
 				return nil, apperr.New("mobile_play_protect_action", "action must be status, refresh, or verify").Never()
 			}

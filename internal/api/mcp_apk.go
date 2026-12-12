@@ -577,7 +577,7 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return deviceActionResult(ctx, c, "Swiped.", in.ReturnDiff), nil
 		})
 
-	addAPK(s, srv, "apk_type", "Type text into a field in the APK (tap ref or target first if given). Pass clear: true to erase existing text first. Any language and emoji.", false,
+	addAPK(s, srv, "apk_type", "Type Unicode into an editable Android field in the APK. Use clear: true to replace the entire value. Enter passwords and protected data directly on the device.", false,
 		func(ctx context.Context, a APKApp, in apkTypeIn) (*mcp.CallToolResult, error) {
 			c, err := s.apkControl(a)
 			if err != nil {
@@ -836,7 +836,7 @@ type apkAccountsCreateIn struct {
 	APK       string `json:"apk" jsonschema:"APK package or label"`
 	Name      string `json:"name,omitempty" jsonschema:"name prefix (defaults to APK label)"`
 	Count     int    `json:"count,omitempty" jsonschema:"number of accounts (1-10, default 1)"`
-	Mode      string `json:"mode,omitempty" jsonschema:"clean (default) or clone (instant APFS copy-on-write)"`
+	Mode      string `json:"mode,omitempty" jsonschema:"clean (default) or clone (match host Google services and reinstall only the APK; no host sessions or data)"`
 	WithGMS   *bool  `json:"with_gms,omitempty" jsonschema:"include Google Play Services (default true)"`
 	AutoProxy *bool  `json:"auto_proxy,omitempty" jsonschema:"auto-assign free proxies (default false)"`
 }
@@ -987,7 +987,7 @@ func (s *Server) addAPKManageTools(srv *mcp.Server, mgr APKManageBackend) {
 			return text(apkLine(a)), nil
 		})
 
-	addD(s, srv, "apk_delete", "Remove a cataloged standalone APK (and optionally uninstall it from the APK host). Needs confirm: true.",
+	addD(s, srv, "apk_delete", "Permanently delete a cataloged APK, all its account VMs and their data, even when uninstall is false. Optionally uninstall it from the APK host. Needs confirm: true.",
 		func(ctx context.Context, in apkDeleteIn) (*mcp.CallToolResult, error) {
 			if !in.Confirm {
 				return nil, apperr.New("confirm_required", "deleting an APK needs confirm: true").Never()

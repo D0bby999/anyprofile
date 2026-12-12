@@ -662,7 +662,7 @@ func (d *Driver) PrepareCleanBase(ctx context.Context, rt Runtime) (string, erro
 
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
 	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
-	_, _ = p.adb.Shell(ctx, "locksettings set-disabled true >/dev/null 2>&1 || true; settings put global captive_portal_mode 0; cmd wifi set-wifi-enabled enabled; sync")
+	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)
 	tcancel()
@@ -813,7 +813,7 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 	}
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
 	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
-	_, _ = p.adb.Shell(ctx, "locksettings set-disabled true >/dev/null 2>&1 || true; settings put global captive_portal_mode 0; cmd wifi set-wifi-enabled enabled; sync")
+	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)
 	tcancel()

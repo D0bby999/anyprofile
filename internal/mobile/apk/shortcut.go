@@ -52,6 +52,40 @@ func defaultShortcutDir() string {
 	}
 }
 
+func ownsDarwinBundle(path, pkg string) bool {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.IsDir() || filepath.Ext(path) != ".app" {
+		return false
+	}
+	script, err := os.ReadFile(filepath.Join(path, "Contents", "MacOS", "launch"))
+	return err == nil && bytes.HasPrefix(script, []byte("#!/bin/sh\nexec '")) && bytes.HasSuffix(script, []byte("' --launch-apk "+pkg+"\n"))
+}
+
+func RemoveShortcut(path, pkg string) error {
+	if !ValidPackageName(pkg) || filepath.Dir(path) != defaultShortcutDir() {
+		return nil
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		if ownsDarwinBundle(path, pkg) {
+			return os.RemoveAll(path)
+		}
+		return nil
+	case "windows":
+		if filepath.Ext(path) != ".lnk" {
+			return nil
+		}
+	default:
+		if filepath.Base(path) != "anyprofile-apk-"+pkg+".desktop" {
+			return nil
+		}
+	}
+	if err := os.Remove(path); !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func CreateShortcut(spec ShortcutSpec) (string, error) {
 	if !ValidPackageName(spec.Package) {
 		return "", fmt.Errorf("invalid package name: %q", spec.Package)
@@ -105,7 +139,25 @@ func decodeDataURL(dataURL string) ([]byte, string) {
 
 func createDarwinBundle(spec ShortcutSpec, iconFile string) (string, error) {
 	name := safeShortcutName(spec.Label)
+	if err := os.MkdirAll(spec.TargetDir, 0o755); err != nil {
+		return "", err
+	}
 	bundleDir := filepath.Join(spec.TargetDir, name+".app")
+	if err := os.Mkdir(bundleDir, 0o755); err != nil {
+		if !os.IsExist(err) {
+			return "", err
+		}
+		if ownsDarwinBundle(bundleDir, spec.Package) {
+			return bundleDir, nil
+		}
+		bundleDir = filepath.Join(spec.TargetDir, spec.Package+".app")
+		if err := os.Mkdir(bundleDir, 0o755); err != nil {
+			if os.IsExist(err) && ownsDarwinBundle(bundleDir, spec.Package) {
+				return bundleDir, nil
+			}
+			return "", err
+		}
+	}
 	contentsDir := filepath.Join(bundleDir, "Contents")
 	macOSDir := filepath.Join(contentsDir, "MacOS")
 	resDir := filepath.Join(contentsDir, "Resources")

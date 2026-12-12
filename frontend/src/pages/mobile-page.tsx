@@ -28,7 +28,7 @@ import { PopMenu } from '../components/pop-menu'
 type Props = { mobile: ReturnType<typeof useMobile>; createSeq?: number; onOpenPro: () => void; onOpenSettings: () => void }
 
 const busyStates = ['provisioning', 'starting', 'stopping', 'working']
-const installReasons = ['anymobile_runtime_missing', 'anymobile_image_missing']
+const installReasons = ['anymobile_runtime_missing', 'anymobile_image_missing', 'anymobile_runtime_mismatch']
 const installEngines = ['anymobile-avo', 'anymobile-avo-image', 'anymobile-avo-google-play']
 const CONTROLS = 'input, button, a, select, textarea, label, [role="menu"], [role="menuitem"]'
 const MOBILE_ORDER_KEY = 'anyprofile.mobileOrder'
@@ -672,7 +672,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
         {avail?.pro && !avail.ready && installReasons.includes(avail.reason) && (
           <section className="card pad">
             <h2>{t.mobile.installTitle}</h2>
-            <p className="desc">{unpublished ? t.mobile.comingSoon : t.mobile.installText}</p>
+            <p className="desc">{unpublished ? t.mobile.comingSoon : avail.reason === 'anymobile_runtime_mismatch' ? t.errors[avail.reason] : t.mobile.installText}</p>
             {unpublished ? null : installing ? <InstallProgress progress={installing} /> : (
               <div className="row"><button className="btn primary" onClick={install}><Icon name="download" />{t.mobile.install}</button></div>
             )}

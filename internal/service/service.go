@@ -74,13 +74,14 @@ type Service struct {
 	updMu        sync.Mutex // one update download at a time
 	proMu        sync.Mutex // one Pro check or install at a time
 	ctlMu        sync.Mutex
-	controls     map[string]*control.Device // the agent's handle on each running mobile device
-	mobileLocale map[string]string          // the proxy's language set at each device's last open
+	controls     map[string]*control.Device    // the agent's handle on each running mobile device
+	mobileLocale map[string]string             // the proxy's language set at each device's last open
 	snapLocks    map[string]profileLock        // one per profile: snapshots and launches take turns
 	snapCancel   map[string]context.CancelFunc // cancels an in-progress close snapshot when reopening
 
 	pauseMu        sync.Mutex
 	pauseTimers    map[string]*time.Timer // freeze a headless device after a quiet period
+	apkAccountMu   sync.RWMutex
 	apkIdleMu      sync.Mutex
 	apkIdleTimer   *time.Timer   // power off paused APK host after idle timeout to reclaim RAM
 	apkIdleTimeout time.Duration // 0 = default 3m; tests may override

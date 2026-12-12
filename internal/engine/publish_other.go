@@ -4,11 +4,23 @@
 
 package engine
 
-import "os"
+import (
+	"errors"
+	"os"
+)
 
-func publishTree(tree, dir string) error {
-	if err := os.RemoveAll(dir); err != nil {
+func PublishTree(tree, dir string) error {
+	if _, err := os.Lstat(dir); os.IsNotExist(err) {
+		return os.Rename(tree, dir)
+	} else if err != nil {
 		return err
 	}
-	return os.Rename(tree, dir)
+	old := dir + ".previous"
+	if err := os.Rename(dir, old); err != nil {
+		return err
+	}
+	if err := os.Rename(tree, dir); err != nil {
+		return errors.Join(err, os.Rename(old, dir))
+	}
+	return os.RemoveAll(old)
 }

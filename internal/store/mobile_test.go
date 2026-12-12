@@ -100,15 +100,23 @@ func TestMobileDevices(t *testing.T) {
 	}
 }
 
+func insertLegacyDevice(t *testing.T, s *Store, d MobileDevice) {
+	t.Helper()
+	_, err := s.db.Exec(`INSERT INTO mobile_devices (id, name, driver, platform, ram_mb, cpus, notes, tags, created_at, updated_at, serial)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(serial), 0) + 1 FROM mobile_devices))`,
+		d.ID, d.Name, d.Driver, d.Platform, d.RAMMB, d.CPUs, d.Notes, tagsJSON(d.Tags), now(), now())
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMobileDriverMigrationFrom30(t *testing.T) {
 	s, _ := upgradeFrom(t, 30, func(o *Store) {
 		for _, d := range []MobileDevice{
 			{ID: "mac", Name: "Mac Phone", Driver: "vm", Platform: "darwin", RAMMB: 4096, CPUs: 3},
 			{ID: "win", Name: "Win Phone", Driver: "ldplayer", Platform: "windows", RAMMB: 4096, CPUs: 3},
 		} {
-			if err := o.CreateMobileDevice(&d); err != nil {
-				t.Fatal(err)
-			}
+			insertLegacyDevice(t, o, d)
 		}
 	})
 	mac, err := s.GetMobileDevice("mac")

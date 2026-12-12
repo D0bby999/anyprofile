@@ -14,9 +14,6 @@ const (
 	ComplianceStatusUncertified uint64 = 1
 	ComplianceStatusCertified   uint64 = 2
 
-	// Certified TTLs of 25h-48h are provisional; settled certifications last ~8-9 days.
-	playProtectPermanentTTLSeconds int64 = 48 * 3600
-
 	// Non-destructive compliance cache refresh: preserves Google accounts and GSF ID.
 	PlayProtectRefreshScript = `am force-stop com.android.vending; am force-stop com.google.android.gms; rm -f /data/data/com.google.android.gms/files/gmscompliance/shared/cache.pb /data/data/com.android.vending/cache/gmscompliance.pb; am broadcast -a android.server.checkin.CHECKIN >/dev/null 2>&1 || true`
 )
@@ -36,8 +33,8 @@ func ClassifyPlayProtectKind(status string, issuedAt, expiresAt int64) string {
 	case "uncertified":
 		return "uncertified"
 	case "certified":
-		if issuedAt > 0 && expiresAt > issuedAt && expiresAt-issuedAt > playProtectPermanentTTLSeconds {
-			return "permanent"
+		if issuedAt <= 0 || expiresAt <= issuedAt {
+			return "unknown"
 		}
 		return "temporary"
 	default:
@@ -45,7 +42,21 @@ func ClassifyPlayProtectKind(status string, issuedAt, expiresAt int64) string {
 	}
 }
 
-func ParsePlayProtectJSON(raw string) *PlayProtectInfo {
+func (info PlayProtectInfo) At(now int64) PlayProtectInfo {
+	info.RegistrationURL = PlayProtectUncertifiedURL
+	info.Kind = ClassifyPlayProtectKind(info.Status, info.IssuedAt, info.ExpiresAt)
+	switch {
+	case info.IssuedAt <= 0 || info.IssuedAt > now || info.ExpiresAt <= info.IssuedAt || info.CheckedAt > now:
+		info.Status, info.Kind = "unknown", "unknown"
+	case info.ExpiresAt <= now:
+		info.Status, info.Kind = "unknown", "expired"
+	case info.Kind == "unknown":
+		info.Status = "unknown"
+	}
+	return info
+}
+
+func ParsePlayProtectJSON(raw string, now int64) *PlayProtectInfo {
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
@@ -53,15 +64,7 @@ func ParsePlayProtectJSON(raw string) *PlayProtectInfo {
 	if err := json.Unmarshal([]byte(raw), &info); err != nil {
 		return nil
 	}
-	if info.Status == "" {
-		info.Status = "unknown"
-	}
-	if info.Kind == "" {
-		info.Kind = ClassifyPlayProtectKind(info.Status, info.IssuedAt, info.ExpiresAt)
-	}
-	if info.RegistrationURL == "" {
-		info.RegistrationURL = PlayProtectUncertifiedURL
-	}
+	info = info.At(now)
 	return &info
 }
 

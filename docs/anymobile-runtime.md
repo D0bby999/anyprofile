@@ -2,7 +2,21 @@
 
 Danh sách mọi thành phần của máy mobile, nguồn và cách cập nhật: `docs/mobile-maintenance.md`.
 
-AnyMobile trên macOS cần hai thứ tải về:
+## Avo trên Apple Silicon
+
+Driver mặc định là Avo (`mobile_darwin.go`). Gói `anymobile-avo` từ dịch vụ Pro chứa VMM, viewer, ADB và gfxstream. Khi mở máy, Avo ưu tiên `avo/engine/bin` và dùng viewer trong app nếu có. Nếu có manifest cùng phiên bản từ Pro, Avo đối chiếu các tệp runtime với manifest. Khi có sai khác, hãy kiểm tra nguồn gói và sao lưu trước khi chọn cài lại. Không cần xóa thư mục máy ảo.
+
+Image Cuttlefish tải riêng, ghim theo build, ABI và SHA-256 trong `internal/mobile/avo/install.go`. Build `16968706` ARM64 có metadata Android 17; gói MindTheGapps trong `internal/mobile/vm/shared.go` ghim bản 16 ARM64. Chưa xác nhận hai thành phần tương thích trên thiết bị thực. Không hạ cấp image trên dữ liệu hiện có. Nếu thiếu tệp của bản đã cài, khôi phục từ bản sao lưu trước khi thử lại.
+
+- Avo không chuyển dữ liệu QEMU sang Cuttlefish bằng cách tạo đĩa trắng. Giữ bản sao runtime, image, DB và đĩa gốc cho đến khi đã kiểm tra phục hồi trên máy riêng.
+- Backup/Restore thao tác khi máy đã tắt. Avo chuẩn bị bộ đĩa ở thư mục tạm và hoán đổi trên macOS sau khi sao chép thành công. Kiểm tra tệp không thay thế kiểm thử khởi động sau phục hồi.
+- Tạo tài khoản APK theo APK Host chỉ lấy thiết lập Google Play Services và bộ cài. Dữ liệu ứng dụng và phiên đăng nhập không được sao chép. Cần có bộ cài đã lưu hoặc máy nguồn đang chạy. Game có thể tải thêm tài nguyên. Từ schema 38, liên kết với package được lưu riêng khi tạo tài khoản. Máy cũ chỉ có nhãn `APK: …` hoặc ghi chú `__anyprofile_apk_acc__:…` vẫn nằm trong Mobile, kể cả khi tên và tag trùng. Kiểm tra từng máy trước khi xóa; không dùng ghi chú để liên kết lại.
+- Trước khi nâng cấp, tắt máy ảo và sao lưu cả DB lẫn đĩa. Bản sao SQLite trước migration gồm các thay đổi đã commit trong WAL, không bao gồm đĩa VM. Muốn quay lui, phục hồi bộ tương ứng ở thư mục riêng, không mở DB đã nâng cấp bằng app cũ. Sau restore hoặc reset cứng, mở lại máy để đọc trạng thái chứng nhận mới.
+- Kết quả chứng nhận được đọc từ bộ nhớ đệm Google Services. Thời hạn dài không phải chứng nhận vĩnh viễn. Xác minh cần kết quả mới; khi hết hạn, hãy mở máy và kiểm tra lại trong CH Play. Không suy luận Play Integrity từ trạng thái này.
+
+## QEMU đời cũ
+
+Các mục về QEMU và LineageOS bên dưới chỉ dành cho hệ thống cũ, không phải hướng dẫn thay image Avo. Bản cũ cần hai thứ tải về:
 
 | Engine | Là gì | Ai dựng | App lấy từ đâu |
 |---|---|---|---|

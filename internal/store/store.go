@@ -7,10 +7,8 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,7 +40,7 @@ func openUpTo(path, backupDir string, maxVer int) (*Store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
-	if err := s.migrate(path, backupDir, existed, maxVer); err != nil {
+	if err := s.migrate(backupDir, existed, maxVer); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -57,7 +55,7 @@ func openUpTo(path, backupDir string, maxVer int) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate(path, backupDir string, existed bool, maxVer int) error {
+func (s *Store) migrate(backupDir string, existed bool, maxVer int) error {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`); err != nil {
 		return err
 	}
@@ -121,7 +119,7 @@ func (s *Store) migrate(path, backupDir string, existed bool, maxVer int) error 
 			break
 		}
 		if existed && !backedUp {
-			if err := s.backup(path, backupDir, cur); err != nil {
+			if err := s.backup(backupDir, cur); err != nil {
 				return fmt.Errorf("backup before migration: %w", err)
 			}
 			backedUp = true
@@ -173,25 +171,21 @@ func (s *Store) applyMigration(name string, ver int, body string) error {
 	return nil
 }
 
-func (s *Store) backup(path, dir string, ver int) error {
-	if _, err := s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
-		return err
-	}
-	src, err := os.Open(path)
+func (s *Store) backup(dir string, ver int) error {
+	name := fmt.Sprintf("anyprofile-v%d-%s-*.tmp", ver, time.Now().UTC().Format("20060102-150405"))
+	tmp, err := os.CreateTemp(dir, name)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
-	name := fmt.Sprintf("anyprofile-v%d-%s.db", ver, time.Now().UTC().Format("20060102-150405"))
-	dst, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
+	defer os.Remove(tmp.Name())
+	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if _, err := io.Copy(dst, src); err != nil {
-		dst.Close()
+	// A reader can pin committed pages in the WAL even after a checkpoint.
+	if err := s.CopyTo(tmp.Name()); err != nil {
 		return err
 	}
-	return dst.Close()
+	return os.Rename(tmp.Name(), strings.TrimSuffix(tmp.Name(), ".tmp")+".db")
 }
 
 func now() string { return time.Now().UTC().Format(time.RFC3339) }

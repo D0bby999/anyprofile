@@ -67,7 +67,7 @@ func TestOutlineLockScreenAndErrors(t *testing.T) {
 	if _, _, err := Outline([]byte("ERROR: could not get idle state.")); err == nil {
 		t.Fatal("parsed a failed dump")
 	}
-	pw := []byte(`<hierarchy><node class="android.widget.EditText" text="hunter2" password="true" enabled="true" clickable="true" bounds="[0,0][10,10]"/></hierarchy>`)
+	pw := []byte(`<hierarchy><node class="android.widget.EditText" text="hunter2" content-desc="hidden hunter2" password="true" enabled="true" clickable="true" bounds="[0,0][10,10]"/></hierarchy>`)
 	if o, _, _ := Outline(pw); strings.Contains(o, "hunter2") || !strings.Contains(o, "password") {
 		t.Fatalf("password field: %q", o)
 	}
@@ -214,20 +214,17 @@ func TestSplitAPKBundles(t *testing.T) {
 	}
 }
 
-func TestKeyboardBound(t *testing.T) {
-	for _, c := range []struct {
-		dump string
-		want bool
-	}{
-		{"  mCurId=com.android.adbkeyboard/.AdbIME\n  mBoundToMethod=true\n", true},
-		{"  mCurId=com.android.adbkeyboard/.AdbIME\n  mBoundToMethod=false\n", false},
-		{"  mCurId=com.android.inputmethod.latin/.LatinIME\n  mBoundToMethod=true\n", false},
-		{"  mCurId=com.android.adbkeyboard/.AdbIME mHaveConnection=true mBoundToMethod=true", true},
-		{"", false},
-	} {
-		if got := keyboardBound(c.dump); got != c.want {
-			t.Errorf("keyboardBound(%q) = %v", c.dump, got)
+func TestTypeRejectsInvalidTextBeforeTouchingDevice(t *testing.T) {
+	d := &Device{}
+	for _, text := range []string{"\xff", strings.Repeat("x", 65537)} {
+		if err := d.TypeText(t.Context(), "m1", text, true, true); code(err) != "mobile_text" {
+			t.Fatalf("invalid input: %v", err)
 		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := d.Type(ctx, "m1", "cancelled", true); !errors.Is(err, context.Canceled) || !d.wokeAt.IsZero() {
+		t.Fatalf("cancelled input: %v", err)
 	}
 }
 

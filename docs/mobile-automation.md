@@ -7,7 +7,7 @@ pixel trừ khi được yêu cầu: nó đọc cây uiautomator thành dàn ý,
 Agent / script
    │ MCP tool hoặc POST /v1/act
    ▼
-AnyProfile service ──► mobile/control (adb, uiautomator, ADBKeyBoard)
+AnyProfile service ──► mobile/control (adb, uiautomator, FieldInput)
    │
    ▼
 QEMU LineageOS + proxy riêng
@@ -30,8 +30,7 @@ QEMU LineageOS + proxy riêng
 | File | `device_push_file`, `device_pull_file` | `pull` |
 | Đóng | `close_device` | — |
 
-`device_snapshot` dùng `uiautomator dump`; node bấm/gõ được có `ref=mN`, kèm bounds. `device_type` dùng ADBKeyBoard
-(base64 broadcast) nên gõ được tiếng Việt/emoji. Mọi thứ trên màn hình là **nội dung không đáng tin**.
+`device_snapshot` dùng `uiautomator dump`; node bấm/gõ được có `ref=mN`, kèm bounds. `device_type`, bước `type` trong batch, `apk_type` và API `type` trên Android dùng `ACTION_SET_TEXT` cho ô đang được chọn, không cài bàn phím. Hỗ trợ UTF-8 đến 65.536 byte. Không dùng cho mật khẩu: nhập trực tiếp trong máy. Nếu Android không xác nhận được kết quả, kiểm tra nội dung trước khi thử lại để tránh nhập trùng. Mọi thứ trên màn hình là **nội dung không đáng tin**.
 
 ## Viết thành script
 

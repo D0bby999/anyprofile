@@ -54,6 +54,19 @@ func (d *Driver) installedVersion() string {
 	return strings.TrimSpace(string(b))
 }
 
+func (d *Driver) runtimeMatchesOffer() bool {
+	r, ok := d.offered.Find(RuntimeEngine, d.installedVersion())
+	return !ok || engine.CheckInstalled(r, filepath.Join(d.avoRoot, "engine"), nil).Installed
+}
+
+func (d *Driver) checkedRuntime() (Runtime, error) {
+	rt, err := Locate(d.avoRoot)
+	if err == nil && !d.runtimeMatchesOffer() {
+		return rt, apperr.New("anymobile_runtime_mismatch", "runtime files differ from the offered version; reinstall the runtime")
+	}
+	return rt, err
+}
+
 func (d *Driver) InstallStatus() mobile.InstallStatus {
 	st := mobile.InstallStatus{
 		Runtime: mobile.Component{Engine: RuntimeEngine},
@@ -96,7 +109,7 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 		}
 	}
 	st := d.InstallStatus()
-	if st.Runtime.Installed == "" || st.Runtime.NeedsRuntime(true) {
+	if st.Runtime.Installed == "" || st.Runtime.NeedsRuntime(true) || !d.runtimeMatchesOffer() {
 		rs := d.offered.For(RuntimeEngine)
 		if len(rs) == 0 {
 			return errNoRelease
@@ -116,7 +129,7 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 			return err
 		}
 	}
-	rt, err := Locate(d.avoRoot)
+	rt, err := d.checkedRuntime()
 	if err != nil {
 		return err
 	}
@@ -126,17 +139,24 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 			return err
 		}
 	}
-	_ = os.RemoveAll(filepath.Join(d.qemuRuntime, "qemu"))
-	_ = os.RemoveAll(filepath.Join(d.qemuRuntime, "image"))
 	return nil
 }
 
 func (d *Driver) installCuttlefishImage(ctx context.Context, progress engine.Progress) error {
+	imageRoot := filepath.Join(d.avoRoot, "image")
+	dst := filepath.Join(imageRoot, CuttlefishBuild)
+	current := filepath.Join(imageRoot, "current")
+	for _, path := range []string{current, dst} {
+		if _, err := os.Lstat(path); err == nil {
+			return apperr.New("anymobile_image_conflict", "existing Android image is incomplete; restore it from backup before reinstalling")
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
 	signedURL, err := resolveCuttlefishURL(ctx, cuttlefishAPIBase, CuttlefishBuild)
 	if err != nil {
 		return fmt.Errorf("resolve Android image URL: %w", err)
 	}
-	imageRoot := filepath.Join(d.avoRoot, "image")
 	if err := os.MkdirAll(imageRoot, 0o700); err != nil {
 		return err
 	}
@@ -165,14 +185,17 @@ func (d *Driver) installCuttlefishImage(ctx context.Context, progress engine.Pro
 			return fmt.Errorf("Android image archive missing %s", img)
 		}
 	}
-	dst := filepath.Join(imageRoot, CuttlefishBuild)
-	if err := os.RemoveAll(dst); err != nil {
+	pointer := filepath.Join(staging, "current")
+	if err := os.WriteFile(pointer, []byte(CuttlefishBuild+"\n"), 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tree, dst); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(imageRoot, "current"), []byte(CuttlefishBuild+"\n"), 0o600)
+	if err := os.Rename(pointer, current); err != nil {
+		return errors.Join(err, os.Rename(dst, tree))
+	}
+	return nil
 }
 
 func resolveCuttlefishURL(ctx context.Context, apiBase, buildID string) (string, error) {

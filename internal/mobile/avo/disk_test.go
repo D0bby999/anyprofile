@@ -82,6 +82,24 @@ func TestCloneDeviceClonesDisksAndMarksReinit(t *testing.T) {
 	if got := readIdentityProp(filepath.Join(dstInst, "identity.prop"), "ro.build.fingerprint"); got != "test/fp" {
 		t.Fatalf("expected identity.prop copied to clone, got %q", got)
 	}
+	if _, _, err := d.CloneDevice(context.Background(), src, dst, false); err == nil {
+		t.Fatal("overwrote existing clone")
+	}
+	if got, err := os.ReadFile(filepath.Join(dstInst, cloneReinitMarker)); err != nil || string(got) != "full\n" {
+		t.Fatal("failed clone changed original destination")
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	other := mobile.Device{ID: "other"}
+	if _, _, err := d.CloneDevice(cancelled, src, other, false); err == nil || exists(d.instDir(other)) {
+		t.Fatal("cancelled clone left disks behind")
+	}
+	if err := os.Truncate(filepath.Join(srcInst, "userdata.img"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := d.CloneDevice(context.Background(), src, other, false); err == nil || exists(d.instDir(other)) {
+		t.Fatal("cloned corrupt source disks")
+	}
 }
 
 func TestPunchZeroHolesPreservesData(t *testing.T) {
@@ -167,6 +185,33 @@ func TestUnsparseImageInPlaceAndCleanup(t *testing.T) {
 	// Second call on already-raw file must be a fast no-op.
 	if err := unsparseImageInPlace(img); err != nil {
 		t.Fatalf("second unsparseImageInPlace: %v", err)
+	}
+}
+
+func TestRestoreFailureKeepsOriginalDisks(t *testing.T) {
+	d := New(t.TempDir(), t.TempDir(), nil)
+	dev := mobile.Device{ID: "restore"}
+	inst, backup := d.instDir(dev), t.TempDir()
+	if err := os.MkdirAll(inst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range instanceDisks {
+		for dir, value := range map[string]string{inst: "original", backup: "new"} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte(value), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Truncate(filepath.Join(backup, "frp.img"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Restore(context.Background(), dev, backup); err == nil {
+		t.Fatal("accepted a truncated backup")
+	}
+	for _, f := range instanceDisks {
+		if got, err := os.ReadFile(filepath.Join(inst, f)); err != nil || string(got) != "original" {
+			t.Fatalf("restore changed %s before validation: %v", f, err)
+		}
 	}
 }
 

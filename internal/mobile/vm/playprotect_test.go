@@ -54,13 +54,13 @@ func TestParsePlayProtectCompliance(t *testing.T) {
 	if got := ClassifyPlayProtectKind("certified", 1000, 1000+172800); got != "temporary" {
 		t.Fatalf("48h kind = %q", got)
 	}
-	if got := ClassifyPlayProtectKind("certified", 1000, 1000+771494); got != "permanent" {
+	if got := ClassifyPlayProtectKind("certified", 1000, 1000+771494); got != "temporary" {
 		t.Fatalf("9d kind = %q", got)
 	}
-	if got := ParsePlayProtectJSON(`{"status":"certified","gsfId":"123","issuedAt":1000,"expiresAt":800000}`); got == nil || got.Kind != "permanent" || got.RegistrationURL != PlayProtectUncertifiedURL {
+	if got := ParsePlayProtectJSON(`{"status":"certified","kind":"permanent","gsfId":"123","issuedAt":1000,"expiresAt":800000}`, 1001); got == nil || got.Kind != "temporary" || got.RegistrationURL != PlayProtectUncertifiedURL {
 		t.Fatalf("ParsePlayProtectJSON = %+v", got)
 	}
-	if ParsePlayProtectJSON("") != nil || ParsePlayProtectJSON("{bad") != nil {
+	if ParsePlayProtectJSON("", 1001) != nil || ParsePlayProtectJSON("{bad", 1001) != nil {
 		t.Fatal("ParsePlayProtectJSON accepted empty/invalid JSON")
 	}
 
@@ -69,6 +69,22 @@ func TestParsePlayProtectCompliance(t *testing.T) {
 	}
 	if _, _, ok := ParsePlayProtectCompliance([]byte("not-a-proto")); ok {
 		t.Fatal("garbage input unexpectedly succeeded")
+	}
+}
+
+func TestPlayProtectFreshness(t *testing.T) {
+	for _, status := range []string{"certified", "uncertified"} {
+		info := PlayProtectInfo{Status: status, GSFID: "123", IssuedAt: 100, ExpiresAt: 200, CheckedAt: 110}
+		if info.At(199).Status != status || info.At(99).Status != "unknown" || info.At(109).Status != "unknown" {
+			t.Fatalf("invalid time window for %s", status)
+		}
+		if got := info.At(200); got.Status != "unknown" || got.Kind != "expired" || got.GSFID != "123" || got.CheckedAt != 110 {
+			t.Fatalf("expiry: %+v", got)
+		}
+		info.ExpiresAt = 0
+		if info.At(150).Status != "unknown" {
+			t.Fatal("trusted a missing expiry")
+		}
 	}
 }
 

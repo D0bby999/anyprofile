@@ -245,12 +245,16 @@ func (l *leaseStore) recordStep(id string, in actRequest) {
 	if x == nil || !x.record || !recordable[strings.ToLower(in.Action)] {
 		return
 	}
+	x.steps = append(x.steps, recordedStep(in))
+}
+
+func recordedStep(in actRequest) actRequest {
 	in.Session = ""
 	if in.Secret {
 		in.Text = "{{SECRET}}"
+		in.Secret = false
 	}
-	in.Secret = false
-	x.steps = append(x.steps, in)
+	return in
 }
 
 func (l *leaseStore) setRecordKey(key, surface string) bool {
@@ -270,8 +274,7 @@ func (l *leaseStore) appendForOwner(owner string, step actRequest) {
 	defer l.mu.Unlock()
 	for _, x := range l.byKey {
 		if x.owner == owner && x.record {
-			step.Session = ""
-			x.steps = append(x.steps, step)
+			x.steps = append(x.steps, recordedStep(step))
 			return
 		}
 	}
