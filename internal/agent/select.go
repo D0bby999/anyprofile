@@ -31,6 +31,11 @@ func (b *Browser) SelectOption(ctx context.Context, id, ref, option string) (Tab
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}

@@ -63,6 +63,8 @@ type Server struct {
 	traceMu          sync.Mutex
 	leases           leaseStore
 	handoffs         handoffStore
+	openMu           sync.Mutex
+	profileOpenLocks map[string]*sync.Mutex
 	OnHandoff        func()
 }
 

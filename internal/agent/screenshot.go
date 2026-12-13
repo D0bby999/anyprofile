@@ -27,6 +27,11 @@ func (b *Browser) ScreenshotWithMeta(ctx context.Context, id string, annotate bo
 	if err != nil {
 		return nil, 0, 0, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return nil, 0, 0, err
 	}

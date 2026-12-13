@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -23,15 +24,71 @@ import (
 	"github.com/D0bby999/anyprofile/internal/cdppipe"
 )
 
-type pipe struct{ done chan struct{} }
+type pipe struct {
+	done    chan struct{}
+	mu      sync.Mutex
+	targets []map[string]string
+	seq     int
+}
 
-func (p *pipe) Call(_ context.Context, _, method string, params any) (json.RawMessage, error) {
+func (p *pipe) ensureTargets() {
+	if len(p.targets) == 0 {
+		p.targets = []map[string]string{
+			{"targetId": "T1234567890", "type": "page", "url": "https://shop.example/", "title": "Shop"},
+		}
+		p.seq = 1
+	}
+}
+
+func (p *pipe) Call(_ context.Context, session, method string, params any) (json.RawMessage, error) {
 	var out any = map[string]any{}
 	switch method {
 	case "Target.getTargets":
-		out = map[string]any{"targetInfos": []map[string]string{{"targetId": "T1234567890", "type": "page", "url": "https://shop.example/", "title": "Shop"}}}
+		p.mu.Lock()
+		p.ensureTargets()
+		cp := make([]map[string]string, len(p.targets))
+		for i, t := range p.targets {
+			m := map[string]string{}
+			for k, v := range t {
+				m[k] = v
+			}
+			cp[i] = m
+		}
+		p.mu.Unlock()
+		out = map[string]any{"targetInfos": cp}
+	case "Target.createTarget":
+		p.mu.Lock()
+		p.ensureTargets()
+		p.seq++
+		tid := fmt.Sprintf("T%d000000000", p.seq)
+		u := "about:blank"
+		if pm, ok := params.(map[string]any); ok {
+			if s, ok := pm["url"].(string); ok && s != "" {
+				u = s
+			}
+		}
+		p.targets = append(p.targets, map[string]string{"targetId": tid, "type": "page", "url": u, "title": "Tab " + tid[:8]})
+		p.mu.Unlock()
+		out = map[string]any{"targetId": tid}
+	case "Target.closeTarget":
+		if pm, ok := params.(map[string]any); ok {
+			if tid, ok := pm["targetId"].(string); ok {
+				p.mu.Lock()
+				for i, t := range p.targets {
+					if t["targetId"] == tid {
+						p.targets = append(p.targets[:i], p.targets[i+1:]...)
+						break
+					}
+				}
+				p.mu.Unlock()
+			}
+		}
 	case "Target.attachToTarget":
-		out = map[string]any{"sessionId": "S"}
+		tid := ""
+		if pm, ok := params.(map[string]any); ok {
+			tid, _ = pm["targetId"].(string)
+		}
+		out = map[string]any{"sessionId": "S_" + tid}
 	case "Page.getFrameTree":
 		out = map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "F", "loaderId": "L"}}}
 	case "Page.createIsolatedWorld":
@@ -40,7 +97,19 @@ func (p *pipe) Call(_ context.Context, _, method string, params any) (json.RawMe
 		expr := params.(map[string]any)["expression"].(string)
 		v := any("visible")
 		if strings.Contains(expr, "title") {
-			v = map[string]string{"url": "https://shop.example/", "title": "Shop"}
+			urlStr, titleStr := "https://shop.example/", "Shop"
+			if tid, ok := strings.CutPrefix(session, "S_"); ok {
+				p.mu.Lock()
+				p.ensureTargets()
+				for _, t := range p.targets {
+					if t["targetId"] == tid {
+						urlStr, titleStr = t["url"], t["title"]
+						break
+					}
+				}
+				p.mu.Unlock()
+			}
+			v = map[string]string{"url": urlStr, "title": titleStr}
 		}
 		out = map[string]any{"result": map[string]any{"value": v}}
 	case "Accessibility.getFullAXTree":
@@ -59,6 +128,8 @@ func (p *pipe) Subscribe(int) (<-chan cdppipe.Event, func()) {
 func (p *pipe) Done() <-chan struct{} { return p.done }
 
 func (f *fake) Pipe(id string) (agent.Conn, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, p := range f.profiles {
 		if p.ID == id && p.State == "running" && !f.adopted {
 			return f.pipe, true
@@ -241,10 +312,10 @@ func TestMCPLeaseAcrossSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer one.Close()
-	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(out, "T1234567 (current)") {
 		t.Fatalf("first open: %v %s", isErr, out)
 	}
-	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(out, "T1234567 (current)") {
 		t.Fatalf("same session reopen: %v %s", isErr, out)
 	}
 	two, err := connect(t, srv, rewrite{token: token})
@@ -252,11 +323,10 @@ func TestMCPLeaseAcrossSessions(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer two.Close()
-	if out, isErr := call(t, two, "open_profile", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "profile_busy") {
-		t.Fatalf("second session = %q (err %v), want profile_busy", out, isErr)
-	}
-	if out, isErr := call(t, two, "snapshot", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "profile_busy") {
-		t.Fatalf("foreign snapshot = %q (err %v), want profile_busy", out, isErr)
+
+	// Session two cannot steal session one's tab or close the profile before joining.
+	if out, isErr := call(t, two, "snapshot", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "tab_busy") {
+		t.Fatalf("foreign snapshot without own tab = %q (err %v), want tab_busy", out, isErr)
 	}
 	if out, isErr := call(t, two, "close_profile", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "profile_busy") {
 		t.Fatalf("foreign close_profile = %q (err %v), want profile_busy", out, isErr)
@@ -264,11 +334,118 @@ func TestMCPLeaseAcrossSessions(t *testing.T) {
 	if len(f.stopped) != 0 {
 		t.Fatalf("foreign close_profile stopped the profile before checking the lease: %v", f.stopped)
 	}
-	if out, isErr := call(t, one, "close_profile", map[string]any{"profile": "Kênh"}); isErr {
-		t.Fatalf("close: %v %s", isErr, out)
+
+	// Opening the same profile from session two allocates a separate isolated tab.
+	out, isErr := call(t, two, "open_profile", map[string]any{"profile": "Kênh"})
+	if isErr || !strings.Contains(out, "T2000000 (current)") || !strings.Contains(out, "T1234567 (held by another session)") {
+		t.Fatalf("second session open_profile = %q (err %v)", out, isErr)
 	}
-	if out, isErr := call(t, two, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
-		t.Fatalf("open after release: %v %s", isErr, out)
+	// Each session's default tab stays isolated.
+	if snap1, isErr := call(t, one, "snapshot", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(snap1, "https://shop.example/") {
+		t.Fatalf("session one snapshot = %q (err %v)", snap1, isErr)
+	}
+	if snap2, isErr := call(t, two, "snapshot", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(snap2, "about:blank") {
+		t.Fatalf("session two snapshot = %q (err %v)", snap2, isErr)
+	}
+	// Neither session can touch the other's tab explicitly.
+	if out, isErr := call(t, two, "snapshot", map[string]any{"profile": "Kênh", "tab": "T1234567"}); !isErr || !strings.Contains(out, "tab_busy") {
+		t.Fatalf("session two explicit foreign tab snapshot = %q (err %v), want tab_busy", out, isErr)
+	}
+	if out, isErr := call(t, two, "close_tab", map[string]any{"profile": "Kênh", "tab": "T1234567"}); !isErr || !strings.Contains(out, "tab_busy") {
+		t.Fatalf("session two close foreign tab = %q (err %v), want tab_busy", out, isErr)
+	}
+	if out, isErr := call(t, one, "snapshot", map[string]any{"profile": "Kênh", "tab": "T2000000"}); !isErr || !strings.Contains(out, "tab_busy") {
+		t.Fatalf("session one explicit foreign tab snapshot = %q (err %v), want tab_busy", out, isErr)
+	}
+
+	// Closing from session one keeps the browser running while session two holds it.
+	if out, isErr := call(t, one, "close_profile", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(out, "kept open") {
+		t.Fatalf("first close while shared = %q (err %v)", out, isErr)
+	}
+	if len(f.stopped) != 0 {
+		t.Fatalf("profile stopped while second session still active: %v", f.stopped)
+	}
+	// Closing from the last session stops the browser.
+	if out, isErr := call(t, two, "close_profile", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(out, "Closed") {
+		t.Fatalf("final close = %q (err %v)", out, isErr)
+	}
+	if len(f.stopped) != 1 {
+		t.Fatalf("stopped = %v, want 1", f.stopped)
+	}
+}
+
+func TestMCPConcurrentOpenAndHTTPLeaseConflict(t *testing.T) {
+	f, _, srv := mcpSetup(t)
+	one, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Close()
+	two, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer two.Close()
+
+	var wg sync.WaitGroup
+	outs := make([]string, 2)
+	errs := make([]bool, 2)
+	for i, cs := range []*mcp.ClientSession{one, two} {
+		wg.Add(1)
+		go func(idx int, s *mcp.ClientSession) {
+			defer wg.Done()
+			outs[idx], errs[idx] = call(t, s, "open_profile", map[string]any{"profile": "Kênh"})
+		}(i, cs)
+	}
+	wg.Wait()
+	if errs[0] || errs[1] {
+		t.Fatalf("concurrent open errors: %v %q | %v %q", errs[0], outs[0], errs[1], outs[1])
+	}
+	f.mu.Lock()
+	started := len(f.started)
+	f.mu.Unlock()
+	if started != 1 {
+		t.Fatalf("started %d times, want 1", started)
+	}
+	// Both sessions must hold distinct tabs (one has T1234567, the other T2000000).
+	c0 := strings.Contains(outs[0], "T1234567 (current)")
+	c1 := strings.Contains(outs[1], "T1234567 (current)")
+	if c0 == c1 {
+		t.Fatalf("sessions did not get distinct current tabs:\n0: %s\n1: %s", outs[0], outs[1])
+	}
+
+	// Exclusive HTTP session conflicts while MCP sessions hold the profile.
+	client := &http.Client{Transport: rewrite{token: token}}
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/sessions", strings.NewReader(`{"profile":"Kênh"}`))
+	req.Header.Set("Content-Type", "application/json")
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("HTTP session while MCP holds profile = %d, want 409", res.StatusCode)
+	}
+
+	// Release both MCP sessions, then create an HTTP session and verify MCP respects it.
+	if out, isErr := call(t, one, "close_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("close one: %s", out)
+	}
+	if out, isErr := call(t, two, "close_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("close two: %s", out)
+	}
+	req2, _ := http.NewRequest("POST", srv.URL+"/v1/sessions", strings.NewReader(`{"profile":"Kênh"}`))
+	req2.Header.Set("Content-Type", "application/json")
+	res2, err := client.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res2.Body.Close()
+	if res2.StatusCode != http.StatusCreated {
+		t.Fatalf("HTTP session after MCP release = %d, want 201", res2.StatusCode)
+	}
+	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "profile_busy") {
+		t.Fatalf("MCP open while HTTP holds exclusive lease = %q (err %v), want profile_busy", out, isErr)
 	}
 }
 

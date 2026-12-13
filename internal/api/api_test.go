@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/D0bby999/anyprofile/internal/agent"
@@ -17,6 +18,7 @@ import (
 )
 
 type fake struct {
+	mu       sync.Mutex
 	profiles []Profile
 	started  []string
 	devtools bool
@@ -27,7 +29,11 @@ type fake struct {
 	adopted  bool
 }
 
-func (f *fake) Profiles() ([]Profile, error) { return f.profiles, nil }
+func (f *fake) Profiles() ([]Profile, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]Profile(nil), f.profiles...), nil
+}
 func (f *fake) Start(_ context.Context, id string, devtools bool) error {
 	return f.start(id, devtools, false)
 }
@@ -35,6 +41,8 @@ func (f *fake) StartHeadless(_ context.Context, id string, devtools bool) error 
 	return f.start(id, devtools, true)
 }
 func (f *fake) start(id string, devtools, headless bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.startErr != nil {
 		return f.startErr
 	}
@@ -49,7 +57,17 @@ func (f *fake) start(id string, devtools, headless bool) error {
 	}
 	return nil
 }
-func (f *fake) Stop(id string) error { f.stopped = append(f.stopped, id); return nil }
+func (f *fake) Stop(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped = append(f.stopped, id)
+	for i := range f.profiles {
+		if f.profiles[i].ID == id {
+			f.profiles[i].State = "stopped"
+		}
+	}
+	return nil
+}
 
 const port, token = 51525, "s3cret-token"
 

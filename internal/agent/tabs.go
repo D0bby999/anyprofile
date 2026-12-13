@@ -82,6 +82,40 @@ func (b *Browser) Tabs(ctx context.Context) ([]Tab, error) {
 	return out, nil
 }
 
+func matchTarget(ps []targetInfo, id string) (string, error) {
+	if len(id) < 4 {
+		return "", apperr.New("agent_tab_not_found", "give at least 4 characters of the tab id; see list_tabs")
+	}
+	var pick string
+	for _, p := range ps {
+		if strings.HasPrefix(p.TargetID, id) {
+			if pick != "" {
+				return "", apperr.Newf("agent_tab_not_found", "tab id %q matches more than one tab; see list_tabs", id)
+			}
+			pick = p.TargetID
+		}
+	}
+	if pick == "" {
+		return "", apperr.Newf("agent_tab_not_found", "no tab %q; see list_tabs", id)
+	}
+	return pick, nil
+}
+
+func (b *Browser) ResolveTab(ctx context.Context, id string) (string, error) {
+	ps, err := b.pages(ctx)
+	if err != nil {
+		return "", err
+	}
+	if len(ps) == 0 {
+		return "", apperr.New("agent_no_tab", "the browser has no tab open; use open_tab")
+	}
+	pick, err := matchTarget(ps, id)
+	if err != nil {
+		return "", err
+	}
+	return short(pick), nil
+}
+
 func (b *Browser) tab(ctx context.Context, id string) (*tab, error) {
 	b.touch()
 	ps, err := b.pages(ctx)
@@ -94,19 +128,9 @@ func (b *Browser) tab(ctx context.Context, id string) (*tab, error) {
 	var pick string
 	switch {
 	case id != "":
-		if len(id) < 4 {
-			return nil, apperr.New("agent_tab_not_found", "give at least 4 characters of the tab id; see list_tabs")
-		}
-		for _, p := range ps {
-			if strings.HasPrefix(p.TargetID, id) {
-				if pick != "" {
-					return nil, apperr.Newf("agent_tab_not_found", "tab id %q matches more than one tab; see list_tabs", id)
-				}
-				pick = p.TargetID
-			}
-		}
-		if pick == "" {
-			return nil, apperr.Newf("agent_tab_not_found", "no tab %q; see list_tabs", id)
+		pick, err = matchTarget(ps, id)
+		if err != nil {
+			return nil, err
 		}
 	default:
 		b.mu.Lock()
@@ -206,6 +230,29 @@ func (b *Browser) activate(ctx context.Context, t *tab) error {
 	return nil
 }
 
+func (b *Browser) OpenBlankTab(ctx context.Context) (Tab, error) {
+	b.touch()
+	var r struct {
+		TargetID string `json:"targetId"`
+	}
+	after := func() {}
+	if b.hub != nil && b.hub.Behind != nil {
+		after = b.hub.Behind(b.profileID)
+	}
+	err := b.call(ctx, "", "Target.createTarget", map[string]any{"url": "about:blank", "background": true}, &r)
+	go after()
+	if err != nil {
+		return Tab{}, err
+	}
+	if r.TargetID == "" {
+		return Tab{}, apperr.New("agent_no_tab", "browser returned no target id for new tab")
+	}
+	if _, err := b.attach(ctx, r.TargetID); err != nil {
+		return Tab{}, err
+	}
+	return Tab{ID: short(r.TargetID), URL: "about:blank"}, nil
+}
+
 func (b *Browser) OpenTab(ctx context.Context, rawURL string) (Tab, error) {
 	b.touch()
 	if err := checkURL(rawURL); err != nil {
@@ -222,6 +269,9 @@ func (b *Browser) OpenTab(ctx context.Context, rawURL string) (Tab, error) {
 	go after()
 	if err != nil {
 		return Tab{}, err
+	}
+	if r.TargetID == "" {
+		return Tab{}, apperr.New("agent_no_tab", "browser returned no target id for new tab")
 	}
 	t, err := b.attach(ctx, r.TargetID)
 	if err != nil {

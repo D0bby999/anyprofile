@@ -145,6 +145,11 @@ func (b *Browser) UploadFile(ctx context.Context, id, ref string, files []string
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}

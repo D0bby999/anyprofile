@@ -25,9 +25,15 @@ type lease struct {
 }
 
 type leaseStore struct {
-	mu    sync.Mutex
-	byID  map[string]*lease
-	byKey map[string]*lease
+	mu           sync.Mutex
+	byID         map[string]*lease
+	byKey        map[string]*lease
+	profileHolds map[string]map[string]time.Time // profileID -> owner -> expires
+	currentTabs  map[string]map[string]string    // owner -> profileID -> tabID
+}
+
+func tabLeaseKey(profileID, tabID string) string {
+	return "tab:" + profileID + ":" + tabID
 }
 
 func (l *leaseStore) sweep(now time.Time) {
@@ -37,6 +43,22 @@ func (l *leaseStore) sweep(now time.Time) {
 			if l.byKey[x.key] == x {
 				delete(l.byKey, x.key)
 			}
+		}
+	}
+	for pid, holds := range l.profileHolds {
+		for owner, exp := range holds {
+			if now.After(exp) {
+				delete(holds, owner)
+				if m := l.currentTabs[owner]; m != nil {
+					delete(m, pid)
+					if len(m) == 0 {
+						delete(l.currentTabs, owner)
+					}
+				}
+			}
+		}
+		if len(holds) == 0 {
+			delete(l.profileHolds, pid)
 		}
 	}
 }
@@ -54,6 +76,9 @@ func (l *leaseStore) acquireFor(key, owner string, ttl time.Duration) (*lease, e
 	}
 	now := time.Now()
 	l.sweep(now)
+	if pid, ok := strings.CutPrefix(key, "profile:"); ok && owner == "" && len(l.profileHolds[pid]) > 0 {
+		return nil, apperr.New("profile_busy", "held by an active agent session").Safe()
+	}
 	if x := l.byKey[key]; x != nil {
 		if owner != "" && x.owner == owner {
 			x.expires = now.Add(ttl)
@@ -91,16 +116,258 @@ func (l *leaseStore) touch(id string) (*lease, error) {
 func (l *leaseStore) ownerOf(key string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	x := l.byKey[key]
-	if x == nil {
-		return ""
+	l.sweep(time.Now())
+	if x := l.byKey[key]; x != nil {
+		return x.owner
 	}
-	if time.Now().After(x.expires) {
+	if pid, ok := strings.CutPrefix(key, "profile:"); ok {
+		for owner := range l.profileHolds[pid] {
+			return owner
+		}
+	}
+	return ""
+}
+
+func (l *leaseStore) hasExclusiveProfileLease(profileID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sweep(time.Now())
+	return l.byKey["profile:"+profileID] != nil
+}
+
+func (l *leaseStore) holdProfile(profileID, owner string, ttl time.Duration) (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	l.sweep(now)
+	if l.byKey["profile:"+profileID] != nil {
+		return false, apperr.New("profile_busy", "held by another session").Safe()
+	}
+	if l.profileHolds == nil {
+		l.profileHolds = map[string]map[string]time.Time{}
+	}
+	holds := l.profileHolds[profileID]
+	if holds == nil {
+		holds = map[string]time.Time{}
+		l.profileHolds[profileID] = holds
+	}
+	_, had := holds[owner]
+	holds[owner] = now.Add(ttl)
+	return had, nil
+}
+
+func (l *leaseStore) profileHoldStatus(profileID, owner string) (isHolder bool, others int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sweep(time.Now())
+	for o := range l.profileHolds[profileID] {
+		if o == owner {
+			isHolder = true
+		} else {
+			others++
+		}
+	}
+	return isHolder, others
+}
+
+func (l *leaseStore) releaseProfileFor(profileID, owner string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if holds := l.profileHolds[profileID]; holds != nil {
+		delete(holds, owner)
+		if len(holds) == 0 {
+			delete(l.profileHolds, profileID)
+		}
+	}
+	if m := l.currentTabs[owner]; m != nil {
+		delete(m, profileID)
+		if len(m) == 0 {
+			delete(l.currentTabs, owner)
+		}
+	}
+	prefix := "tab:" + profileID + ":"
+	for id, x := range l.byID {
+		if x.owner == owner && strings.HasPrefix(x.key, prefix) {
+			delete(l.byID, id)
+			if l.byKey[x.key] == x {
+				delete(l.byKey, x.key)
+			}
+		}
+	}
+}
+
+func (l *leaseStore) releaseProfileMCP(profileID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if holds := l.profileHolds[profileID]; holds != nil {
+		for owner := range holds {
+			if strings.HasPrefix(owner, "mcp:") {
+				delete(holds, owner)
+				if m := l.currentTabs[owner]; m != nil {
+					delete(m, profileID)
+					if len(m) == 0 {
+						delete(l.currentTabs, owner)
+					}
+				}
+			}
+		}
+		if len(holds) == 0 {
+			delete(l.profileHolds, profileID)
+		}
+	}
+	prefix := "tab:" + profileID + ":"
+	for id, x := range l.byID {
+		if strings.HasPrefix(x.owner, "mcp:") && strings.HasPrefix(x.key, prefix) {
+			delete(l.byID, id)
+			if l.byKey[x.key] == x {
+				delete(l.byKey, x.key)
+			}
+		}
+	}
+}
+
+func (l *leaseStore) setTabLeaseLocked(profileID, tabID, owner string, now time.Time, ttl time.Duration) error {
+	if l.byID == nil {
+		l.byID = map[string]*lease{}
+		l.byKey = map[string]*lease{}
+	}
+	k := tabLeaseKey(profileID, tabID)
+	if x := l.byKey[k]; x != nil {
+		if x.owner != owner {
+			return apperr.Newf("tab_busy", "tab %q is held by another agent session", tabID).Safe()
+		}
+		x.expires = now.Add(ttl)
+	} else {
+		b := make([]byte, 6)
+		if _, err := rand.Read(b); err != nil {
+			return err
+		}
+		x := &lease{id: "t_" + hex.EncodeToString(b), key: k, owner: owner, expires: now.Add(ttl)}
+		l.byID[x.id] = x
+		l.byKey[k] = x
+	}
+	if l.profileHolds == nil {
+		l.profileHolds = map[string]map[string]time.Time{}
+	}
+	if l.profileHolds[profileID] == nil {
+		l.profileHolds[profileID] = map[string]time.Time{}
+	}
+	l.profileHolds[profileID][owner] = now.Add(ttl)
+	if l.currentTabs == nil {
+		l.currentTabs = map[string]map[string]string{}
+	}
+	if l.currentTabs[owner] == nil {
+		l.currentTabs[owner] = map[string]string{}
+	}
+	l.currentTabs[owner][profileID] = tabID
+	return nil
+}
+
+func (l *leaseStore) pruneProfileTabsLocked(profileID string, live map[string]bool) {
+	prefix := "tab:" + profileID + ":"
+	for id, x := range l.byID {
+		if tid, ok := strings.CutPrefix(x.key, prefix); ok && !live[tid] {
+			delete(l.byID, id)
+			if l.byKey[x.key] == x {
+				delete(l.byKey, x.key)
+			}
+		}
+	}
+	for owner, m := range l.currentTabs {
+		if tid := m[profileID]; tid != "" && !live[tid] {
+			delete(m, profileID)
+			if len(m) == 0 {
+				delete(l.currentTabs, owner)
+			}
+		}
+	}
+}
+
+func (l *leaseStore) claimTab(profileID, tabID, owner string, ttl time.Duration) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	l.sweep(now)
+	if l.byKey["profile:"+profileID] != nil {
+		return apperr.New("profile_busy", "held by another session").Safe()
+	}
+	return l.setTabLeaseLocked(profileID, tabID, owner, now, ttl)
+}
+
+func (l *leaseStore) assignTab(profileID, owner string, liveOrder []string, preferred string, ttl time.Duration) (string, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	l.sweep(now)
+	if l.byKey["profile:"+profileID] != nil {
+		return "", apperr.New("profile_busy", "held by another session").Safe()
+	}
+	live := make(map[string]bool, len(liveOrder))
+	for _, tid := range liveOrder {
+		live[tid] = true
+	}
+	l.pruneProfileTabsLocked(profileID, live)
+	if cur := l.currentTabs[owner][profileID]; cur != "" && live[cur] {
+		if x := l.byKey[tabLeaseKey(profileID, cur)]; x == nil || x.owner == owner {
+			return cur, l.setTabLeaseLocked(profileID, cur, owner, now, ttl)
+		}
+	}
+	for _, tid := range liveOrder {
+		if x := l.byKey[tabLeaseKey(profileID, tid)]; x != nil && x.owner == owner {
+			return tid, l.setTabLeaseLocked(profileID, tid, owner, now, ttl)
+		}
+	}
+	if preferred != "" && live[preferred] && l.byKey[tabLeaseKey(profileID, preferred)] == nil {
+		return preferred, l.setTabLeaseLocked(profileID, preferred, owner, now, ttl)
+	}
+	for _, tid := range liveOrder {
+		if l.byKey[tabLeaseKey(profileID, tid)] == nil {
+			return tid, l.setTabLeaseLocked(profileID, tid, owner, now, ttl)
+		}
+	}
+	return "", nil
+}
+
+func (l *leaseStore) releaseTab(profileID, tabID, owner string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	k := tabLeaseKey(profileID, tabID)
+	if x := l.byKey[k]; x != nil && x.owner == owner {
 		delete(l.byID, x.id)
-		delete(l.byKey, key)
-		return ""
+		delete(l.byKey, k)
 	}
-	return x.owner
+	if m := l.currentTabs[owner]; m != nil && m[profileID] == tabID {
+		delete(m, profileID)
+		prefix := "tab:" + profileID + ":"
+		for _, x := range l.byKey {
+			if x.owner == owner {
+				if tid, ok := strings.CutPrefix(x.key, prefix); ok {
+					m[profileID] = tid
+					break
+				}
+			}
+		}
+		if len(m) == 0 {
+			delete(l.currentTabs, owner)
+		}
+	}
+}
+
+func (l *leaseStore) currentTab(owner, profileID string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sweep(time.Now())
+	return l.currentTabs[owner][profileID]
+}
+
+func (l *leaseStore) tabOwner(profileID, tabID string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sweep(time.Now())
+	if x := l.byKey[tabLeaseKey(profileID, tabID)]; x != nil {
+		return x.owner
+	}
+	return ""
 }
 
 func (l *leaseStore) releaseFor(key, owner string) bool {
@@ -118,13 +385,38 @@ func (l *leaseStore) releaseFor(key, owner string) bool {
 func (l *leaseStore) releaseKey(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	x := l.byKey[key]
-	if x == nil {
-		return false
+	removed := false
+	if x := l.byKey[key]; x != nil {
+		delete(l.byID, x.id)
+		delete(l.byKey, key)
+		removed = true
 	}
-	delete(l.byID, x.id)
-	delete(l.byKey, key)
-	return true
+	if pid, ok := strings.CutPrefix(key, "profile:"); ok {
+		if _, had := l.profileHolds[pid]; had {
+			delete(l.profileHolds, pid)
+			removed = true
+		}
+		for owner, m := range l.currentTabs {
+			if _, had := m[pid]; had {
+				delete(m, pid)
+				if len(m) == 0 {
+					delete(l.currentTabs, owner)
+				}
+				removed = true
+			}
+		}
+		prefix := "tab:" + pid + ":"
+		for id, x := range l.byID {
+			if strings.HasPrefix(x.key, prefix) {
+				delete(l.byID, id)
+				if l.byKey[x.key] == x {
+					delete(l.byKey, x.key)
+				}
+				removed = true
+			}
+		}
+	}
+	return removed
 }
 
 func (l *leaseStore) releaseOwner(owner string) {
@@ -141,6 +433,13 @@ func (l *leaseStore) releaseOwner(owner string) {
 			}
 		}
 	}
+	for pid, holds := range l.profileHolds {
+		delete(holds, owner)
+		if len(holds) == 0 {
+			delete(l.profileHolds, pid)
+		}
+	}
+	delete(l.currentTabs, owner)
 }
 
 func (s *Server) ReleaseLease(key string) {

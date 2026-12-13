@@ -71,6 +71,11 @@ func (b *Browser) Click(ctx context.Context, id, ref string) (Tab, error) {
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
@@ -159,6 +164,11 @@ func (b *Browser) ClickAt(ctx context.Context, id string, x, y float64, button s
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
@@ -262,6 +272,11 @@ func (b *Browser) Type(ctx context.Context, id, ref, text string, replace, submi
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
@@ -364,6 +379,11 @@ func (b *Browser) PressKey(ctx context.Context, id, combo string) (Tab, error) {
 			return Tab{}, apperr.Newf("agent_bad_key", "unknown key %q", last)
 		}
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
@@ -379,6 +399,11 @@ func (b *Browser) Scroll(ctx context.Context, id, ref string, pages float64) (Ta
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}

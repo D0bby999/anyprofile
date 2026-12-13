@@ -373,3 +373,73 @@ func TestOpenTabCreatesBackgroundTarget(t *testing.T) {
 		t.Fatalf("Target.createTarget params = %v, want background=true", got)
 	}
 }
+
+func TestOpenBlankTabResolveAndForegroundSerialization(t *testing.T) {
+	f := newFake()
+	var (
+		mu       sync.Mutex
+		inFlight int
+		maxSeen  int
+	)
+	targets := []map[string]string{
+		{"targetId": "AAAA11110000", "type": "page", "url": "https://a.example/", "title": "A"},
+	}
+	f.handlers["Target.getTargets"] = func(_ string, _ map[string]any) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		cp := append([]map[string]string(nil), targets...)
+		return map[string]any{"targetInfos": cp}, nil
+	}
+	f.handlers["Target.createTarget"] = func(_ string, _ map[string]any) (any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		targets = append(targets, map[string]string{"targetId": "BBBB22220000", "type": "page", "url": "about:blank", "title": ""})
+		return map[string]any{"targetId": "BBBB22220000"}, nil
+	}
+	f.handlers["Input.dispatchKeyEvent"] = func(_ string, p map[string]any) (any, error) {
+		if p["type"] == "keyDown" || p["type"] == "rawKeyDown" {
+			mu.Lock()
+			inFlight++
+			if inFlight > maxSeen {
+				maxSeen = inFlight
+			}
+			mu.Unlock()
+			time.Sleep(30 * time.Millisecond)
+			mu.Lock()
+			inFlight--
+			mu.Unlock()
+		}
+		return map[string]any{}, nil
+	}
+	h := NewHub(time.Minute)
+	defer h.Close()
+	b := h.For("p1", f)
+
+	nt, err := b.OpenBlankTab(context.Background())
+	if err != nil || nt.ID != "BBBB2222" {
+		t.Fatalf("OpenBlankTab = %+v, err=%v", nt, err)
+	}
+	if id, err := b.ResolveTab(context.Background(), "AAAA"); err != nil || id != "AAAA1111" {
+		t.Fatalf("ResolveTab = %q, err=%v", id, err)
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 2)
+	for _, tid := range []string{"AAAA1111", "BBBB2222"} {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			if _, err := b.PressKey(context.Background(), id, "Enter"); err != nil {
+				errs <- err
+			}
+		}(tid)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("PressKey: %v", err)
+	}
+	if maxSeen != 1 {
+		t.Fatalf("max concurrent foreground inputs = %d, want 1", maxSeen)
+	}
+}

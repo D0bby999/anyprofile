@@ -12,6 +12,11 @@ func (b *Browser) Hover(ctx context.Context, id, ref string) (Tab, error) {
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
@@ -34,6 +39,11 @@ func (b *Browser) DoubleClick(ctx context.Context, id, ref string) (Tab, error) 
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
@@ -64,6 +74,11 @@ func (b *Browser) RightClick(ctx context.Context, id, ref string) (Tab, error) {
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}
@@ -92,6 +107,11 @@ func (b *Browser) Drag(ctx context.Context, id, fromRef, toRef string, x1, y1, x
 	if err != nil {
 		return Tab{}, err
 	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return Tab{}, err
+	}
+	defer unlock()
 	if err := b.activate(ctx, t); err != nil {
 		return Tab{}, err
 	}

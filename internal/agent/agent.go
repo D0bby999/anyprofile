@@ -48,6 +48,7 @@ type Browser struct {
 	current string
 	lastUse time.Time
 	active  bool
+	fg      chan struct{}
 }
 
 type tab struct {
@@ -73,7 +74,7 @@ func (h *Hub) For(profileID string, c Conn) *Browser {
 		h.mu.Unlock()
 		return b
 	}
-	b = &Browser{hub: h, profileID: profileID, conn: c, tabs: map[string]*tab{}}
+	b = &Browser{hub: h, profileID: profileID, conn: c, tabs: map[string]*tab{}, fg: make(chan struct{}, 1)}
 	h.browsers[profileID] = b
 	h.mu.Unlock()
 	events, cancel := c.Subscribe(1024)
@@ -132,6 +133,22 @@ func (h *Hub) reap() {
 func (h *Hub) report(profileID string, active bool) {
 	if h.OnActive != nil {
 		h.OnActive(profileID, active)
+	}
+}
+
+// lockForeground serializes tab activation and input/capture across concurrent sessions on one browser.
+func (b *Browser) lockForeground(ctx context.Context) (func(), error) {
+	b.mu.Lock()
+	if b.fg == nil {
+		b.fg = make(chan struct{}, 1)
+	}
+	fg := b.fg
+	b.mu.Unlock()
+	select {
+	case fg <- struct{}{}:
+		return func() { <-fg }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
 }
 
