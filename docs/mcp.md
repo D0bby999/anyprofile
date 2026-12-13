@@ -188,9 +188,14 @@ dán khối `[mcp_servers.anyprofile]` xuống cuối file là đủ.
 
 ## Phiên và khoá
 
-Mỗi phiên MCP giữ profile/device khi `open_profile`/`open_device`. Agent khác gọi tool trên cùng profile nhận
-`profile_busy` (device: `device_busy`) cho tới khi phiên đầu `close_*` hoặc hết hạn. Vì một phiên giữ cả profile,
-các tab bên trong cũng thuộc phiên đó; không có tranh tab giữa hai agent.
+- **Profile trình duyệt:** nhiều phiên MCP có thể cùng mở và điều khiển chung một profile trên **các tab tách biệt**.
+  Khi phiên thứ hai gọi `open_profile` trên profile đang mở, AnyProfile cấp cho nó một tab trống riêng (hoặc tab chưa có
+  phiên nào giữ) và lưu tab mặc định riêng theo từng phiên. Thao tác trên tab đang thuộc phiên khác trả `tab_busy`.
+  Khi một phiên gọi `close_profile`, trình duyệt chỉ đóng hẳn khi không còn phiên MCP nào khác đang giữ profile đó
+  (phiên ngoài chưa tham gia gọi `close_profile` vẫn nhận `profile_busy`). Các lệnh tương tác cần active tab
+  (`click`, `type`, `screenshot`, ...) được xếp tuần tự trên từng browser để các tab không giật focus của nhau.
+- **Thiết bị mobile / APK:** vẫn khoá độc quyền theo phiên (`device_busy`, `apk_busy`) cho tới khi phiên đầu `close_*`
+  hoặc hết hạn.
 
 ## Tool
 
