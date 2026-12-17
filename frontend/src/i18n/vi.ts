@@ -802,6 +802,8 @@ export const vi: Messages = {
     mcpHint: 'Claude Code và các agent khác mở được profile và làm việc trong trình duyệt của nó: đọc trang, bấm, gõ, xem request mạng. Agent đi qua AnyProfile tới trình duyệt nên không cổng DevTools nào được mở. Trang web có thể tìm cách lừa agent: hãy để mắt tới việc nó làm.',
     agentsManage: 'Cho agent tạo và sửa profile',
     agentsManageHint: 'Agent thêm được profile, gán proxy, xếp folder và tag, bật extension, và đọc trạng thái app. Xoá vào thùng rác phải xác nhận; xoá hẳn phải gõ đúng tên profile. Tắt mục này thì agent chỉ mở và điều khiển profile như trước.',
+    agentMuteAudio: 'Tắt âm thanh ở chế độ Agent',
+    agentMuteAudioHint: 'Mở profile trình duyệt ở chế độ Agent không phát âm thanh. Áp dụng từ lần mở Agent mode tiếp theo; chuyển sang chế độ thường sẽ có tiếng lại.',
   },
   agent: { label: 'Agent', title: 'Một AI agent đang làm việc trong profile này' },
   mode: {

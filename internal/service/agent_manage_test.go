@@ -129,3 +129,22 @@ func TestAgentManageSetting(t *testing.T) {
 		t.Fatal("turning it off did not persist")
 	}
 }
+
+func TestAgentMuteAudioSetting(t *testing.T) {
+	s, _ := newService(t)
+	if !s.APISettings().AgentMuteAudio {
+		t.Fatal("agent audio mute must default to on")
+	}
+	if err := s.SetAPISettings(APISettings{Enabled: false, Port: DefaultAPIPort, AgentMuteAudio: false}); err != nil {
+		t.Fatal(err)
+	}
+	if s.APISettings().AgentMuteAudio {
+		t.Fatal("turning audio mute off did not persist")
+	}
+	if err := s.SetAPISettings(APISettings{Enabled: false, Port: DefaultAPIPort, AgentMuteAudio: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !s.APISettings().AgentMuteAudio {
+		t.Fatal("turning audio mute back on did not persist")
+	}
+}

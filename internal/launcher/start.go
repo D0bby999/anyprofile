@@ -106,7 +106,8 @@ func (l *Launcher) start(ctx context.Context, p *proc) error {
 	spec.Args = append(spec.Args, l.TestArgs...)
 	if p.headless {
 		base, _ := l.st.FingerprintBaseline(prof.ID)
-		spec.Args = applyHeadlessArgs(spec.Args, l.Screen, baselineScreen(base))
+		muteAudio, _ := l.st.GetSetting(store.SettingAgentMuteAudio)
+		spec.Args = applyHeadlessArgs(spec.Args, l.Screen, baselineScreen(base), muteAudio != "0")
 	}
 	if !p.headless && prof.LastOpenAt == "" && l.Screen != nil {
 		if area, ok := l.Screen(); ok {
@@ -303,12 +304,15 @@ func (l *Launcher) keepBehind(pid, front int, d time.Duration, epoch int64, done
 	}
 }
 
-func applyHeadlessArgs(args []string, screen func() (Rect, bool), profileScreen Rect) []string {
+func applyHeadlessArgs(args []string, screen func() (Rect, bool), profileScreen Rect, muteAudio bool) []string {
 	hasPrefix := func(prefix string) bool {
 		return slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, prefix) })
 	}
 	if !hasPrefix("--headless") {
 		args = append(args, "--headless=new")
+	}
+	if muteAudio && !hasPrefix("--mute-audio") {
+		args = append(args, "--mute-audio")
 	}
 	if !hasPrefix("--window-size") {
 		w, h := 1280, 720

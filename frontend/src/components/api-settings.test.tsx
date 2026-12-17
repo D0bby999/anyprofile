@@ -6,8 +6,8 @@ import { t } from '../i18n'
 import { ConfirmProvider } from './confirm'
 import { ToastProvider } from './toast'
 
-let status = { enabled: false, port: 51525, running: false, error: '', agentManage: false }
-const setAPISettings = vi.fn(async (s: { enabled: boolean; port: number; agentManage: boolean }) => { status = { ...status, ...s, running: s.enabled }; return status })
+let status = { enabled: false, port: 51525, running: false, error: '', agentManage: false, agentMuteAudio: true }
+const setAPISettings = vi.fn(async (s: { enabled: boolean; port: number; agentManage: boolean; agentMuteAudio: boolean }) => { status = { ...status, ...s, running: s.enabled }; return status })
 const copyAPIToken = vi.fn().mockResolvedValue(undefined)
 const newAPIToken = vi.fn().mockResolvedValue(undefined)
 const copyMCPSetup = vi.fn((_: string) => Promise.resolve())
@@ -16,7 +16,7 @@ vi.mock('../api', async (orig) => ({
   ...(await orig<typeof import('../api')>()),
   Api: {
     APIStatus: () => Promise.resolve(status),
-    SetAPISettings: (s: { enabled: boolean; port: number; agentManage: boolean }) => setAPISettings(s),
+    SetAPISettings: (s: { enabled: boolean; port: number; agentManage: boolean; agentMuteAudio: boolean }) => setAPISettings(s),
     CopyAPIToken: () => copyAPIToken(),
     NewAPIToken: () => newAPIToken(),
     CopyMCPSetup: (c: string) => copyMCPSetup(c),
@@ -26,7 +26,7 @@ vi.mock('../api', async (orig) => ({
 const { APISettings } = await import('./api-settings')
 const view = () => render(<ConfirmProvider><ToastProvider><APISettings /></ToastProvider></ConfirmProvider>)
 
-afterEach(() => { cleanup(); vi.clearAllMocks(); localStorage.clear(); status = { enabled: false, port: 51525, running: false, error: '', agentManage: false } })
+afterEach(() => { cleanup(); vi.clearAllMocks(); localStorage.clear(); status = { enabled: false, port: 51525, running: false, error: '', agentManage: false, agentMuteAudio: true } })
 
 describe('APISettings', () => {
   it('turns the API on and says where it listens', async () => {
@@ -78,6 +78,16 @@ describe('APISettings', () => {
     fireEvent.click(on)
     await waitFor(() => expect(setAPISettings).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true, agentManage: true })))
     expect(((await screen.findByRole('checkbox', { name: t.api.agentsManage })) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('toggles Agent-mode audio mute even when API is off', async () => {
+    view()
+    const mute = (await screen.findByRole('checkbox', { name: t.api.agentMuteAudio })) as HTMLInputElement
+    expect(mute.disabled).toBe(false)
+    expect(mute.checked).toBe(true)
+    fireEvent.click(mute)
+    await waitFor(() => expect(setAPISettings).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: false, agentMuteAudio: false })))
+    expect(((await screen.findByRole('checkbox', { name: t.api.agentMuteAudio })) as HTMLInputElement).checked).toBe(false)
   })
 
   it('explains a busy port', async () => {

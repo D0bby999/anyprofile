@@ -183,6 +183,7 @@ export namespace main {
 	    enabled: boolean;
 	    port: number;
 	    agentManage: boolean;
+	    agentMuteAudio: boolean;
 	    running: boolean;
 	    error: string;
 	
@@ -195,6 +196,7 @@ export namespace main {
 	        this.enabled = source["enabled"];
 	        this.port = source["port"];
 	        this.agentManage = source["agentManage"];
+	        this.agentMuteAudio = source["agentMuteAudio"];
 	        this.running = source["running"];
 	        this.error = source["error"];
 	    }
@@ -499,6 +501,7 @@ export namespace service {
 	    enabled: boolean;
 	    port: number;
 	    agentManage: boolean;
+	    agentMuteAudio: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new APISettings(source);
@@ -509,6 +512,7 @@ export namespace service {
 	        this.enabled = source["enabled"];
 	        this.port = source["port"];
 	        this.agentManage = source["agentManage"];
+	        this.agentMuteAudio = source["agentMuteAudio"];
 	    }
 	}
 	export class APKAccountRow {

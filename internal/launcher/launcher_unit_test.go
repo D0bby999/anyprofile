@@ -195,9 +195,12 @@ func TestStartHeadlessClampsStartURLsAndSkipsBehind(t *testing.T) {
 
 func TestApplyHeadlessArgsSetsWindowSizeAndMacRetinaDPR(t *testing.T) {
 	largeMonitor := func() (Rect, bool) { return Rect{W: 1920, H: 1083}, true }
-	args := applyHeadlessArgs(nil, largeMonitor, Rect{W: 1512, H: 982})
+	args := applyHeadlessArgs(nil, largeMonitor, Rect{W: 1512, H: 982}, true)
 	if !slices.Contains(args, "--headless=new") {
 		t.Fatalf("missing --headless=new in %v", args)
+	}
+	if !slices.Contains(args, "--mute-audio") {
+		t.Fatalf("missing --mute-audio when muteAudio=true in %v", args)
 	}
 	if !slices.Contains(args, "--window-size=1280,800") {
 		t.Fatalf("expected 1280,800 capped within profile screen in %v", args)
@@ -205,15 +208,19 @@ func TestApplyHeadlessArgsSetsWindowSizeAndMacRetinaDPR(t *testing.T) {
 	if runtime.GOOS == "darwin" && !slices.Contains(args, "--force-device-scale-factor=2") {
 		t.Fatalf("missing macOS Retina scale factor in %v", args)
 	}
-	small := applyHeadlessArgs(nil, largeMonitor, Rect{W: 1024, H: 768})
+	unmuted := applyHeadlessArgs(nil, largeMonitor, Rect{W: 1512, H: 982}, false)
+	if slices.Contains(unmuted, "--mute-audio") {
+		t.Fatalf("unexpected --mute-audio when muteAudio=false in %v", unmuted)
+	}
+	small := applyHeadlessArgs(nil, largeMonitor, Rect{W: 1024, H: 768}, true)
 	if !slices.Contains(small, "--window-size=1024,768") {
 		t.Fatalf("expected 1024,768 clamped to profile screen in %v", small)
 	}
-	fallback := applyHeadlessArgs([]string{"--headless=new"}, largeMonitor, Rect{})
+	fallback := applyHeadlessArgs([]string{"--headless=new"}, largeMonitor, Rect{}, true)
 	if !slices.Contains(fallback, "--window-size=1280,720") {
 		t.Fatalf("missing safe fallback --window-size=1280,720 in %v", fallback)
 	}
-	corrupt := applyHeadlessArgs(nil, nil, Rect{W: 400, H: 300})
+	corrupt := applyHeadlessArgs(nil, nil, Rect{W: 400, H: 300}, true)
 	if !slices.Contains(corrupt, "--window-size=1280,720") {
 		t.Fatalf("corrupted 400x300 baseline should fall back to 1280,720 in %v", corrupt)
 	}

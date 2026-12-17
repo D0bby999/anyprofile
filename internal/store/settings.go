@@ -10,6 +10,8 @@ const SettingProfileOrder = "profile_order"
 
 const SettingMaxConcurrentLaunches = "max_concurrent_launches"
 
+const SettingAgentMuteAudio = "agent_mute_audio"
+
 func (s *Store) GetSetting(key string) (string, error) {
 	var v string
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&v)

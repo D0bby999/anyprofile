@@ -536,7 +536,7 @@ Highlights:
   CompleteHandoff: async () => {},
   CancelHandoff: async () => {},
   ListExtensions: async () => [],
-  APIStatus: async () => ({ enabled: false, port: 0, running: false }),
+  APIStatus: async () => ({ enabled: false, port: 0, running: false, agentManage: false, agentMuteAudio: true }),
   Storage: async () => ({
     profilesBytes: 3.9 * 1024 * 1024 * 1024,
     snapshotsBytes: 798 * 1024 * 1024,

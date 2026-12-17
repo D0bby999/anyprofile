@@ -801,6 +801,8 @@ export const en = {
     mcpHint: 'Claude Code and other agents can open profiles and work in their browsers: read pages, click, type, see network requests. They reach the browser through AnyProfile, so no DevTools port opens. A web page can try to trick an agent: watch what it does.',
     agentsManage: 'Let agents create and change profiles',
     agentsManageHint: 'Agents can add profiles, assign proxies, file them in folders and tags, turn extensions on, and read the app status. Moving one to the trash needs confirmation; deleting it for good needs its exact name. With this off, agents only open and drive profiles, as before.',
+    agentMuteAudio: 'Mute audio in Agent mode',
+    agentMuteAudioHint: 'Launches Agent-mode browser profiles with audio muted. Takes effect the next time a profile opens in Agent mode; switching to normal mode restores sound.',
   },
   agent: { label: 'Agent', title: 'An AI agent is working in this profile' },
   mode: {

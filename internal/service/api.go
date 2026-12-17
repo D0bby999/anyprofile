@@ -18,13 +18,14 @@ import (
 const DefaultAPIPort = 51525
 
 type APISettings struct {
-	Enabled     bool `json:"enabled"`
-	Port        int  `json:"port"`
-	AgentManage bool `json:"agentManage"`
+	Enabled        bool `json:"enabled"`
+	Port           int  `json:"port"`
+	AgentManage    bool `json:"agentManage"`
+	AgentMuteAudio bool `json:"agentMuteAudio"`
 }
 
 func (s *Service) APISettings() APISettings {
-	a := APISettings{Port: DefaultAPIPort}
+	a := APISettings{Port: DefaultAPIPort, AgentMuteAudio: true}
 	if v, _ := s.Store.GetSetting("api_enabled"); v == "1" {
 		a.Enabled = true
 	}
@@ -35,6 +36,9 @@ func (s *Service) APISettings() APISettings {
 	}
 	if v, _ := s.Store.GetSetting("agent_manage"); v == "1" {
 		a.AgentManage = true
+	}
+	if v, _ := s.Store.GetSetting(store.SettingAgentMuteAudio); v == "0" {
+		a.AgentMuteAudio = false
 	}
 	return a
 }
@@ -63,6 +67,13 @@ func (s *Service) SetAPISettings(a APISettings) error {
 		manage = "1"
 	}
 	if err := s.Store.SetSetting("agent_manage", manage); err != nil {
+		return err
+	}
+	muteAudio := "0"
+	if a.AgentMuteAudio {
+		muteAudio = "1"
+	}
+	if err := s.Store.SetSetting(store.SettingAgentMuteAudio, muteAudio); err != nil {
 		return err
 	}
 	s.notify("settings")
