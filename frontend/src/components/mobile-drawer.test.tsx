@@ -10,7 +10,7 @@ vi.mock('./confirm', () => ({ useConfirm: () => vi.fn() }))
 vi.mock('./toast', () => ({ useToast: () => ({}) }))
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof import('../api')>()),
-  Api: { MobilePlayProtectInfo: vi.fn().mockResolvedValue({ status: 'certified', kind: 'temporary' }), VerifyMobilePlayProtect: vi.fn() },
+  Api: { MobilePlayProtectInfo: vi.fn().mockResolvedValue({ status: 'certified', kind: 'temporary', gsfId: '3973010707504829608' }), VerifyMobilePlayProtect: vi.fn() },
 }))
 
 it('does not recheck Play Protect when the mobile list reloads the cache', async () => {
@@ -35,7 +35,10 @@ it('does not recheck Play Protect when the mobile list reloads the cache', async
   await waitFor(() => expect(Api.MobilePlayProtectInfo).toHaveBeenLastCalledWith('two'))
   await act(async () => finish(vm.PlayProtectInfo.createFrom({ status: 'uncertified' })))
   expect(ui.queryByText(t.mobile.playProtectUncertified)).toBeNull()
-  expect(ui.getByText(t.mobile.playProtectCertified)).toBeTruthy()
+  const chip = ui.getByText(t.mobile.playProtectCertified)
+  expect(chip).toBeTruthy()
+  expect(chip.classList.contains('ok')).toBe(false)
+  expect(ui.getByText(t.mobile.playProtectCopyAndOpen)).toBeTruthy()
   ui.rerender(drawer('two', 'stopped', 101))
   await waitFor(() => expect(ui.getByText(t.mobile.playProtectExpired)).toBeTruthy())
   expect(ui.queryByText(t.mobile.playProtectCertified)).toBeNull()

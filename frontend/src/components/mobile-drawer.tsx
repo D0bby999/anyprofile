@@ -352,7 +352,7 @@ export function MobileDrawer({
                   ) : ppInfo?.kind === 'expired' ? (
                     <span className="chip">{t.mobile.playProtectExpired}</span>
                   ) : ppInfo?.status === 'certified' ? (
-                    <span className="chip ok"><span className="dot" />{t.mobile.playProtectCertified}</span>
+                    <span className="chip">{t.mobile.playProtectCertified}</span>
                   ) : ppInfo?.status === 'uncertified' ? (
                     <span className="chip warn"><span className="dot" />{t.mobile.playProtectUncertified}</span>
                   ) : (
@@ -377,12 +377,12 @@ export function MobileDrawer({
                     {!!ppInfo.checkedAt && <>{!running && ' · '}{t.mobile.playProtectChecked}: {new Date(ppInfo.checkedAt * 1000).toLocaleString()}</>}
                   </span>
                 )}
-                {ppInfo?.status === 'uncertified' && ppInfo.gsfId && (
+                {ppInfo?.gsfId && (
                   <span className="hint" style={{ display: 'block', marginTop: 6 }}>{t.mobile.playProtectRegisterHint}</span>
                 )}
                 <div className="row" style={{ marginTop: 8, flexWrap: 'wrap' }}>
-                  {ppInfo?.status === 'uncertified' && ppInfo.gsfId && (
-                    <button type="button" className="btn sm primary" disabled={isBusy} onClick={copyAndOpenRegister}>
+                  {ppInfo?.gsfId && (
+                    <button type="button" className={ppInfo.status === 'uncertified' ? 'btn sm primary' : 'btn sm'} disabled={isBusy} onClick={copyAndOpenRegister}>
                       <Icon name={ppCopied ? 'check' : 'external'} className="icon sm" />{t.mobile.playProtectCopyAndOpen}
                     </button>
                   )}
