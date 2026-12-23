@@ -16,6 +16,8 @@ const propDir = "/dev/__properties__"
 var sealTargets = map[string]string{
 	"ro.boot.verifiedbootstate":   "green",
 	"ro.boot.vbmeta.device_state": "locked",
+	"ro.boot.flash.locked":        "1",
+	"ro.boot.serialconsole":       "0",
 	// Do not seal ro.debuggable=0: adbd forces interactive RSA auth prompts when ro.debuggable=0.
 	"ro.oem_unlock_supported": "0",
 }
