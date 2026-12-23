@@ -24,15 +24,17 @@ on:
 jobs:
   windows-whpx:
     runs-on: windows-latest
+    env:
+      PRO_REPO_TOKEN: ${{ secrets.PRO_REPO_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Checkout private Pro VMM (when PRO_REPO_TOKEN is configured)
-        if: ${{ secrets.PRO_REPO_TOKEN != '' }}
+        if: env.PRO_REPO_TOKEN != ''
         uses: actions/checkout@v4
         with:
           repository: D0bby999/anyprofile-pro
-          token: ${{ secrets.PRO_REPO_TOKEN }}
+          token: ${{ env.PRO_REPO_TOKEN }}
           path: pro
 
       - uses: dtolnay/rust-toolchain@stable
