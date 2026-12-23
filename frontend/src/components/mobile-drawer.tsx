@@ -390,6 +390,11 @@ export function MobileDrawer({
                     <Icon name="refresh" className={ppVerifying ? 'icon sm spin' : 'icon sm'} />
                     {ppVerifying ? t.mobile.playProtectVerifying : t.mobile.playProtectVerify}
                   </button>
+                  {onFixPlayProtect && (
+                    <button type="button" className="btn sm" disabled={!running || isBusy || ppLoading || ppVerifying} onClick={refreshPlayProtect} title={t.mobile.clearPlayStoreCacheTip}>
+                      <Icon name="refresh" className="icon sm" />{t.mobile.clearPlayStoreCache}
+                    </button>
+                  )}
                   {!running && <span className="hint">{t.mobile.playProtectNeedOpen}</span>}
                 </div>
               </section>

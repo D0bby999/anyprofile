@@ -14,8 +14,8 @@ const (
 	ComplianceStatusUncertified uint64 = 1
 	ComplianceStatusCertified   uint64 = 2
 
-	// Non-destructive compliance cache refresh: preserves Google accounts and GSF ID.
-	PlayProtectRefreshScript = `am force-stop com.android.vending; am force-stop com.google.android.gms; rm -f /data/data/com.google.android.gms/files/gmscompliance/shared/cache.pb /data/data/com.android.vending/cache/gmscompliance.pb; am broadcast -a android.server.checkin.CHECKIN >/dev/null 2>&1 || true`
+	// Non-destructive compliance & Play Store cache refresh: preserves Google accounts and GSF ID.
+	PlayProtectRefreshScript = `am force-stop com.android.vending; am force-stop com.google.android.gms; rm -f /data/data/com.google.android.gms/files/gmscompliance/shared/cache.pb /data/data/com.android.vending/cache/gmscompliance.pb; rm -rf /data/data/com.android.vending/cache/* /data/data/com.android.vending/code_cache/*; am broadcast -a android.server.checkin.CHECKIN >/dev/null 2>&1 || true`
 )
 
 type PlayProtectInfo struct {

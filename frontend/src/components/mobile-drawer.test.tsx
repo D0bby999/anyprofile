@@ -15,11 +15,13 @@ vi.mock('../api', async (orig) => ({
 
 it('does not recheck Play Protect when the mobile list reloads the cache', async () => {
   const noop = () => {}
+  const onFixPlayProtect = vi.fn()
   const drawer = (id: string, state = 'running', expiresAt = 0) => <MobileDrawer
     row={service.MobileRow.createFrom({ id, name: 'Phone', state, driver: 'vm', withGms: true,
       preset: 'balanced', ramMb: 2048, cpus: 2, tags: [], notes: '', playProtect: { status: 'certified', kind: 'temporary', expiresAt, checkedAt: 100 } })}
     proxies={[]} knownTags={[]} onClose={noop} onStart={noop} onStop={noop} onShow={noop} onView={noop}
     onScreenshot={noop} onRecord={noop} onTop={noop} onBackup={noop} onRestore={noop} onTrash={noop}
+    onFixPlayProtect={onFixPlayProtect}
     onInstallAurora={noop} onInstallApps={noop} />
   const ui = render(drawer('one'))
   await waitFor(() => expect(Api.MobilePlayProtectInfo).toHaveBeenCalledTimes(1))
@@ -39,6 +41,10 @@ it('does not recheck Play Protect when the mobile list reloads the cache', async
   expect(chip).toBeTruthy()
   expect(chip.classList.contains('ok')).toBe(false)
   expect(ui.getByText(t.mobile.playProtectCopyAndOpen)).toBeTruthy()
+  const clearCache = ui.getByText(t.mobile.clearPlayStoreCache).closest('button')!
+  expect(clearCache.disabled).toBe(false)
+  fireEvent.click(clearCache)
+  expect(onFixPlayProtect).toHaveBeenCalledWith('two')
   ui.rerender(drawer('two', 'stopped', 101))
   await waitFor(() => expect(ui.getByText(t.mobile.playProtectExpired)).toBeTruthy())
   expect(ui.queryByText(t.mobile.playProtectCertified)).toBeNull()

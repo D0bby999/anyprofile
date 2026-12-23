@@ -101,7 +101,7 @@ func TestPlayProtectRefreshScriptNonDestructive(t *testing.T) {
 			t.Fatalf("PlayProtectRefreshScript missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"pm clear", "checkin_id_token", "accounts_ce.db", "accounts_de.db"} {
+	for _, forbid := range []string{"pm clear", "checkin_id_token", "accounts_ce.db", "accounts_de.db", "com.google.android.gsf"} {
 		if strings.Contains(PlayProtectRefreshScript, forbid) {
 			t.Fatalf("PlayProtectRefreshScript must NOT contain destructive %q", forbid)
 		}

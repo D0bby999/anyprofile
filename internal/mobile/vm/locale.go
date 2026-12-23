@@ -29,10 +29,15 @@ func localeScript(tz, locale string, pkgs []string) (string, error) {
 		if !mobile.ValidLocale(locale) {
 			return "", fmt.Errorf("bad locale %q", locale)
 		}
+		var appCmds []string
 		for _, p := range pkgs {
 			if mobile.ValidPackage(p) {
-				cmds = append(cmds, "cmd locale set-app-locales "+p+" --locales "+locale)
+				appCmds = append(appCmds, "cmd locale set-app-locales "+p+" --locales "+locale)
 			}
+		}
+		if len(appCmds) > 0 {
+			// Per-app `cmd locale` service exists from Android 13 (API 33) onward.
+			cmds = append(cmds, `if [ "$(getprop ro.build.version.sdk 0)" -ge 33 ] 2>/dev/null; then `+strings.Join(appCmds, "; ")+"; fi")
 		}
 	}
 	return strings.Join(cmds, "; "), nil
