@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"runtime"
 	"strings"
 
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
@@ -85,6 +86,15 @@ func ApplyLocale(ctx context.Context, a adb.Client, tz, locale string) error {
 
 func ValidPropValue(v string) bool { return validPropValue(v) }
 
+func defaultMindTheGappsForArch(goarch string) (name, rawURL, sha string, err error) {
+	switch goarch {
+	case "arm64":
+		return mindTheGappsName, mindTheGappsURL, mindTheGappsSHA, nil
+	default:
+		return "", "", "", fmt.Errorf("no default Android 17 MindTheGapps package is available for %s; set ANYPROFILE_MOBILE_GAPPS_URL and ANYPROFILE_MOBILE_GAPPS_SHA256 or use Aurora Store", goarch)
+	}
+}
+
 func FetchMindTheGapps(ctx context.Context, cacheDir string) (string, error) {
 	if rawURL := strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_GAPPS_URL")); rawURL != "" {
 		u, err := url.Parse(rawURL)
@@ -101,5 +111,9 @@ func FetchMindTheGapps(ctx context.Context, cacheDir string) (string, error) {
 		}
 		return adb.FetchAPK(ctx, cacheDir, name, rawURL, sha)
 	}
-	return adb.FetchAPK(ctx, cacheDir, mindTheGappsName, mindTheGappsURL, mindTheGappsSHA)
+	name, rawURL, sha, err := defaultMindTheGappsForArch(runtime.GOARCH)
+	if err != nil {
+		return "", err
+	}
+	return adb.FetchAPK(ctx, cacheDir, name, rawURL, sha)
 }
