@@ -371,3 +371,100 @@ func TestAvoLiveSIM(t *testing.T) {
 		}
 	}
 }
+
+func TestAvoLivePINLockAndAuroraIsolation(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	qemuRuntime := filepath.Join(home, "Library", "Application Support", "AnyProfile", "mobile", "runtime")
+	if !Staged(RootFor(qemuRuntime)) {
+		t.Skip("avo runtime not staged")
+	}
+
+	devicesDir := t.TempDir()
+	drv := New(qemuRuntime, devicesDir, slog.New(slog.NewTextHandler(os.Stdout, nil)))
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+
+	gmsDev := mobile.Device{
+		ID: "pinlock01", Name: "PIN Lock QA", Driver: "avo",
+		RAMMB: 3072, CPUs: 4, ScreenW: 780, ScreenH: 1688, Density: 320, WithGMS: true,
+	}
+	if _, _, err := drv.Create(ctx, gmsDev); err != nil {
+		t.Fatalf("Create GMS: %v", err)
+	}
+	if _, err := drv.Start(ctx, gmsDev, mobile.StartOptions{Headless: true}); err != nil {
+		t.Fatalf("Start GMS #1: %v", err)
+	}
+	a, ok := drv.ADB(gmsDev)
+	if !ok {
+		t.Fatal("ADB missing #1")
+	}
+	if out, err := a.Shell(ctx, "locksettings set-pin 2580"); err != nil {
+		_ = drv.Stop(context.Background(), gmsDev)
+		t.Fatalf("set-pin: %v (%s)", err, out)
+	}
+	if out, err := a.Shell(ctx, "locksettings verify --old 2580"); err != nil || !strings.Contains(out, "verified") {
+		_ = drv.Stop(context.Background(), gmsDev)
+		t.Fatalf("verify PIN before reboot: %v (%s)", err, out)
+	}
+	if err := drv.Pause(gmsDev.ID); err != nil {
+		_ = drv.Stop(context.Background(), gmsDev)
+		t.Fatalf("Pause: %v", err)
+	}
+	if err := drv.Resume(gmsDev.ID); err != nil {
+		_ = drv.Stop(context.Background(), gmsDev)
+		t.Fatalf("Resume: %v", err)
+	}
+	if err := drv.Stop(ctx, gmsDev); err != nil {
+		t.Fatalf("Stop GMS #1: %v", err)
+	}
+
+	// Reboot and confirm driver.go preserves the user-configured PIN lock.
+	if _, err := drv.Start(ctx, gmsDev, mobile.StartOptions{Headless: true}); err != nil {
+		t.Fatalf("Start GMS #2 (reboot): %v", err)
+	}
+	a2, ok := drv.ADB(gmsDev)
+	if !ok {
+		_ = drv.Stop(context.Background(), gmsDev)
+		t.Fatal("ADB missing #2")
+	}
+	disabled, _ := a2.Shell(ctx, "locksettings get-disabled")
+	verifyOut, verifyErr := a2.Shell(ctx, "locksettings verify --old 2580")
+	_ = drv.Stop(context.Background(), gmsDev)
+	t.Logf("post-reboot locksettings get-disabled=%q verify=%q", strings.TrimSpace(disabled), strings.TrimSpace(verifyOut))
+	if strings.TrimSpace(disabled) != "false" {
+		t.Fatalf("locksettings disabled after reboot: %q", disabled)
+	}
+	if verifyErr != nil || !strings.Contains(verifyOut, "verified") {
+		t.Fatalf("PIN lost after reboot: %v (%s)", verifyErr, verifyOut)
+	}
+
+	// Aurora-only device must not unexpectedly initialize Google Play / GMS.
+	auroraDev := mobile.Device{
+		ID: "aurora01", Name: "Aurora Isolation QA", Driver: "avo",
+		RAMMB: 3072, CPUs: 4, ScreenW: 780, ScreenH: 1688, Density: 320, WithGMS: false,
+	}
+	if _, _, err := drv.Create(ctx, auroraDev); err != nil {
+		t.Fatalf("Create Aurora: %v", err)
+	}
+	if _, err := drv.Start(ctx, auroraDev, mobile.StartOptions{Headless: true}); err != nil {
+		t.Fatalf("Start Aurora: %v", err)
+	}
+	defer func() { _ = drv.Stop(context.Background(), auroraDev) }()
+	a3, ok := drv.ADB(auroraDev)
+	if !ok {
+		t.Fatal("ADB missing Aurora")
+	}
+	auroraPkg, _ := a3.Shell(ctx, "pm path com.aurora.store")
+	vendingPkg, _ := a3.Shell(ctx, "pm path com.android.vending")
+	gmsPkg, _ := a3.Shell(ctx, "pm path com.google.android.gms")
+	t.Logf("aurora=%q vending=%q gms=%q", strings.TrimSpace(auroraPkg), strings.TrimSpace(vendingPkg), strings.TrimSpace(gmsPkg))
+	if !strings.Contains(auroraPkg, ".apk") {
+		t.Fatalf("Aurora Store missing on clean device: %q", auroraPkg)
+	}
+	if strings.Contains(vendingPkg, ".apk") || strings.Contains(gmsPkg, ".apk") {
+		t.Fatalf("GMS leaked into Aurora-only device: vending=%q gms=%q", vendingPkg, gmsPkg)
+	}
+}
