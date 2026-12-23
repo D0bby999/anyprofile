@@ -8,6 +8,12 @@ name: release
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      ref_note:
+        description: Optional RC note (workflow_dispatch never publishes a release)
+        required: false
+        default: rc-dry-run
 
 permissions:
   contents: read
@@ -21,9 +27,13 @@ jobs:
       - uses: actions/checkout@v4
       - id: v
         run: |
-          v="${GITHUB_REF_NAME#v}"
           want=$(jq -r .info.productVersion wails.json)
-          if [ "$v" != "$want" ]; then echo "tag $v but wails.json says $want" >&2; exit 1; fi
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            v="$want"
+          else
+            v="${GITHUB_REF_NAME#v}"
+            if [ "$v" != "$want" ]; then echo "tag $v but wails.json says $want" >&2; exit 1; fi
+          fi
           grep -q "Current = \"$v\"" internal/update/update.go || { echo "internal/update Current is not $v" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
@@ -198,6 +208,7 @@ jobs:
           path: build/bin/AnyProfile-amd64.msix
 
   publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [version, macos, windows]
     runs-on: ubuntu-latest
     permissions:
