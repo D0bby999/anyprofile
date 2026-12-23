@@ -15,6 +15,9 @@ import (
 //go:embed embed/ap-prop-seal-arm64.gz
 var propSealGZ []byte
 
+//go:embed embed/vulkan-ranchu-arm64.gz
+var vulkanRanchuGZ []byte
+
 const propSealInitRC = `service ap_prop_seal /product/bin/ap-prop-seal
     class core
     user root
@@ -27,8 +30,8 @@ on post-fs-data
     exec_start ap_prop_seal
 `
 
-func extractPropSeal(dst string) error {
-	zr, err := gzip.NewReader(bytes.NewReader(propSealGZ))
+func extractGZ(gz []byte, dst string, mode os.FileMode) error {
+	zr, err := gzip.NewReader(bytes.NewReader(gz))
 	if err != nil {
 		return err
 	}
@@ -37,5 +40,8 @@ func extractPropSeal(dst string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0o755)
+	return os.WriteFile(dst, data, mode)
 }
+
+func extractPropSeal(dst string) error     { return extractGZ(propSealGZ, dst, 0o755) }
+func extractVulkanRanchu(dst string) error { return extractGZ(vulkanRanchuGZ, dst, 0o644) }

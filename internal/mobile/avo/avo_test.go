@@ -523,6 +523,7 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 		"vendor_boot.img":       "vboot",
 		"super.img":             "super",
 		superGMSName:            "super-gms",
+		metalVulkanMarker:       metalVulkanStamp,
 		"userdata.img":          "user",
 		"gms/READY":             gappsReadyStamp,
 		"gms/" + bakedGMSMarker: "1\n",
@@ -878,5 +879,40 @@ func TestDefaultImageSourceArch(t *testing.T) {
 	}
 	if _, err := defaultImageSourceForArch("386"); err == nil {
 		t.Fatal("expected unsupported arch error")
+	}
+}
+
+func TestExtractVulkanRanchu(t *testing.T) {
+	dst := filepath.Join(t.TempDir(), "vulkan.ranchu.so")
+	if err := extractVulkanRanchu(dst); err != nil {
+		t.Fatalf("extractVulkanRanchu: %v", err)
+	}
+	data, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) < 512<<10 || !bytes.HasPrefix(data, []byte{0x7f, 'E', 'L', 'F'}) {
+		t.Fatalf("invalid ELF vulkan.ranchu.so: len=%d", len(data))
+	}
+	if !bytes.Contains(data, []byte("HMI")) {
+		t.Fatal("vulkan.ranchu.so missing Android HAL HMI symbol")
+	}
+}
+
+func TestNeedsMetalVulkanBake(t *testing.T) {
+	dir := t.TempDir()
+	a12 := Runtime{ImageDir: dir, ImageVersion: "a12-20261222"}
+	if !needsMetalVulkanBake(a12) {
+		t.Fatal("expected a12 without marker to need Metal Vulkan bake")
+	}
+	if err := os.WriteFile(filepath.Join(dir, metalVulkanMarker), []byte(metalVulkanStamp), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if needsMetalVulkanBake(a12) {
+		t.Fatal("expected a12 with marker not to need Metal Vulkan bake")
+	}
+	a17 := Runtime{ImageDir: t.TempDir(), ImageVersion: "16968706"}
+	if needsMetalVulkanBake(a17) {
+		t.Fatal("Android 17 must not trigger A12 Metal Vulkan bake")
 	}
 }

@@ -29,10 +29,12 @@ import (
 )
 
 const (
-	gappsReadyStamp = "cuttlefish-mtg-16.0-v8\n"
-	cleanReadyStamp = "cuttlefish-clean-16.0-v3\n"
-	bakedGMSMarker  = ".baked_gms"
-	superGMSName    = "super-gms.img"
+	gappsReadyStamp   = "cuttlefish-mtg-16.0-v9\n"
+	cleanReadyStamp   = "cuttlefish-clean-16.0-v4\n"
+	bakedGMSMarker    = ".baked_gms"
+	metalVulkanMarker = ".metal_vulkan"
+	metalVulkanStamp  = "mesa-25.0.7\n"
+	superGMSName      = "super-gms.img"
 
 	// defaultUserdataBytes is the virtual size of each device's /data partition.
 	// Cuttlefish's built-in userdata.img is only 8 GiB, and adb remount reserves
@@ -41,6 +43,14 @@ const (
 	// (~23 GiB free with GMS) while consuming only written blocks on APFS.
 	defaultUserdataBytes int64 = 32 << 30
 )
+
+func isAndroid12Image(rt Runtime) bool {
+	return strings.HasPrefix(rt.ImageVersion, "a12-")
+}
+
+func needsMetalVulkanBake(rt Runtime) bool {
+	return isAndroid12Image(rt) && !exists(filepath.Join(rt.ImageDir, metalVulkanMarker))
+}
 
 func prepareBlankUserdata(instDir string) error {
 	p := filepath.Join(instDir, "userdata.img")
@@ -73,6 +83,7 @@ var instanceMarkers = []string{
 	".gpu_layers_ready",
 	".home_layout_ready",
 	bakedGMSMarker,
+	metalVulkanMarker,
 }
 
 // ensureSharedSuper guarantees image/<ver>/super.img is an unsparsed raw APFS
@@ -133,6 +144,20 @@ func (d *Driver) sharedSuperFor(rt Runtime, instDir string, withGMS bool) (strin
 			}
 			return gmsSuper, nil
 		}
+	}
+	if instDir != "" && exists(filepath.Join(rt.ImageDir, metalVulkanMarker)) && !exists(filepath.Join(instDir, metalVulkanMarker)) {
+		if data, err := os.ReadFile(filepath.Join(rt.ImageDir, "vbmeta.img")); err == nil {
+			dst := filepath.Join(instDir, "vbmeta.img")
+			tmp := dst + ".tmp"
+			if err := os.WriteFile(tmp, data, 0o600); err != nil {
+				return "", fmt.Errorf("sync metal vbmeta: %w", err)
+			}
+			if err := os.Rename(tmp, dst); err != nil {
+				_ = os.Remove(tmp)
+				return "", fmt.Errorf("sync metal vbmeta: %w", err)
+			}
+		}
+		_ = os.WriteFile(filepath.Join(instDir, metalVulkanMarker), []byte(metalVulkanStamp), 0o600)
 	}
 	return base, nil
 }
@@ -331,6 +356,9 @@ func baseReady(dir, stamp string) (string, bool) {
 }
 
 func gmsBaseReady(rt Runtime) (string, bool) {
+	if needsMetalVulkanBake(rt) {
+		return "", false
+	}
 	dir, ok := baseReady(gmsBaseDir(rt), gappsReadyStamp)
 	if !ok {
 		return "", false
@@ -340,7 +368,12 @@ func gmsBaseReady(rt Runtime) (string, bool) {
 	}
 	return dir, true
 }
-func cleanBaseReady(rt Runtime) (string, bool) { return baseReady(cleanBaseDir(rt), cleanReadyStamp) }
+func cleanBaseReady(rt Runtime) (string, bool) {
+	if needsMetalVulkanBake(rt) {
+		return "", false
+	}
+	return baseReady(cleanBaseDir(rt), cleanReadyStamp)
+}
 
 // bakeAurora pre-installs Aurora Store into the shared base disk so every new
 // device can install apps immediately without signing in to Google Play, and
@@ -579,7 +612,7 @@ func cloneBaseDisks(srcDir, dstDir string) error {
 			return err
 		}
 	}
-	for _, marker := range []string{".gpu_layers_ready", bakedGMSMarker} {
+	for _, marker := range []string{".gpu_layers_ready", bakedGMSMarker, metalVulkanMarker} {
 		if exists(filepath.Join(srcDir, marker)) {
 			_ = os.WriteFile(filepath.Join(dstDir, marker), []byte("1\n"), 0o600)
 		}
@@ -627,6 +660,23 @@ func (d *Driver) PrepareCleanBase(ctx context.Context, rt Runtime) (string, erro
 		return "", err
 	}
 	defer os.RemoveAll(workDir)
+
+	if needsMetalVulkanBake(rt) && vmmSupportsSuper(rt.VMM) {
+		sharedSuper, err := d.ensureSharedSuper(rt)
+		if err != nil {
+			return "", err
+		}
+		partsDir := filepath.Join(workDir, "parts")
+		if err := os.MkdirAll(partsDir, 0o700); err != nil {
+			return "", err
+		}
+		if err := d.buildPartitions(ctx, rt, workDir, "", partsDir, false, true); err != nil {
+			return "", err
+		}
+		if err := d.applyA12MetalVendor(ctx, rt, sharedSuper, filepath.Join(partsDir, "vendor_a.img")); err != nil {
+			return "", err
+		}
+	}
 
 	instDir := filepath.Join(workDir, "inst")
 	if err := os.MkdirAll(instDir, 0o700); err != nil {
@@ -678,6 +728,11 @@ func (d *Driver) PrepareCleanBase(ctx context.Context, rt Runtime) (string, erro
 			if err := vm.CopyFile(src, filepath.Join(outDir, f)); err != nil {
 				return "", err
 			}
+		}
+	}
+	if exists(filepath.Join(rt.ImageDir, metalVulkanMarker)) {
+		if err := os.WriteFile(filepath.Join(outDir, metalVulkanMarker), []byte(metalVulkanStamp), 0o600); err != nil {
+			return "", err
 		}
 	}
 	if err := os.WriteFile(filepath.Join(outDir, "READY"), []byte(cleanReadyStamp), 0o600); err != nil {
@@ -741,31 +796,45 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 	}
 
 	// Step 1: Boot a temporary builder VM to construct repacked ext4 images of
-	// product_a and system_ext_a with MindTheGapps merged and exact SELinux
-	// contexts preserved from the live read-only EROFS partitions.
+	// product_a and system_ext_a with MindTheGapps merged (plus vendor_a with
+	// Mesa 25.0.7 gfxstream vulkan.ranchu.so on Android 12.1) and exact SELinux
+	// contexts preserved from the live read-only partitions.
 	partsDir := filepath.Join(workDir, "parts")
 	if err := os.MkdirAll(partsDir, 0o700); err != nil {
 		return "", err
 	}
-	if err := d.buildGMSPartitions(ctx, rt, workDir, stageDir, partsDir); err != nil {
+	bakeVendor := needsMetalVulkanBake(rt)
+	if err := d.buildPartitions(ctx, rt, workDir, stageDir, partsDir, true, bakeVendor); err != nil {
 		return "", err
+	}
+	if bakeVendor {
+		if err := d.applyA12MetalVendor(ctx, rt, sharedSuper, filepath.Join(partsDir, "vendor_a.img")); err != nil {
+			return "", err
+		}
 	}
 
 	// Step 2: Repack shared super.img -> image/<ver>/super-gms.img and patch
 	// gms vbmeta flags on host using anyprofile-vmm's pure-Rust LP repacker.
 	superGMS := filepath.Join(rt.ImageDir, superGMSName)
+	superGMSTmp := superGMS + ".tmp"
+	_ = os.Remove(superGMSTmp)
 	vbGMS := filepath.Join(workDir, "vbmeta-gms.img")
 	repackCmd := exec.CommandContext(ctx, rt.VMM,
 		"repack-super",
 		"--base", sharedSuper,
-		"--out", superGMS,
+		"--out", superGMSTmp,
 		"--replace", "product_a="+filepath.Join(partsDir, "product_a.img"),
 		"--replace", "system_ext_a="+filepath.Join(partsDir, "system_ext_a.img"),
 		"--vbmeta-in", filepath.Join(rt.ImageDir, "vbmeta.img"),
 		"--vbmeta-out", vbGMS,
 	)
 	if out, err := repackCmd.CombinedOutput(); err != nil {
+		_ = os.Remove(superGMSTmp)
 		return "", fmt.Errorf("repack super-gms.img: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if err := os.Rename(superGMSTmp, superGMS); err != nil {
+		_ = os.Remove(superGMSTmp)
+		return "", fmt.Errorf("install super-gms.img: %w", err)
 	}
 
 	// Step 3: Warm a fresh userdata.img once on super-gms.img (read-only, zero
@@ -831,6 +900,11 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 			}
 		}
 	}
+	if exists(filepath.Join(rt.ImageDir, metalVulkanMarker)) {
+		if err := os.WriteFile(filepath.Join(outDir, metalVulkanMarker), []byte(metalVulkanStamp), 0o600); err != nil {
+			return "", err
+		}
+	}
 	if err := os.WriteFile(filepath.Join(outDir, bakedGMSMarker), []byte("1\n"), 0o600); err != nil {
 		return "", err
 	}
@@ -842,7 +916,43 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 	return outDir, nil
 }
 
-func (d *Driver) buildGMSPartitions(ctx context.Context, rt Runtime, workDir, stageDir, partsDir string) error {
+func (d *Driver) applyA12MetalVendor(ctx context.Context, rt Runtime, sharedSuper, vendorImg string) error {
+	superTmp := sharedSuper + ".metal.tmp"
+	vbIn := filepath.Join(rt.ImageDir, "vbmeta.img")
+	vbTmp := vbIn + ".metal.tmp"
+	_ = os.Remove(superTmp)
+	_ = os.Remove(vbTmp)
+	repackCmd := exec.CommandContext(ctx, rt.VMM,
+		"repack-super",
+		"--base", sharedSuper,
+		"--out", superTmp,
+		"--replace", "vendor_a="+vendorImg,
+		"--vbmeta-in", vbIn,
+		"--vbmeta-out", vbTmp,
+	)
+	if out, err := repackCmd.CombinedOutput(); err != nil {
+		_ = os.Remove(superTmp)
+		_ = os.Remove(vbTmp)
+		return fmt.Errorf("repack super.img with Metal Vulkan vendor_a: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	// Disable verity on vbmeta before swapping super.img so a crash never leaves stricter verity against repacked super.
+	if err := os.Rename(vbTmp, vbIn); err != nil {
+		_ = os.Remove(superTmp)
+		_ = os.Remove(vbTmp)
+		return fmt.Errorf("install metal vbmeta.img: %w", err)
+	}
+	if err := os.Rename(superTmp, sharedSuper); err != nil {
+		_ = os.Remove(superTmp)
+		return fmt.Errorf("install metal super.img: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(rt.ImageDir, metalVulkanMarker), []byte(metalVulkanStamp), 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", metalVulkanMarker, err)
+	}
+	d.log.Info("baked Mesa 25.0.7 gfxstream Vulkan HAL into Android 12.1 super.img", "image", rt.ImageVersion)
+	return nil
+}
+
+func (d *Driver) buildPartitions(ctx context.Context, rt Runtime, workDir, stageDir, partsDir string, withGMS, withMetalVendor bool) error {
 	instDir := filepath.Join(workDir, "inst-build")
 	if err := os.MkdirAll(instDir, 0o700); err != nil {
 		return err
@@ -861,7 +971,7 @@ func (d *Driver) buildGMSPartitions(ctx context.Context, rt Runtime, workDir, st
 	}
 	p, err := d.launchVMM(ctx, rt, dummy, instDir, vm.OfflineDialer(), 5*time.Minute, nil)
 	if err != nil {
-		return fmt.Errorf("boot cuttlefish for GMS partition build: %w", err)
+		return fmt.Errorf("boot cuttlefish for partition build: %w", err)
 	}
 	defer func() {
 		p.skipAutoTrim = true
@@ -870,30 +980,48 @@ func (d *Driver) buildGMSPartitions(ctx context.Context, rt Runtime, workDir, st
 		_ = d.shutdownProc(sctx, p)
 	}()
 
-	d.log.Info("gms step: adb root")
+	d.log.Info("partition build step: adb root")
 	if err := adbRootAndWait(ctx, p.adb, p.exited); err != nil {
 		return err
 	}
-	d.log.Info("gms step: pushing MindTheGapps")
 	_, _ = p.adb.Shell(ctx, "rm -rf /data/local/tmp/avo-gapps && mkdir -p /data/local/tmp/avo-gapps")
-	for _, part := range []string{"product", "system_ext"} {
-		localPart := filepath.Join(stageDir, part)
-		if !exists(localPart) {
-			continue
+	var parts []string
+	if withGMS {
+		d.log.Info("partition build step: pushing MindTheGapps")
+		for _, part := range []string{"product", "system_ext"} {
+			localPart := filepath.Join(stageDir, part)
+			if !exists(localPart) {
+				continue
+			}
+			if out, err := p.adb.Run(ctx, "push", localPart, "/data/local/tmp/avo-gapps/"); err != nil {
+				return fmt.Errorf("push %s: %w (%s)", part, err, out)
+			}
 		}
-		if out, err := p.adb.Run(ctx, "push", localPart, "/data/local/tmp/avo-gapps/"); err != nil {
-			return fmt.Errorf("push %s: %w (%s)", part, err, out)
+		parts = append(parts, "product", "system_ext")
+	}
+	if withMetalVendor {
+		d.log.Info("partition build step: pushing Mesa 25.0.7 gfxstream vulkan.ranchu.so")
+		vkLocal := filepath.Join(workDir, "vulkan.ranchu.so")
+		if err := extractVulkanRanchu(vkLocal); err != nil {
+			return fmt.Errorf("extract vulkan.ranchu.so: %w", err)
 		}
+		if _, err := p.adb.Shell(ctx, "mkdir -p /data/local/tmp/avo-gapps/vendor/lib64/hw"); err != nil {
+			return fmt.Errorf("mkdir vendor stage: %w", err)
+		}
+		if out, err := p.adb.Run(ctx, "push", vkLocal, "/data/local/tmp/avo-gapps/vendor/lib64/hw/vulkan.ranchu.so"); err != nil {
+			return fmt.Errorf("push vulkan.ranchu.so: %w (%s)", err, out)
+		}
+		parts = append(parts, "vendor")
 	}
 
-	d.log.Info("gms step: building product_a and system_ext_a ext4 images")
-	const buildScript = `set -e
+	d.log.Info("partition build step: building ext4 partition images", "parts", parts)
+	buildScript := fmt.Sprintf(`set -e
 S=/data/local/tmp/avo-gapps
 find "$S" -type d -exec chmod 0755 {} +
 find "$S" -type f -exec chmod 0644 {} +
 [ -f "$S/product/bin/ap-prop-seal" ] && chmod 0755 "$S/product/bin/ap-prop-seal"
 chown -R 0:0 "$S"
-for P in product system_ext; do
+for P in %s; do
   SRC_KB=$(du -sk "/$P" | awk '{print $1}')
   ADD_KB=0
   if [ -d "$S/$P" ]; then
@@ -911,25 +1039,31 @@ for P in product system_ext; do
   if [ -d "$S/$P" ]; then
     cp -a "$S/$P/." "$MNT/"
   fi
-  chcon -R -h u:object_r:system_file:s0 "$MNT" || true
-  (cd "/$P" && find . -exec stat -c '%C %n' {} +) | { grep -v '^u:object_r:system_file:s0 ' || true; } | while read -r ctx rel; do
+  DEF_CTX="u:object_r:system_file:s0"
+  if [ "$P" = "vendor" ]; then DEF_CTX="u:object_r:vendor_file:s0"; fi
+  chcon -R -h "$DEF_CTX" "$MNT" || true
+  (cd "/$P" && find . -exec stat -c '%%C %%n' {} +) | { grep -v "^${DEF_CTX} " || true; } | while read -r ctx rel; do
     if [ "$rel" = "." ]; then t="$MNT"; else t="$MNT/${rel#./}"; fi
     if [ -e "$t" ] || [ -L "$t" ]; then chcon -h "$ctx" "$t" || true; fi
   done
+  if [ "$P" = "vendor" ] && [ -f "$MNT/lib64/hw/vulkan.ranchu.so" ]; then
+    chcon -h u:object_r:same_process_hal_file:s0 "$MNT/lib64/hw/vulkan.ranchu.so" || true
+  fi
   sync
   umount "$MNT"
   /system/bin/e2fsck -fy "$IMG" >/dev/null 2>&1 || true
   /system/bin/resize2fs -M "$IMG" >/dev/null
   /system/bin/e2fsck -fy "$IMG" >/dev/null 2>&1 || true
   chmod 0644 "$IMG"
-done`
-	bctx, bcancel := context.WithTimeout(ctx, 4*time.Minute)
+done`, strings.Join(parts, " "))
+	bctx, bcancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer bcancel()
 	if out, err := p.adb.Shell(bctx, buildScript); err != nil {
-		return fmt.Errorf("build GMS partitions: %w (%s)", err, out)
+		return fmt.Errorf("build partitions %v: %w (%s)", parts, err, out)
 	}
 
-	for _, name := range []string{"product_a.img", "system_ext_a.img"} {
+	for _, part := range parts {
+		name := part + "_a.img"
 		if out, err := p.adb.Run(ctx, "pull", "/data/local/tmp/"+name, filepath.Join(partsDir, name)); err != nil {
 			return fmt.Errorf("pull %s: %w (%s)", name, err, out)
 		}
