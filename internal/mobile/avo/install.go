@@ -26,19 +26,23 @@ const (
 	RuntimeEngine = "anymobile-avo"
 	ImageEngine   = "anymobile-avo-image"
 
-	CuttlefishBuild         = "16968706"
+	CuttlefishBuild         = "a12-20261222"
 	CuttlefishTarget        = "aosp_cf_arm64_only_phone-userdebug"
-	CuttlefishArtifact      = "aosp_cf_arm64_only_phone-img-16968706.zip"
-	CuttlefishSHA256        = "0226a4f49ad4f080ae1f9c10d6c8e28fc3d0995fc9b2b9515958dd2ba57406ca"
-	CuttlefishAMD64Target   = "aosp_cf_x86_64_only_phone-userdebug"
-	CuttlefishAMD64Artifact = "aosp_cf_x86_64_only_phone-img-16968706.zip"
-	CuttlefishAMD64SHA256   = "810863433bfa6e6cde2c880d3e2f7692a2b045c45a5e592fc58415316d15d81b"
+	CuttlefishArtifact      = "aosp_cf_arm64_only_phone-img-a12-20261222.zip"
+	CuttlefishURL           = "https://github.com/D0bby999/anyprofile/releases/download/engine-anyandroid-a12-20261222/" + CuttlefishArtifact
+	CuttlefishSHA256        = "04c17b31ae8980d9f0e1e19cd2f3cad278c582091e7cde97d03d2b548e0edffa"
+	CuttlefishAMD64Target   = "aosp_cf_x86_64_phone-userdebug"
+	CuttlefishAMD64Artifact = "aosp_cf_x86_64_phone-img-a12-20261222.zip"
+	CuttlefishAMD64URL      = "https://github.com/D0bby999/anyprofile/releases/download/engine-anyandroid-a12-20261222/" + CuttlefishAMD64Artifact
+	CuttlefishAMD64SHA256   = "63153f8f2a0ab0b189f392f42a56fa6f8a69351c78736aa263069f226a53ecff"
 	cuttlefishPublicAPIKey  = "AIzaSyBIelMvbjtNkpa5O96eqbm_IuSUA5WsO14"
 )
 
 var (
 	cuttlefishAPIBase     = "https://androidbuild-pa.googleapis.com/v4"
+	cuttlefishURL         = CuttlefishURL
 	cuttlefishSHA256      = CuttlefishSHA256
+	cuttlefishAMD64URL    = CuttlefishAMD64URL
 	cuttlefishAMD64SHA256 = CuttlefishAMD64SHA256
 )
 
@@ -89,17 +93,19 @@ func defaultImageSourceForArch(goarch string) (imageSource, error) {
 	switch goarch {
 	case "arm64":
 		return imageSource{
-			BuildID:  CuttlefishBuild,
-			Target:   CuttlefishTarget,
-			Artifact: CuttlefishArtifact,
-			SHA256:   cuttlefishSHA256,
+			BuildID:   CuttlefishBuild,
+			Target:    CuttlefishTarget,
+			DirectURL: cuttlefishURL,
+			Artifact:  CuttlefishArtifact,
+			SHA256:    cuttlefishSHA256,
 		}, nil
 	case "amd64":
 		return imageSource{
-			BuildID:  CuttlefishBuild,
-			Target:   CuttlefishAMD64Target,
-			Artifact: CuttlefishAMD64Artifact,
-			SHA256:   cuttlefishAMD64SHA256,
+			BuildID:   CuttlefishBuild,
+			Target:    CuttlefishAMD64Target,
+			DirectURL: cuttlefishAMD64URL,
+			Artifact:  CuttlefishAMD64Artifact,
+			SHA256:    cuttlefishAMD64SHA256,
 		}, nil
 	default:
 		return imageSource{}, fmt.Errorf("unsupported AnyMobile architecture: %s", goarch)

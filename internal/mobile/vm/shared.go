@@ -23,9 +23,18 @@ import (
 )
 
 const (
-	mindTheGappsName = "MindTheGapps-16.0.0-arm64-20261023_034858.zip"
-	mindTheGappsURL  = "https://github.com/MindTheGapps/16.0.0-arm64/releases/download/MindTheGapps-16.0.0-arm64-20261023_034858/" + mindTheGappsName
-	mindTheGappsSHA  = "6929593937cd85541228e4e5db9cbb5455338bf33c75eabf610de632ac155810"
+	mindTheGapps12Arm64Name = "MindTheGapps-12.1.0-arm64-20231025_200924.zip"
+	mindTheGapps12Arm64URL  = "https://github.com/MindTheGapps/12.1.0-arm64/releases/download/MindTheGapps-12.1.0-arm64-20231025_200924/" + mindTheGapps12Arm64Name
+	mindTheGapps12Arm64SHA  = "8df6bc0b19660ca1586f0a65d3c0eb21554d6bf65d78fd1cd94a30df457cdc70"
+
+	mindTheGapps12AMD64Name = "MindTheGapps-12.1.0-x86_64-20231025_201056.zip"
+	mindTheGapps12AMD64URL  = "https://github.com/MindTheGapps/12.1.0-x86_64/releases/download/MindTheGapps-12.1.0-x86_64-20231025_201056/" + mindTheGapps12AMD64Name
+	mindTheGapps12AMD64SHA  = "bc3d06d2f497189fcc6c9aa62c801572195b98d6c24085505dfa279fbeebcf6e"
+
+	// Preserved for existing Android 17 (16968706) installs so upgrades do not mix GApps versions.
+	mindTheGapps16Arm64Name = "MindTheGapps-16.0.0-arm64-20261023_034858.zip"
+	mindTheGapps16Arm64URL  = "https://github.com/MindTheGapps/16.0.0-arm64/releases/download/MindTheGapps-16.0.0-arm64-20261023_034858/" + mindTheGapps16Arm64Name
+	mindTheGapps16Arm64SHA  = "6929593937cd85541228e4e5db9cbb5455338bf33c75eabf610de632ac155810"
 )
 
 type WindowState = windowState
@@ -86,16 +95,28 @@ func ApplyLocale(ctx context.Context, a adb.Client, tz, locale string) error {
 
 func ValidPropValue(v string) bool { return validPropValue(v) }
 
-func defaultMindTheGappsForArch(goarch string) (name, rawURL, sha string, err error) {
+func defaultMindTheGappsForImage(goarch, imageVersion string) (name, rawURL, sha string, err error) {
+	if imageVersion == "16968706" {
+		if goarch == "arm64" {
+			return mindTheGapps16Arm64Name, mindTheGapps16Arm64URL, mindTheGapps16Arm64SHA, nil
+		}
+		return "", "", "", fmt.Errorf("no default Android 17 MindTheGapps package is available for %s; set ANYPROFILE_MOBILE_GAPPS_URL and ANYPROFILE_MOBILE_GAPPS_SHA256 or use Aurora Store", goarch)
+	}
 	switch goarch {
 	case "arm64":
-		return mindTheGappsName, mindTheGappsURL, mindTheGappsSHA, nil
+		return mindTheGapps12Arm64Name, mindTheGapps12Arm64URL, mindTheGapps12Arm64SHA, nil
+	case "amd64":
+		return mindTheGapps12AMD64Name, mindTheGapps12AMD64URL, mindTheGapps12AMD64SHA, nil
 	default:
-		return "", "", "", fmt.Errorf("no default Android 17 MindTheGapps package is available for %s; set ANYPROFILE_MOBILE_GAPPS_URL and ANYPROFILE_MOBILE_GAPPS_SHA256 or use Aurora Store", goarch)
+		return "", "", "", fmt.Errorf("no default MindTheGapps 12.1 package is available for %s", goarch)
 	}
 }
 
 func FetchMindTheGapps(ctx context.Context, cacheDir string) (string, error) {
+	return FetchMindTheGappsForImage(ctx, cacheDir, "")
+}
+
+func FetchMindTheGappsForImage(ctx context.Context, cacheDir, imageVersion string) (string, error) {
 	if rawURL := strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_GAPPS_URL")); rawURL != "" {
 		u, err := url.Parse(rawURL)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
@@ -111,7 +132,7 @@ func FetchMindTheGapps(ctx context.Context, cacheDir string) (string, error) {
 		}
 		return adb.FetchAPK(ctx, cacheDir, name, rawURL, sha)
 	}
-	name, rawURL, sha, err := defaultMindTheGappsForArch(runtime.GOARCH)
+	name, rawURL, sha, err := defaultMindTheGappsForImage(runtime.GOARCH, imageVersion)
 	if err != nil {
 		return "", err
 	}

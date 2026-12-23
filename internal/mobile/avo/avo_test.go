@@ -551,10 +551,10 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 	http.DefaultClient = srv.Client()
 	defer func() { http.DefaultClient = oldClient }()
 
-	prevAPI, prevSHA, prevAMD64SHA := cuttlefishAPIBase, cuttlefishSHA256, cuttlefishAMD64SHA256
-	cuttlefishAPIBase, cuttlefishSHA256, cuttlefishAMD64SHA256 = srv.URL, imgSHA, imgSHA
+	prevAPI, prevURL, prevSHA, prevAMD64URL, prevAMD64SHA := cuttlefishAPIBase, cuttlefishURL, cuttlefishSHA256, cuttlefishAMD64URL, cuttlefishAMD64SHA256
+	cuttlefishAPIBase, cuttlefishURL, cuttlefishSHA256, cuttlefishAMD64URL, cuttlefishAMD64SHA256 = srv.URL, srv.URL+"/cuttlefish.zip", imgSHA, srv.URL+"/cuttlefish.zip", imgSHA
 	defer func() {
-		cuttlefishAPIBase, cuttlefishSHA256, cuttlefishAMD64SHA256 = prevAPI, prevSHA, prevAMD64SHA
+		cuttlefishAPIBase, cuttlefishURL, cuttlefishSHA256, cuttlefishAMD64URL, cuttlefishAMD64SHA256 = prevAPI, prevURL, prevSHA, prevAMD64URL, prevAMD64SHA
 	}()
 
 	avoRoot := t.TempDir()
@@ -869,11 +869,11 @@ func TestCustomImageSourceInstallAndValidation(t *testing.T) {
 
 func TestDefaultImageSourceArch(t *testing.T) {
 	arm, err := defaultImageSourceForArch("arm64")
-	if err != nil || arm.Target != CuttlefishTarget || arm.Artifact != CuttlefishArtifact || arm.SHA256 != CuttlefishSHA256 {
+	if err != nil || arm.Target != CuttlefishTarget || arm.Artifact != CuttlefishArtifact || arm.DirectURL != CuttlefishURL || arm.SHA256 != CuttlefishSHA256 {
 		t.Fatalf("arm64 source = %+v, err=%v", arm, err)
 	}
 	amd, err := defaultImageSourceForArch("amd64")
-	if err != nil || amd.Target != CuttlefishAMD64Target || amd.Artifact != CuttlefishAMD64Artifact || amd.SHA256 != CuttlefishAMD64SHA256 {
+	if err != nil || amd.Target != CuttlefishAMD64Target || amd.Artifact != CuttlefishAMD64Artifact || amd.DirectURL != CuttlefishAMD64URL || amd.SHA256 != CuttlefishAMD64SHA256 {
 		t.Fatalf("amd64 source = %+v, err=%v", amd, err)
 	}
 	if _, err := defaultImageSourceForArch("386"); err == nil {

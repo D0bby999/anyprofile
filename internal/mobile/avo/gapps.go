@@ -663,7 +663,7 @@ func (d *Driver) PrepareCleanBase(ctx context.Context, rt Runtime) (string, erro
 
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
 	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
-	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; cmd wifi set-wifi-enabled enabled; sync")
+	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)
 	tcancel()
@@ -716,7 +716,7 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 
 	cacheDir := filepath.Join(d.qemuRuntime, "cache")
 	d.log.Info("preparing AnyMobile Avo baked GMS base image (one-time setup)")
-	zipPath, err := vm.FetchMindTheGapps(ctx, cacheDir)
+	zipPath, err := vm.FetchMindTheGappsForImage(ctx, cacheDir, rt.ImageVersion)
 	if err != nil {
 		return "", fmt.Errorf("fetch MindTheGapps: %w", err)
 	}
@@ -814,7 +814,7 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 	}
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
 	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
-	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; cmd wifi set-wifi-enabled enabled; sync")
+	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)
 	tcancel()

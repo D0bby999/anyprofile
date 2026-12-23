@@ -145,7 +145,13 @@ func extractZipEntry(f *zip.File, root, target string) error {
 		if err != nil {
 			return err
 		}
-		n, err := io.Copy(out, io.LimitReader(rc, int64(f.UncompressedSize64)+1))
+		var n int64
+		lr := io.LimitReader(rc, int64(f.UncompressedSize64)+1)
+		if strings.HasSuffix(strings.ToLower(f.Name), ".img") && f.UncompressedSize64 >= 16<<20 {
+			n, err = copySparse(out, lr)
+		} else {
+			n, err = io.Copy(out, lr)
+		}
 		if cerr := out.Close(); err == nil {
 			err = cerr
 		}
@@ -156,6 +162,53 @@ func extractZipEntry(f *zip.File, root, target string) error {
 	default:
 		return fmt.Errorf("unsupported zip entry %s (mode %v)", f.Name, mode)
 	}
+}
+
+func isAllZero(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// copySparse writes non-zero 64 KiB blocks and seeks over zero blocks so raw
+// Android disk images (super.img, userdata.img) stay sparse on APFS/ext4.
+func copySparse(out *os.File, r io.Reader) (int64, error) {
+	buf := make([]byte, 64<<10)
+	var total int64
+	var skippedTail bool
+	for {
+		nr, rerr := r.Read(buf)
+		if nr > 0 {
+			chunk := buf[:nr]
+			if isAllZero(chunk) {
+				if _, err := out.Seek(int64(nr), io.SeekCurrent); err != nil {
+					return total, err
+				}
+				skippedTail = true
+			} else {
+				if _, err := out.Write(chunk); err != nil {
+					return total, err
+				}
+				skippedTail = false
+			}
+			total += int64(nr)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return total, rerr
+		}
+	}
+	if skippedTail {
+		if err := out.Truncate(total); err != nil {
+			return total, err
+		}
+	}
+	return total, nil
 }
 
 func AbsLink(link string) bool {

@@ -194,3 +194,27 @@ func TestAbsLinkInEveryOSSpelling(t *testing.T) {
 		}
 	}
 }
+
+func TestCopySparsePreservesBytesAndTrailingZeros(t *testing.T) {
+	want := make([]byte, 256<<10)
+	copy(want[64<<10+17:], []byte("android-super-header"))
+	dst := filepath.Join(t.TempDir(), "super.img")
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := copySparse(f, bytes.NewReader(want))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil || n != int64(len(want)) {
+		t.Fatalf("copySparse = (%d, %v), want (%d, nil)", n, err, len(want))
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("copySparse content mismatch")
+	}
+}
