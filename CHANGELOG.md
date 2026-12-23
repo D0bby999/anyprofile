@@ -9,6 +9,7 @@ keeps them together.
 - Reuses the selected browser profile's live cookies (exported to a temporary `0600` Netscape file and removed after each download), User-Agent, and per-profile proxy via a local relay without exposing proxy credentials in process arguments.
 - Added automatic managed `yt-dlp` binary installation into AnyProfile's tools folder when `yt-dlp` is not already installed on the host, plus one-click folder selection, format presets (`MP4`, `Best`, `Audio MP3`), and Reveal-in-Finder history in the desktop UI.
 - Keeps **Android 17** (`16968706`, Isolated) as the default Mobile image with verified `gfxstream` Metal/WHPX support, while supporting optional custom image/GApps staging via `ANYPROFILE_MOBILE_IMAGE_URL` and `ANYPROFILE_MOBILE_GAPPS_URL`.
+- Hardened Play Protect UX: labels GMS `cache.pb` results accurately as provisional instead of claiming permanent certification, keeps the GSF Android ID copy/registration action visible for custom Android builds, and blocks incompatible `arm64` MindTheGapps downloads on `windows/amd64` (Aurora Store works out of the box without Google login).
 - Added Compatibility Center, Guest Security Probe, and Physical Android Controller support in `internal/mobile/`.
 - Hardened desktop release QA and runtime quality: added deterministic `--smoke-test` / `--screenshot` verification (`WKWebView.takeSnapshotWithConfiguration:`), fixed single-row `.pagehead` alignment on **Mobile** and **Media** tabs, and ensured `GET /v1/profiles` always serializes empty lists as `[]` instead of `null`.
 
