@@ -37,13 +37,25 @@ type profileArg struct {
 func (p profileArg) who() string { return p.Profile }
 
 type requestHumanIn struct {
-	Profile        string `json:"profile" jsonschema:"profile id, name, or #serial"`
+	Profile        string `json:"profile,omitempty" jsonschema:"profile id, name, or #serial"`
+	Device         string `json:"device,omitempty" jsonschema:"mobile device id, name, or #serial"`
+	APK            string `json:"apk,omitempty" jsonschema:"standalone APK package or label"`
+	Account        string `json:"account,omitempty" jsonschema:"isolated APK multi-account id or name"`
 	Reason         string `json:"reason" jsonschema:"short instruction shown to the user, e.g. 'Solve CAPTCHA' or 'Complete 2FA login'"`
 	Wait           *bool  `json:"wait,omitempty" jsonschema:"wait until the user clicks Done in AnyProfile (default true); set false to return immediately"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"max seconds to wait when wait=true (default 180, max 300)"`
 }
 
 func (r requestHumanIn) who() string { return r.Profile }
+
+type resumeHumanIn struct {
+	Profile string `json:"profile,omitempty" jsonschema:"profile id, name, or #serial"`
+	Device  string `json:"device,omitempty" jsonschema:"mobile device id, name, or #serial"`
+	APK     string `json:"apk,omitempty" jsonschema:"standalone APK package or label"`
+	Account string `json:"account,omitempty" jsonschema:"isolated APK multi-account id or name"`
+}
+
+func (r resumeHumanIn) who() string { return r.Profile }
 
 type openProfileIn struct {
 	Profile  string `json:"profile" jsonschema:"profile id, name, or #serial"`
@@ -270,6 +282,20 @@ func addD[In whoer](s *Server, srv *mcp.Server, name, desc string, fn func(conte
 	register(s, srv, name, desc, false, true, fn)
 }
 
+func toolTimeoutFor(name string) time.Duration {
+	switch name {
+	case "request_human":
+		return 310 * time.Second
+	case "download_media":
+		return 600 * time.Second
+	case "open_device", "open_apk", "open_apk_account",
+		"device_install_apk", "apk_add", "device_push_file", "apk_push_file", "device_reset":
+		return 300 * time.Second
+	default:
+		return toolTimeout
+	}
+}
+
 func register[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly, destructive bool, fn func(context.Context, In) (*mcp.CallToolResult, error)) {
 	t := &mcp.Tool{Name: name, Description: desc, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: &yes}}
 	if !readOnly {
@@ -279,14 +305,7 @@ func register[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly,
 		if req.Session != nil {
 			ctx = withMCPSession(ctx, req.Session.ID())
 		}
-		timeout := toolTimeout
-		switch name {
-		case "request_human":
-			timeout = 310 * time.Second
-		case "download_media":
-			timeout = 600 * time.Second
-		}
-		ctx, cancel := context.WithTimeout(ctx, timeout)
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor(name))
 		defer cancel()
 		start := time.Now()
 		id := ""
@@ -544,71 +563,11 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 	if s.Media != nil {
 		s.addMediaTools(srv, allowedOrigins)
 	}
+	s.addSharedMCPTools(srv)
 	if !wantWeb {
 		s.addUploadTools(srv, "The uploads folder is empty.")
 		return srv
 	}
-	add(s, srv, "record_start", "Record subsequent agent actions on a profile or device into a flow. Stop with record_stop.", false,
-		func(ctx context.Context, in mcpRecordIn) (*mcp.CallToolResult, error) {
-			if (in.Profile == "") == (in.Device == "") {
-				return nil, apperr.New("api_surface", "give profile or device, not both")
-			}
-			key, err := s.sessionKey(sessionIn{Profile: in.Profile, Device: in.Device})
-			if err != nil {
-				return nil, err
-			}
-			sid := mcpSession(ctx)
-			if sid == "" {
-				return nil, apperr.New("session_missing", "MCP session id is missing")
-			}
-			owner := "mcp:" + sid
-			recKey := key
-			if pid, ok := strings.CutPrefix(key, "profile:"); ok {
-				if _, err := (&s.leases).holdProfile(pid, owner, time.Hour); err != nil {
-					return nil, err
-				}
-				recKey = "record:profile:" + pid + ":" + sid
-			} else if o := (&s.leases).ownerOf(key); o != "" && o != owner {
-				return nil, apperr.New("profile_busy", "held by another agent session").Safe()
-			}
-			if _, err := (&s.leases).acquireFor(recKey, owner, time.Hour); err != nil {
-				return nil, err
-			}
-			surface := in.Profile
-			if surface == "" {
-				surface = in.Device
-			}
-			(&s.leases).setRecordKey(recKey, surface)
-			return text("Recording. Do the task, then call record_stop to get the flow JSON."), nil
-		})
-
-	add(s, srv, "record_stop", "Stop recording and return the flow JSON (optionally saving it as a reusable flow with save_as).", false,
-		func(ctx context.Context, in recordStopIn) (*mcp.CallToolResult, error) {
-			sid := mcpSession(ctx)
-			flow, ok := (&s.leases).flowForOwner("mcp:" + sid)
-			if !ok {
-				return nil, apperr.New("session_not_found", "this session is not recording")
-			}
-			b, _ := json.MarshalIndent(flow, "", "  ")
-			(&s.leases).stopRecordOwner("mcp:" + sid)
-			if strings.TrimSpace(in.SaveAs) != "" && s.Flows != "" {
-				var raw struct {
-					Profile string            `json:"profile"`
-					Device  string            `json:"device"`
-					Steps   []json.RawMessage `json:"steps"`
-				}
-				if json.Unmarshal(b, &raw) == nil && len(raw.Steps) > 0 {
-					surface := "web"
-					if raw.Device != "" {
-						surface = "mobile"
-					}
-					if saved, err := s.flowStore().Save(automation.SavedFlow{Name: in.SaveAs, Surface: surface, Steps: raw.Steps}); err == nil {
-						return text(fmt.Sprintf("Saved flow %q (%d steps).\n%s", saved.Name, len(saved.Steps), string(b))), nil
-					}
-				}
-			}
-			return text(string(b)), nil
-		})
 
 	add(s, srv, "list_profiles", "List the browser profiles: id, #serial, name, open or not, platforms and tags.", true,
 		func(_ context.Context, in listIn) (*mcp.CallToolResult, error) {
@@ -732,89 +691,6 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 				return nil, err
 			}
 			return text(fmt.Sprintf("%q is now visible in a browser window. Ask the user to complete the step, then continue.", p.Name)), nil
-		})
-
-	add(s, srv, "request_human", "Hand a running profile to the user for CAPTCHA, 2FA, or manual login. Opens a visible window, locks agent input so you and the user do not collide, shows a banner in AnyProfile, and waits until the user hands control back.", false,
-		func(ctx context.Context, in requestHumanIn) (*mcp.CallToolResult, error) {
-			p, err := s.profile(in.Profile)
-			if err != nil {
-				return nil, err
-			}
-			if p.State != "running" {
-				return nil, apperr.Newf("agent_not_open", "%q is not open; call open_profile first", p.Name).Safe()
-			}
-			reason := strings.TrimSpace(in.Reason)
-			if reason == "" {
-				reason = "Manual step required (CAPTCHA / 2FA / login)"
-			}
-			curURL := ""
-			if _, b, berr := s.browser(in.Profile); berr == nil {
-				if tabs, terr := b.Tabs(ctx); terr == nil && len(tabs) > 0 {
-					curURL = tabs[0].URL
-					if sid := mcpSession(ctx); sid != "" {
-						if cur := (&s.leases).currentTab("mcp:"+sid, p.ID); cur != "" {
-							for _, t := range tabs {
-								if t.ID == cur {
-									curURL = t.URL
-									break
-								}
-							}
-						}
-					}
-				}
-			}
-			if sh, ok := s.backend.(interface{ Show(id string) error }); ok {
-				if err := sh.Show(p.ID); err != nil {
-					return nil, err
-				}
-			}
-			entry := (&s.handoffs).start(Handoff{
-				ProfileID:   p.ID,
-				ProfileName: p.Name,
-				Reason:      reason,
-				URL:         curURL,
-			})
-			s.notifyHandoff()
-
-			wait := in.Wait == nil || *in.Wait
-			if !wait {
-				return text(fmt.Sprintf("Handed %q to the user (%s). Agent input is paused until they click Done in AnyProfile or you call resume_from_human after they confirm.", p.Name, reason)), nil
-			}
-			secs := in.TimeoutSeconds
-			if secs <= 0 {
-				secs = 180
-			} else if secs > 300 {
-				secs = 300
-			}
-			timer := time.NewTimer(time.Duration(secs) * time.Second)
-			defer timer.Stop()
-			select {
-			case <-entry.done:
-				if entry.result.cancelled {
-					msg := fmt.Sprintf("User cancelled the handoff on %q", p.Name)
-					if entry.result.note != "" {
-						msg += " (" + entry.result.note + ")"
-					}
-					return text(msg + ". Stop this step and ask the user how to proceed."), nil
-				}
-				return text(fmt.Sprintf("User completed the handoff on %q. Control is back to the agent; take a fresh snapshot and continue.", p.Name)), nil
-			case <-timer.C:
-				return text(fmt.Sprintf("Timed out after %ds waiting for the user on %q. The profile stays paused for human takeover; ask the user in chat and wait for them to click Done in AnyProfile or confirm before calling resume_from_human.", secs, p.Name)), nil
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			}
-		})
-
-	add(s, srv, "resume_from_human", "Release a human-in-the-loop takeover lock on a profile after the user confirms in chat that they finished the manual step.", false,
-		func(_ context.Context, in profileArg) (*mcp.CallToolResult, error) {
-			p, err := s.profile(in.Profile)
-			if err != nil {
-				return nil, err
-			}
-			if !s.ResolveHandoff(p.ID, false, "resumed by agent") {
-				return text(fmt.Sprintf("%q has no active human handoff.", p.Name)), nil
-			}
-			return text(fmt.Sprintf("Resumed agent control on %q. Take a fresh snapshot before acting.", p.Name)), nil
 		})
 
 	add(s, srv, "list_tabs", "List the tabs of an open profile.", true,
@@ -1302,6 +1178,174 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			return tabLine(t), nil
 		})
 
+	return srv
+}
+
+func (s *Server) addSharedMCPTools(srv *mcp.Server) {
+	add(s, srv, "record_start", "Record subsequent agent actions on a profile, device, APK, or APK account into a flow. Stop with record_stop.", false,
+		func(ctx context.Context, in mcpRecordIn) (*mcp.CallToolResult, error) {
+			n := 0
+			for _, v := range []string{in.Profile, in.Device, in.APK, in.Account} {
+				if strings.TrimSpace(v) != "" {
+					n++
+				}
+			}
+			if n != 1 {
+				return nil, apperr.New("api_surface", "give exactly one of profile, device, apk, or account")
+			}
+			sid := mcpSession(ctx)
+			if sid == "" {
+				return nil, apperr.New("session_missing", "MCP session id is missing")
+			}
+			owner := "mcp:" + sid
+			var key, recKey, surface string
+			switch {
+			case in.Profile != "" || in.Device != "":
+				var err error
+				key, err = s.sessionKey(sessionIn{Profile: in.Profile, Device: in.Device})
+				if err != nil {
+					return nil, err
+				}
+				recKey = key
+				if pid, ok := strings.CutPrefix(key, "profile:"); ok {
+					if _, err := (&s.leases).holdProfile(pid, owner, time.Hour); err != nil {
+						return nil, err
+					}
+					recKey = "record:profile:" + pid + ":" + sid
+				} else if o := (&s.leases).ownerOf(key); o != "" && o != owner {
+					return nil, apperr.New("profile_busy", "held by another agent session").Safe()
+				}
+				surface = in.Profile
+				if surface == "" {
+					surface = in.Device
+				}
+			case in.Account != "":
+				if s.APK == nil {
+					return nil, apperr.New("apk_unavailable", "APK backend is unavailable")
+				}
+				accs, ok := s.APK.(APKAccountBackend)
+				if !ok {
+					return nil, apperr.New("apk_unsupported", "APK accounts are not supported")
+				}
+				a, err := resolveAPKAccount(accs, in.Account)
+				if err != nil {
+					return nil, err
+				}
+				key = "apk_account:" + a.ID
+				recKey = key
+				if o := (&s.leases).ownerOf(key); o != "" && o != owner {
+					return nil, apperr.New("apk_busy", "APK account is held by another agent session").Safe()
+				}
+				surface = a.Name
+			case in.APK != "":
+				if s.APK == nil {
+					return nil, apperr.New("apk_unavailable", "APK backend is unavailable")
+				}
+				a, err := s.apk(in.APK)
+				if err != nil {
+					return nil, err
+				}
+				key = apkLeaseKey
+				recKey = key
+				if o := (&s.leases).ownerOf(key); o != "" && o != owner {
+					return nil, apperr.New("apk_busy", "the APK runner is held by another agent session").Safe()
+				}
+				surface = a.Package
+			}
+			if _, err := (&s.leases).acquireFor(recKey, owner, time.Hour); err != nil {
+				return nil, err
+			}
+			(&s.leases).setRecordKey(recKey, surface)
+			return text("Recording. Do the task, then call record_stop to get the flow JSON."), nil
+		})
+
+	add(s, srv, "record_stop", "Stop recording and return the flow JSON (optionally saving it as a reusable flow with save_as).", false,
+		func(ctx context.Context, in recordStopIn) (*mcp.CallToolResult, error) {
+			sid := mcpSession(ctx)
+			flow, ok := (&s.leases).flowForOwner("mcp:" + sid)
+			if !ok {
+				return nil, apperr.New("session_not_found", "this session is not recording")
+			}
+			b, _ := json.MarshalIndent(flow, "", "  ")
+			(&s.leases).stopRecordOwner("mcp:" + sid)
+			if strings.TrimSpace(in.SaveAs) != "" && s.Flows != "" {
+				var raw struct {
+					Profile string            `json:"profile"`
+					Device  string            `json:"device"`
+					Steps   []json.RawMessage `json:"steps"`
+				}
+				if json.Unmarshal(b, &raw) == nil && len(raw.Steps) > 0 {
+					surface := "web"
+					if raw.Device != "" {
+						surface = "mobile"
+					}
+					if saved, err := s.flowStore().Save(automation.SavedFlow{Name: in.SaveAs, Surface: surface, Steps: raw.Steps}); err == nil {
+						return text(fmt.Sprintf("Saved flow %q (%d steps).\n%s", saved.Name, len(saved.Steps), string(b))), nil
+					}
+				}
+			}
+			return text(string(b)), nil
+		})
+
+	add(s, srv, "request_human", "Hand a running profile, mobile device, APK, or APK account to the user for CAPTCHA, 2FA, or manual login. Opens a visible window, locks agent input, shows a banner in AnyProfile, and waits until the user hands control back.", false,
+		func(ctx context.Context, in requestHumanIn) (*mcp.CallToolResult, error) {
+			key, name, curURL, err := s.prepareHandoffSurface(ctx, in.Profile, in.Device, in.APK, in.Account)
+			if err != nil {
+				return nil, err
+			}
+			reason := strings.TrimSpace(in.Reason)
+			if reason == "" {
+				reason = "Manual step required (CAPTCHA / 2FA / login)"
+			}
+			entry := (&s.handoffs).start(Handoff{
+				ProfileID:   key,
+				ProfileName: name,
+				Reason:      reason,
+				URL:         curURL,
+			})
+			s.notifyHandoff()
+
+			wait := in.Wait == nil || *in.Wait
+			if !wait {
+				return text(fmt.Sprintf("Handed %q to the user (%s). Agent input is paused until they click Done in AnyProfile or you call resume_from_human after they confirm.", name, reason)), nil
+			}
+			secs := in.TimeoutSeconds
+			if secs <= 0 {
+				secs = 180
+			} else if secs > 300 {
+				secs = 300
+			}
+			timer := time.NewTimer(time.Duration(secs) * time.Second)
+			defer timer.Stop()
+			select {
+			case <-entry.done:
+				if entry.result.cancelled {
+					msg := fmt.Sprintf("User cancelled the handoff on %q", name)
+					if entry.result.note != "" {
+						msg += " (" + entry.result.note + ")"
+					}
+					return text(msg + ". Stop this step and ask the user how to proceed."), nil
+				}
+				return text(fmt.Sprintf("User completed the handoff on %q. Control is back to the agent; take a fresh snapshot and continue.", name)), nil
+			case <-timer.C:
+				return text(fmt.Sprintf("Timed out after %ds waiting for the user on %q. The target stays paused for human takeover; ask the user in chat and wait for them to click Done in AnyProfile or confirm before calling resume_from_human.", secs, name)), nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+
+	add(s, srv, "resume_from_human", "Release a human-in-the-loop takeover lock on a profile, mobile device, APK, or APK account after the user confirms in chat that they finished the manual step.", false,
+		func(_ context.Context, in resumeHumanIn) (*mcp.CallToolResult, error) {
+			key, name, err := s.resolveHandoffSurface(in.Profile, in.Device, in.APK, in.Account)
+			if err != nil {
+				return nil, err
+			}
+			if !s.ResolveHandoff(key, false, "resumed by agent") {
+				return text(fmt.Sprintf("%q has no active human handoff.", name)), nil
+			}
+			return text(fmt.Sprintf("Resumed agent control on %q. Take a fresh snapshot before acting.", name)), nil
+		})
+
 	add(s, srv, "recipe", "Step-by-step instructions for a task on a platform (like uploading a video), written for you. Without a name, lists them.", true,
 		func(_ context.Context, in recipeIn) (*mcp.CallToolResult, error) {
 			rs, errs := s.recipes()
@@ -1327,8 +1371,127 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			}
 			return nil, apperr.Newf("recipe_not_found", "no recipe %q; call recipe without a name to list them", in.Name)
 		})
+}
 
-	return srv
+func (s *Server) resolveHandoffSurface(profileRef, deviceRef, apkRef, accountRef string) (key, name string, err error) {
+	n := 0
+	for _, v := range []string{profileRef, deviceRef, apkRef, accountRef} {
+		if strings.TrimSpace(v) != "" {
+			n++
+		}
+	}
+	if n != 1 {
+		return "", "", apperr.New("api_surface", "give exactly one of profile, device, apk, or account")
+	}
+	switch {
+	case profileRef != "":
+		p, err := s.profile(profileRef)
+		if err != nil {
+			return "", "", err
+		}
+		return p.ID, p.Name, nil
+	case deviceRef != "":
+		if s.Mobile == nil {
+			return "", "", apperr.New("mobile_unavailable", "mobile backend is unavailable")
+		}
+		d, err := s.device(deviceRef)
+		if err != nil {
+			return "", "", err
+		}
+		return "device:" + d.ID, d.Name, nil
+	case accountRef != "":
+		if s.APK == nil {
+			return "", "", apperr.New("apk_unavailable", "APK backend is unavailable")
+		}
+		accs, ok := s.APK.(APKAccountBackend)
+		if !ok {
+			return "", "", apperr.New("apk_unsupported", "APK accounts are not supported")
+		}
+		a, err := resolveAPKAccount(accs, accountRef)
+		if err != nil {
+			return "", "", err
+		}
+		return "apk_account:" + a.ID, a.Name, nil
+	default:
+		if s.APK == nil {
+			return "", "", apperr.New("apk_unavailable", "APK backend is unavailable")
+		}
+		a, err := s.apk(apkRef)
+		if err != nil {
+			return "", "", err
+		}
+		return "apk:" + a.Package, a.Label, nil
+	}
+}
+
+func (s *Server) prepareHandoffSurface(ctx context.Context, profileRef, deviceRef, apkRef, accountRef string) (key, name, curURL string, err error) {
+	key, name, err = s.resolveHandoffSurface(profileRef, deviceRef, apkRef, accountRef)
+	if err != nil {
+		return "", "", "", err
+	}
+	switch {
+	case profileRef != "":
+		p, err := s.profile(profileRef)
+		if err != nil {
+			return "", "", "", err
+		}
+		if p.State != "running" {
+			return "", "", "", apperr.Newf("agent_not_open", "%q is not open; call open_profile first", p.Name).Safe()
+		}
+		if _, b, berr := s.browser(profileRef); berr == nil {
+			if tabs, terr := b.Tabs(ctx); terr == nil && len(tabs) > 0 {
+				curURL = tabs[0].URL
+				if sid := mcpSession(ctx); sid != "" {
+					if cur := (&s.leases).currentTab("mcp:"+sid, p.ID); cur != "" {
+						for _, t := range tabs {
+							if t.ID == cur {
+								curURL = t.URL
+								break
+							}
+						}
+					}
+				}
+			}
+		}
+		if sh, ok := s.backend.(interface{ Show(id string) error }); ok {
+			if err := sh.Show(p.ID); err != nil {
+				return "", "", "", err
+			}
+		}
+	case deviceRef != "":
+		d, err := s.device(deviceRef)
+		if err != nil {
+			return "", "", "", err
+		}
+		if d.State != "running" {
+			return "", "", "", apperr.Newf("mobile_not_running", "%q is not open; call open_device", d.Name)
+		}
+		_ = s.Mobile.ShowMobile(ctx, d.ID)
+	case accountRef != "":
+		accs := s.APK.(APKAccountBackend)
+		a, err := resolveAPKAccount(accs, accountRef)
+		if err != nil {
+			return "", "", "", err
+		}
+		if a.State != "running" {
+			return "", "", "", apperr.Newf("apk_not_running", "%q is not open; call open_apk_account", a.Name)
+		}
+		if sh, ok := accs.(interface {
+			ShowAPKAccount(context.Context, string) error
+		}); ok {
+			_ = sh.ShowAPKAccount(ctx, a.ID)
+		}
+	default:
+		a, err := s.apk(apkRef)
+		if err != nil {
+			return "", "", "", err
+		}
+		if !a.Running {
+			return "", "", "", apperr.Newf("apk_not_running", "%q is not open; call open_apk", a.Label)
+		}
+		_ = s.APK.ShowAPK(ctx, a.Package)
+	}
+	return key, name, curURL, nil
 }
 
 func containsFold(list []string, s string) bool {

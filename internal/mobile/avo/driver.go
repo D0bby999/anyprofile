@@ -1112,6 +1112,24 @@ func (d *Driver) SetUpstream(id string, up *netproxy.Upstream) error {
 	return nil
 }
 
+func (d *Driver) HumanTap(ctx context.Context, dev mobile.Device, x, y int) error {
+	p := d.proc(dev.ID)
+	if p == nil || p.ctrlSock == "" {
+		return errors.New("the device is not running")
+	}
+	_, err := sendControl(ctx, p.ctrlSock, fmt.Sprintf("human-tap %d %d", x, y))
+	return err
+}
+
+func (d *Driver) HumanSwipe(ctx context.Context, dev mobile.Device, x1, y1, x2, y2, ms int) error {
+	p := d.proc(dev.ID)
+	if p == nil || p.ctrlSock == "" {
+		return errors.New("the device is not running")
+	}
+	_, err := sendControl(ctx, p.ctrlSock, fmt.Sprintf("human-swipe %d %d %d %d %d", x1, y1, x2, y2, ms))
+	return err
+}
+
 func logTail(path string) string {
 	b, err := os.ReadFile(path)
 	if err != nil {

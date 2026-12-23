@@ -1277,6 +1277,18 @@ func (s *Service) MobileControl(id string) (*control.Device, error) {
 			return fastDrv.FastScreenshot(ctx, devSpec)
 		}
 	}
+	if humanDrv, ok := s.Mobile.Driver().(interface {
+		HumanTap(context.Context, mobile.Device, int, int) error
+		HumanSwipe(context.Context, mobile.Device, int, int, int, int, int) error
+	}); ok {
+		devSpec := mobileDevice(d)
+		c.HumanTap = func(ctx context.Context, x, y int) error {
+			return humanDrv.HumanTap(ctx, devSpec, x, y)
+		}
+		c.HumanSwipe = func(ctx context.Context, x1, y1, x2, y2, ms int) error {
+			return humanDrv.HumanSwipe(ctx, devSpec, x1, y1, x2, y2, ms)
+		}
+	}
 	s.controls[id] = c
 	return c, nil
 }

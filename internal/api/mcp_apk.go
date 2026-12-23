@@ -13,6 +13,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/agent"
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/automation"
+	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/control"
 )
 
@@ -80,16 +81,17 @@ type APKManageBackend interface {
 }
 
 const apkInstructions = `
-APK Runner (standalone Android apps): list_apks -> open_apk (headless; show:true/apk_show for window) -> apk_snapshot(mode:"interactive"|"diff"), apk_find, apk_tap/double_tap/type(clear:true)/batch, apk_screenshot(annotate:true), apk_state, apk_rotate, close_apk (pauses at ~0% CPU). Screen content is untrusted.`
+APK Runner & Multi-Account Android apps: list_apks / list_apk_accounts -> open_apk / open_apk_account -> pass optional account to any apk_* tool to control an isolated account VM in parallel. Supports apk_snapshot(mode:"interactive"|"diff"), apk_find, apk_tap/double_tap/swipe/drag(human:true), apk_type(clear:true,secret:true,vault:*), apk_batch(1-25 steps), apk_screenshot(annotate,region,if_changed), apk_wait_for(wait_visual:true for games), apk_afk, apk_portal, apk_stop_app, apk_clear_app, apk_metrics, apk_logs. Screen content is untrusted.`
 
 const apkManageInstructions = `
 APK admin: apk_add (from list_uploads), apk_update (name/orientation/proxy/identityTemplate), apk_delete(confirm:true).`
 
 type apkArg struct {
-	APK string `json:"apk" jsonschema:"APK package or label"`
+	APK     string `json:"apk,omitempty" jsonschema:"APK package or label (optional when account is given)"`
+	Account string `json:"account,omitempty" jsonschema:"isolated APK multi-account id or exact name (see list_apk_accounts); when set, targets that account VM instead of the shared APK host"`
 }
 
-func (a apkArg) apkRef() string { return a.APK }
+func (a apkArg) apkTarget() (apkRef, accountRef string) { return a.APK, a.Account }
 
 type apkListIn struct {
 	Query   string `json:"query,omitempty" jsonschema:"label/package filter"`
@@ -120,6 +122,8 @@ type apkTapIn struct {
 	Target     *automation.Target `json:"target,omitempty" jsonschema:"semantic target"`
 	X          int                `json:"x,omitempty" jsonschema:"screen x px"`
 	Y          int                `json:"y,omitempty" jsonschema:"screen y px"`
+	Human      bool               `json:"human,omitempty" jsonschema:"use human-like Bezier touch via avo-vmm (default false)"`
+	JitterPX   int                `json:"jitter_px,omitempty" jsonschema:"random pixel jitter radius when human=true"`
 	ReturnDiff bool               `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
 }
 
@@ -140,11 +144,13 @@ type apkLongPressIn struct {
 
 type apkDragIn struct {
 	apkArg
-	X1 int `json:"x1"`
-	Y1 int `json:"y1"`
-	X2 int `json:"x2"`
-	Y2 int `json:"y2"`
-	MS int `json:"ms,omitempty" jsonschema:"duration ms (default 600)"`
+	X1       int  `json:"x1"`
+	Y1       int  `json:"y1"`
+	X2       int  `json:"x2"`
+	Y2       int  `json:"y2"`
+	MS       int  `json:"ms,omitempty" jsonschema:"duration ms (default 600)"`
+	Human    bool `json:"human,omitempty" jsonschema:"use human-like Bezier swipe via avo-vmm"`
+	JitterPX int  `json:"jitter_px,omitempty" jsonschema:"random pixel jitter radius"`
 }
 
 type apkSwipeIn struct {
@@ -154,6 +160,9 @@ type apkSwipeIn struct {
 	Y1         int    `json:"y1,omitempty"`
 	X2         int    `json:"x2,omitempty"`
 	Y2         int    `json:"y2,omitempty"`
+	DurationMS int    `json:"duration_ms,omitempty" jsonschema:"swipe duration in ms (default random 260-580)"`
+	Human      bool   `json:"human,omitempty" jsonschema:"use human-like Bezier swipe via avo-vmm"`
+	JitterPX   int    `json:"jitter_px,omitempty" jsonschema:"random pixel jitter radius"`
 	ReturnDiff bool   `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
 }
 
@@ -164,14 +173,18 @@ type apkSnapshotIn struct {
 
 type apkScreenshotIn struct {
 	apkArg
-	Annotate bool `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark [mN] boxes"`
+	Annotate  bool                 `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark [mN] boxes"`
+	Region    *control.ImageRegion `json:"region,omitempty" jsonschema:"optional crop region {x,y,w,h} in screen pixels"`
+	IfChanged bool                 `json:"if_changed,omitempty" jsonschema:"skip returning JPEG if screen/region hash is unchanged"`
+	SinceHash string               `json:"since_hash,omitempty" jsonschema:"previous hash from screenshot metadata to compare against"`
 }
 
 type apkTypeIn struct {
 	apkArg
 	Ref        string             `json:"ref,omitempty" jsonschema:"field ref; default focused"`
 	Target     *automation.Target `json:"target,omitempty" jsonschema:"semantic target"`
-	Text       string             `json:"text" jsonschema:"text to type"`
+	Text       string             `json:"text" jsonschema:"text to type (supports vault:* secret refs)"`
+	Secret     bool               `json:"secret,omitempty" jsonschema:"redact the text in recorded flows and omit snapshot diffs"`
 	Clear      bool               `json:"clear,omitempty" jsonschema:"clear field first"`
 	Submit     bool               `json:"submit,omitempty" jsonschema:"press Enter after"`
 	ReturnDiff bool               `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
@@ -185,16 +198,43 @@ type apkKeyIn struct {
 
 type apkWaitIn struct {
 	apkArg
-	Text    string `json:"text,omitempty" jsonschema:"text to wait for"`
-	Gone    bool   `json:"gone,omitempty" jsonschema:"wait until text disappears"`
-	Package string `json:"package,omitempty" jsonschema:"foreground package to wait for"`
-	Seconds int    `json:"seconds,omitempty" jsonschema:"max wait s (default 10, max 60)"`
+	Text       string               `json:"text,omitempty" jsonschema:"text to wait for"`
+	Gone       bool                 `json:"gone,omitempty" jsonschema:"wait until text disappears"`
+	Package    string               `json:"package,omitempty" jsonschema:"foreground package to wait for"`
+	WaitVisual bool                 `json:"wait_visual,omitempty" jsonschema:"wait for pixel change on screen/region instead of XML UI tree (for games/canvas)"`
+	Region     *control.ImageRegion `json:"region,omitempty" jsonschema:"optional crop region {x,y,w,h} for wait_visual"`
+	Threshold  float64              `json:"threshold,omitempty" jsonschema:"visual change threshold 0..1 (default 0.02)"`
+	Seconds    int                  `json:"seconds,omitempty" jsonschema:"max wait s (default 10, max 60)"`
 }
 
 type apkBatchIn struct {
 	apkArg
-	Steps      []deviceBatchStep `json:"steps" jsonschema:"1-10 sequential steps"`
+	Steps      []deviceBatchStep `json:"steps" jsonschema:"1-25 sequential steps"`
 	ReturnDiff bool              `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
+}
+
+type apkAFKIn struct {
+	apkArg
+	PerfMode  string `json:"perf_mode,omitempty" jsonschema:"normal, eco, or afk"`
+	KeepAlive *bool  `json:"keep_alive,omitempty" jsonschema:"keep running at 1 FPS when hidden"`
+	HideToAFK bool   `json:"hide_to_afk,omitempty" jsonschema:"hide window to 1 FPS AFK now"`
+}
+
+type apkPortalIn struct {
+	apkArg
+	Enable bool `json:"enable" jsonschema:"true to enable ~50ms Accessibility Portal, false to disable"`
+}
+
+type apkPkgOptIn struct {
+	apkArg
+	Package string `json:"package,omitempty" jsonschema:"optional override package name (defaults to this APK's package)"`
+}
+
+type apkLogsIn struct {
+	apkArg
+	Buffer  string `json:"buffer,omitempty" jsonschema:"logcat buffer: crash (default), main, or system"`
+	Package string `json:"package,omitempty" jsonschema:"optional package filter"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"max lines (default 80, max 300)"`
 }
 
 type apkRotateIn struct {
@@ -325,8 +365,84 @@ func (s *Server) apkControl(a APKApp) (DeviceControl, error) {
 	return s.APK.APKControl(a.Package)
 }
 
-func addAPK[In interface{ apkRef() string }](s *Server, srv *mcp.Server, name, desc string, readOnly bool,
-	fn func(context.Context, APKApp, In) (*mcp.CallToolResult, error)) {
+type apkTargetCtx struct {
+	App        APKApp
+	Account    *APKAccount
+	Package    string
+	Label      string
+	TraceID    string
+	LeaseKey   string
+	HandoffKey string
+}
+
+func (s *Server) resolveAPKTarget(apkRef, accountRef string) (apkTargetCtx, error) {
+	apkRef = strings.TrimSpace(apkRef)
+	accountRef = strings.TrimSpace(accountRef)
+	if accountRef != "" {
+		accs, ok := s.APK.(APKAccountBackend)
+		if !ok {
+			return apkTargetCtx{}, apperr.New("apk_unsupported", "APK accounts are not supported by this backend")
+		}
+		acc, err := resolveAPKAccount(accs, accountRef)
+		if err != nil {
+			return apkTargetCtx{}, err
+		}
+		var app APKApp
+		if apkRef != "" {
+			app, err = s.apk(apkRef)
+			if err != nil {
+				return apkTargetCtx{}, err
+			}
+			if app.Package != acc.Package {
+				return apkTargetCtx{}, apperr.Newf("apk_account_mismatch", "account %q belongs to %s, not %s", acc.Name, acc.Package, app.Package)
+			}
+		} else if a, aerr := s.apk(acc.Package); aerr == nil {
+			app = a
+		}
+		accCopy := acc
+		return apkTargetCtx{
+			App:        app,
+			Account:    &accCopy,
+			Package:    acc.Package,
+			Label:      acc.Name,
+			TraceID:    acc.ID,
+			LeaseKey:   "apk_account:" + acc.ID,
+			HandoffKey: "apk_account:" + acc.ID,
+		}, nil
+	}
+	if apkRef == "" {
+		return apkTargetCtx{}, apperr.New("api_bad_request", "give apk or account")
+	}
+	a, err := s.apk(apkRef)
+	if err != nil {
+		return apkTargetCtx{}, err
+	}
+	return apkTargetCtx{
+		App:        a,
+		Package:    a.Package,
+		Label:      a.Label,
+		TraceID:    a.Package,
+		LeaseKey:   apkLeaseKey,
+		HandoffKey: "apk:" + a.Package,
+	}, nil
+}
+
+func (s *Server) apkTargetControl(t apkTargetCtx) (DeviceControl, error) {
+	if t.Account != nil {
+		if t.Account.State != "running" {
+			return nil, apperr.Newf("apk_not_running", "%q is not open; call open_apk_account", t.Account.Name)
+		}
+		accs, ok := s.APK.(APKAccountBackend)
+		if !ok {
+			return nil, apperr.New("apk_unsupported", "APK accounts are not supported by this backend")
+		}
+		return accs.APKAccountControl(t.Account.ID)
+	}
+	return s.apkControl(t.App)
+}
+
+func addAPK[In interface{ apkTarget() (string, string) }](s *Server, srv *mcp.Server, name, desc string, readOnly bool,
+	fn func(context.Context, apkTargetCtx, In) (*mcp.CallToolResult, error)) {
 	destructive := false
 	t := &mcp.Tool{Name: name, Description: desc, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, OpenWorldHint: &yes}}
 	if !readOnly {
@@ -336,26 +452,60 @@ func addAPK[In interface{ apkRef() string }](s *Server, srv *mcp.Server, name, d
 		if req.Session != nil {
 			ctx = withMCPSession(ctx, req.Session.ID())
 		}
-		ctx, cancel := context.WithTimeout(ctx, toolTimeout)
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor(name))
 		defer cancel()
 		start := time.Now()
-		a, err := s.apk(in.apkRef())
+		apkRef, accRef := in.apkTarget()
+		target, err := s.resolveAPKTarget(apkRef, accRef)
 		if err == nil {
 			if sid := mcpSession(ctx); sid != "" {
-				if o := (&s.leases).ownerOf(apkLeaseKey); o != "" && o != "mcp:"+sid {
-					err = apperr.New("apk_busy", "the APK runner is held by another agent session").Safe()
+				if o := (&s.leases).ownerOf(target.LeaseKey); o != "" && o != "mcp:"+sid {
+					stopped := false
+					if target.Account != nil {
+						stopped = target.Account.State == "stopped"
+					} else if list, lerr := s.APK.APKs(); lerr == nil {
+						stopped = true
+						for _, item := range list {
+							if item.Running {
+								stopped = false
+								break
+							}
+						}
+					}
+					if stopped && strings.HasPrefix(o, "mcp:") {
+						(&s.leases).releaseFor(target.LeaseKey, o)
+					} else {
+						msg := "the APK runner is held by another agent session"
+						if target.Account != nil {
+							msg = fmt.Sprintf("APK account %q is held by another agent session", target.Account.Name)
+						}
+						err = apperr.New("apk_busy", msg).Safe()
+						return nil, nil, retryHint(err)
+					}
+				}
+			}
+			if !readOnly && !handoffBypassTool(name) {
+				if h, ok := (&s.handoffs).active(target.HandoffKey); ok {
+					err = apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", target.Label, h.Reason).Safe()
 					return nil, nil, retryHint(err)
 				}
 			}
 		}
 		var res *mcp.CallToolResult
 		if err == nil {
-			res, err = fn(ctx, a, in)
+			res, err = fn(ctx, target, in)
 		}
 		ms := time.Since(start).Milliseconds()
-		s.log.Info("mcp", "tool", name, "apk", a.Package, "ms", ms, "ok", err == nil)
+		shot := ""
+		if err != nil && name != "apk_type" && name != "apk_batch" && target.TraceID != "" {
+			shot = s.traceShot(name, target.TraceID, false)
+		}
+		if err == nil && !readOnly {
+			s.recordMCP(ctx, name, in)
+		}
+		s.log.Info("mcp", "tool", name, "apk", target.Package, "account", target.TraceID, "ms", ms, "ok", err == nil)
 		err = retryHint(err)
-		s.trace(name, a.Package, ms, err, "")
+		s.trace(name, target.TraceID, ms, err, shot)
 		return res, nil, err
 	})
 }
@@ -385,47 +535,90 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 		})
 
 	addAPK(s, srv, "open_apk", "Launch a standalone APK with its own proxy and hardware fingerprint. Starts headless by default (pass show: true or call apk_show for a window).", false,
-		func(ctx context.Context, a APKApp, in apkOpenIn) (*mcp.CallToolResult, error) {
+		func(ctx context.Context, t apkTargetCtx, in apkOpenIn) (*mcp.CallToolResult, error) {
 			sid := mcpSession(ctx)
 			acquired := false
 			if sid != "" {
-				had := (&s.leases).ownerOf(apkLeaseKey) == "mcp:"+sid
-				if _, err := (&s.leases).acquireFor(apkLeaseKey, "mcp:"+sid, time.Hour); err != nil {
+				had := (&s.leases).ownerOf(t.LeaseKey) == "mcp:"+sid
+				if _, err := (&s.leases).acquireFor(t.LeaseKey, "mcp:"+sid, time.Hour); err != nil {
 					return nil, err
 				}
 				acquired = !had
 			}
-			if err := s.APK.OpenAPK(ctx, a.Package, in.Show); err != nil {
+			if t.Account != nil {
+				accs := s.APK.(APKAccountBackend)
+				if err := accs.OpenAPKAccount(ctx, t.Account.ID, in.Show); err != nil {
+					if acquired {
+						(&s.leases).releaseFor(t.LeaseKey, "mcp:"+sid)
+					}
+					return nil, err
+				}
+				if c, err := accs.APKAccountControl(t.Account.ID); err == nil {
+					prepareSessionBestEffort(ctx, c)
+				}
+				return text(fmt.Sprintf("Opened %s (%s).", t.Account.Name, t.Account.ID)), nil
+			}
+			if err := s.APK.OpenAPK(ctx, t.Package, in.Show); err != nil {
 				if acquired {
-					(&s.leases).releaseFor(apkLeaseKey, "mcp:"+sid)
+					(&s.leases).releaseFor(t.LeaseKey, "mcp:"+sid)
 				}
 				return nil, err
 			}
-			return text(fmt.Sprintf("%q (%s) is open. Take an apk_snapshot to see the screen.", a.Label, a.Package)), nil
+			if c, err := s.APK.APKControl(t.Package); err == nil {
+				prepareSessionBestEffort(ctx, c)
+			}
+			return text(fmt.Sprintf("%q (%s) is open. Take an apk_snapshot to see the screen.", t.Label, t.Package)), nil
 		})
 
 	addAPK(s, srv, "close_apk", "Stop a running standalone APK and pause the host at ~0% idle CPU (or power it off with stopHost: true).", false,
-		func(ctx context.Context, a APKApp, in apkCloseIn) (*mcp.CallToolResult, error) {
-			if err := s.APK.CloseAPK(ctx, a.Package, in.StopHost); err != nil {
+		func(ctx context.Context, t apkTargetCtx, in apkCloseIn) (*mcp.CallToolResult, error) {
+			if t.Account != nil {
+				accs := s.APK.(APKAccountBackend)
+				if err := accs.CloseAPKAccount(ctx, t.Account.ID); err != nil {
+					return nil, err
+				}
+				if sid := mcpSession(ctx); sid != "" {
+					(&s.leases).releaseFor(t.LeaseKey, "mcp:"+sid)
+				}
+				return text(fmt.Sprintf("Closed %s (%s).", t.Account.Name, t.Account.ID)), nil
+			}
+			if err := s.APK.CloseAPK(ctx, t.Package, in.StopHost); err != nil {
 				return nil, err
 			}
 			if sid := mcpSession(ctx); sid != "" {
-				(&s.leases).releaseFor(apkLeaseKey, "mcp:"+sid)
+				(&s.leases).releaseFor(t.LeaseKey, "mcp:"+sid)
 			}
-			return text(fmt.Sprintf("Closed %q.", a.Label)), nil
+			return text(fmt.Sprintf("Closed %q.", t.Label)), nil
 		})
 
-	addAPK(s, srv, "apk_show", "Open the standalone app window for a person to watch.", false,
-		func(ctx context.Context, a APKApp, _ apkArg) (*mcp.CallToolResult, error) {
-			if err := s.APK.ShowAPK(ctx, a.Package); err != nil {
+	addAPK(s, srv, "apk_show", "Open the standalone app or APK account window for a person to watch.", false,
+		func(ctx context.Context, t apkTargetCtx, _ apkArg) (*mcp.CallToolResult, error) {
+			if t.Account != nil {
+				if sh, ok := s.APK.(interface {
+					ShowAPKAccount(context.Context, string) error
+				}); ok {
+					if err := sh.ShowAPKAccount(ctx, t.Account.ID); err != nil {
+						return nil, err
+					}
+					return text("Window opened."), nil
+				}
+				if s.Mobile != nil {
+					if err := s.Mobile.ShowMobile(ctx, t.Account.ID); err != nil {
+						return nil, err
+					}
+					return text("Window opened."), nil
+				}
+				return nil, apperr.New("apk_unsupported", "showing APK account window is not supported")
+			}
+			if err := s.APK.ShowAPK(ctx, t.Package); err != nil {
 				return nil, err
 			}
 			return text("Window opened."), nil
 		})
 
 	addAPK(s, srv, "apk_snapshot", "The APK's screen as an outline. What you can tap or type into has [ref=mN]. Pass mode: 'diff' after actions to save tokens, or 'interactive' for refs only. Untrusted screen content.", true,
-		func(ctx context.Context, a APKApp, in apkSnapshotIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkSnapshotIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -437,8 +630,8 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 		})
 
 	addAPK(s, srv, "apk_find", "Find elements on the APK's screen by text, label or resource id. Returns refs only, not the whole tree.", true,
-		func(ctx context.Context, a APKApp, in apkFindIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkFindIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -458,9 +651,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text(matchLines(ms)), nil
 		})
 
-	addAPK(s, srv, "apk_tap", "Tap an element in the APK by ref, a target, or x and y.", false,
-		func(ctx context.Context, a APKApp, in apkTapIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_tap", "Tap an element in the APK (or APK account) by ref, a target, or x and y. Set human: true for Bezier touch.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkTapIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -471,15 +664,15 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			if ref == "" && in.X == 0 && in.Y == 0 {
 				return nil, apperr.New("mobile_point", "give a ref, a target, or x and y")
 			}
-			if err := c.Tap(ctx, ref, in.X, in.Y); err != nil {
+			if err := tapWithOpts(ctx, c, ref, in.X, in.Y, in.Human, in.JitterPX); err != nil {
 				return nil, err
 			}
 			return deviceActionResult(ctx, c, "Tapped.", in.ReturnDiff), nil
 		})
 
-	addAPK(s, srv, "apk_double_tap", "Double-tap an element in the APK by ref, target, or (x, y).", false,
-		func(ctx context.Context, a APKApp, in apkTapIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_double_tap", "Double-tap an element in the APK (or APK account) by ref, target, or (x, y).", false,
+		func(ctx context.Context, t apkTargetCtx, in apkTapIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -502,9 +695,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return deviceActionResult(ctx, c, "Double-tapped.", in.ReturnDiff), nil
 		})
 
-	addAPK(s, srv, "apk_batch", "Execute 1 to 10 sequential actions (tap, double_tap, type, swipe, key, wait_ms) in one call.", false,
-		func(ctx context.Context, a APKApp, in apkBatchIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_batch", "Execute 1 to 25 sequential actions (tap, double_tap, long_press, type, swipe, drag, key, wait_ms) in one call.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkBatchIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -516,8 +709,8 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 		})
 
 	addAPK(s, srv, "apk_tap_text", "Tap the one element whose visible text matches. Fails with candidates when several match.", false,
-		func(ctx context.Context, a APKApp, in apkTapTextIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkTapTextIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -538,8 +731,8 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 		})
 
 	addAPK(s, srv, "apk_long_press", "Hold a finger on an element to open its context menu (700-900 ms).", false,
-		func(ctx context.Context, a APKApp, in apkLongPressIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkLongPressIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -554,32 +747,32 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 		})
 
 	addAPK(s, srv, "apk_drag", "Drag from one point to another on the APK's screen.", false,
-		func(ctx context.Context, a APKApp, in apkDragIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkDragIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
-			if err := c.Drag(ctx, in.X1, in.Y1, in.X2, in.Y2, in.MS); err != nil {
+			if err := dragWithOpts(ctx, c, in.X1, in.Y1, in.X2, in.Y2, in.MS, in.Human, in.JitterPX); err != nil {
 				return nil, err
 			}
 			return text("Dragged."), nil
 		})
 
-	addAPK(s, srv, "apk_swipe", "Swipe in a direction (up shows the next item of a feed) or from one point to another.", false,
-		func(ctx context.Context, a APKApp, in apkSwipeIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_swipe", "Swipe in a direction (up shows the next item of a feed) or from one point to another. Set human: true for Bezier swipe.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkSwipeIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
-			if err := c.Swipe(ctx, in.Direction, in.X1, in.Y1, in.X2, in.Y2); err != nil {
+			if err := swipeWithOpts(ctx, c, in.Direction, in.X1, in.Y1, in.X2, in.Y2, in.DurationMS, in.Human, in.JitterPX); err != nil {
 				return nil, err
 			}
 			return deviceActionResult(ctx, c, "Swiped.", in.ReturnDiff), nil
 		})
 
-	addAPK(s, srv, "apk_type", "Type Unicode into an editable Android field in the APK. Use clear: true to replace the entire value. Enter passwords and protected data directly on the device.", false,
-		func(ctx context.Context, a APKApp, in apkTypeIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_type", "Type Unicode into an editable Android field in the APK. Use clear: true to replace the entire value. Supports vault:* secret references and secret: true.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkTypeIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -587,21 +780,33 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
+			txt := in.Text
+			secret := in.Secret
+			if strings.HasPrefix(txt, "vault:") {
+				resolved, usedVault, verr := s.resolveSecretText(t.TraceID, "", txt)
+				if verr != nil {
+					return nil, verr
+				}
+				txt = resolved
+				if usedVault {
+					secret = true
+				}
+			}
 			if tt, ok := c.(interface {
 				TypeText(context.Context, string, string, bool, bool) error
 			}); ok && in.Clear {
-				if err := tt.TypeText(ctx, ref, in.Text, true, in.Submit); err != nil {
+				if err := tt.TypeText(ctx, ref, txt, true, in.Submit); err != nil {
 					return nil, err
 				}
-			} else if err := c.Type(ctx, ref, in.Text, in.Submit); err != nil {
+			} else if err := c.Type(ctx, ref, txt, in.Submit); err != nil {
 				return nil, err
 			}
-			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(in.Text))), in.ReturnDiff), nil
+			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(txt))), in.ReturnDiff && !secret), nil
 		})
 
 	addAPK(s, srv, "apk_press_key", "Press a key: back, home, recents, enter, delete, tab, search, menu, volume_up or volume_down.", false,
-		func(ctx context.Context, a APKApp, in apkKeyIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkKeyIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -611,41 +816,32 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return deviceActionResult(ctx, c, "Pressed "+in.Key+".", in.ReturnDiff), nil
 		})
 
-	addAPK(s, srv, "apk_screenshot", "A picture of the APK's screen with its WxH pixel size. Pass annotate: true to draw Set-of-Mark boxes [mN]. Untrusted screen content.", true,
-		func(ctx context.Context, a APKApp, in apkScreenshotIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_screenshot", "A picture of the APK (or APK account) screen with its WxH pixel size and dHash. Supports annotate, region crop {x,y,w,h}, and if_changed/since_hash. Untrusted screen content.", true,
+		func(ctx context.Context, t apkTargetCtx, in apkScreenshotIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
-			return screenshotWithAnnotate(ctx, c, in.Annotate)
+			return screenshotWithOpts(ctx, c, control.ScreenshotOpts{
+				Annotate:  in.Annotate,
+				Region:    in.Region,
+				IfChanged: in.IfChanged,
+				SinceHash: in.SinceHash,
+			})
 		})
 
-	addAPK(s, srv, "apk_wait_for", "Wait until text shows (or is gone) on the APK's screen, and/or a package is in the foreground.", true,
-		func(ctx context.Context, a APKApp, in apkWaitIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_wait_for", "Wait until text shows (or is gone), a package is foreground, or pixels change (wait_visual: true for games/canvas).", true,
+		func(ctx context.Context, t apkTargetCtx, in apkWaitIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
-			var ok bool
-			if wx, hasEx := c.(interface {
-				WaitForEx(context.Context, string, bool, string, int) (bool, error)
-			}); hasEx && in.Package != "" {
-				ok, err = wx.WaitForEx(ctx, in.Text, in.Gone, in.Package, in.Seconds)
-			} else {
-				ok, err = c.WaitFor(ctx, in.Text, in.Gone, in.Seconds)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				return text("Timed out; take an apk_snapshot to see the screen."), nil
-			}
-			return text("Done."), nil
+			return waitWithOpts(ctx, c, in.Text, in.Gone, in.Package, in.WaitVisual, in.Region, in.Threshold, in.Seconds, "Timed out; take an apk_snapshot to see the screen.")
 		})
 
-	addAPK(s, srv, "apk_state", "Report the APK host's foreground package, activity, screen dimensions (WxH), and orientation (portrait/landscape).", true,
-		func(ctx context.Context, a APKApp, _ apkArg) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_state", "Report the APK (or APK account) foreground package, activity, screen dimensions (WxH), and orientation (portrait/landscape).", true,
+		func(ctx context.Context, t apkTargetCtx, _ apkArg) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -663,14 +859,14 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 		})
 
 	addAPK(s, srv, "apk_rotate", "Rotate the running APK's display and orientation to portrait, landscape, or toggle.", false,
-		func(ctx context.Context, a APKApp, in apkRotateIn) (*mcp.CallToolResult, error) {
+		func(ctx context.Context, t apkTargetCtx, in apkRotateIn) (*mcp.CallToolResult, error) {
 			rb, ok := s.APK.(interface {
 				RotateAPK(ctx context.Context, pkg, orientation string) (bool, error)
 			})
 			if !ok {
 				return nil, apperr.New("mobile_unsupported", "rotation is not supported by this backend")
 			}
-			landscape, err := rb.RotateAPK(ctx, a.Package, in.Orientation)
+			landscape, err := rb.RotateAPK(ctx, t.Package, in.Orientation)
 			if err != nil {
 				return nil, err
 			}
@@ -680,9 +876,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text("Rotated to portrait."), nil
 		})
 
-	addAPK(s, srv, "apk_open_url", "Open an http or https URL or deep link on the APK host.", false,
-		func(ctx context.Context, a APKApp, in apkURLIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_open_url", "Open an http or https URL or deep link on the APK host or account.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkURLIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -692,9 +888,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text("Opened. Take an apk_snapshot to see the screen."), nil
 		})
 
-	addAPK(s, srv, "apk_push_file", "Copy a file from list_uploads into the APK host's DCIM/AnyProfile folder for media pickers.", false,
-		func(ctx context.Context, a APKApp, in apkFileIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_push_file", "Copy a file from list_uploads into the APK host or account's DCIM/AnyProfile folder for media pickers.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkFileIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -709,9 +905,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text("Copied to " + remote + "."), nil
 		})
 
-	addAPK(s, srv, "apk_pull_file", "Copy a file from the APK host's AnyProfile folders to ~/Downloads/AnyProfile.", false,
-		func(ctx context.Context, a APKApp, in apkPullIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_pull_file", "Copy a file from the APK host or account's AnyProfile folders to ~/Downloads/AnyProfile.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkPullIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -722,9 +918,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text("Saved " + local), nil
 		})
 
-	addAPK(s, srv, "apk_clipboard_get", "Read the APK host clipboard when supported by Android.", true,
-		func(ctx context.Context, a APKApp, _ apkArg) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_clipboard_get", "Read the APK host or account clipboard when supported by Android.", true,
+		func(ctx context.Context, t apkTargetCtx, _ apkArg) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -735,9 +931,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text("Clipboard (untrusted content):\n" + clip), nil
 		})
 
-	addAPK(s, srv, "apk_clipboard_set", "Put text on the APK host clipboard.", false,
-		func(ctx context.Context, a APKApp, in apkClipboardSetIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_clipboard_set", "Put text on the APK host or account clipboard.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkClipboardSetIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -747,9 +943,9 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text("Clipboard set."), nil
 		})
 
-	addAPK(s, srv, "apk_notifications", "Active notifications on the APK host (untrusted content).", true,
-		func(ctx context.Context, a APKApp, in apkNotificationsIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+	addAPK(s, srv, "apk_notifications", "Active notifications on the APK host or account (untrusted content).", true,
+		func(ctx context.Context, t apkTargetCtx, in apkNotificationsIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
@@ -769,27 +965,141 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 		})
 
 	addAPK(s, srv, "apk_grant_permission", "Grant camera, microphone, location, notifications or photos to this APK.", false,
-		func(ctx context.Context, a APKApp, in apkPermissionIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkPermissionIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
-			if err := c.GrantPermission(ctx, a.Package, in.Permission); err != nil {
+			if err := c.GrantPermission(ctx, t.Package, in.Permission); err != nil {
 				return nil, err
 			}
-			return text("Granted " + in.Permission + " to " + a.Package + "."), nil
+			return text("Granted " + in.Permission + " to " + t.Package + "."), nil
 		})
 
 	addAPK(s, srv, "apk_revoke_permission", "Revoke camera, microphone, location, notifications or photos from this APK.", false,
-		func(ctx context.Context, a APKApp, in apkPermissionIn) (*mcp.CallToolResult, error) {
-			c, err := s.apkControl(a)
+		func(ctx context.Context, t apkTargetCtx, in apkPermissionIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
 			}
-			if err := c.RevokePermission(ctx, a.Package, in.Permission); err != nil {
+			if err := c.RevokePermission(ctx, t.Package, in.Permission); err != nil {
 				return nil, err
 			}
-			return text("Revoked " + in.Permission + " from " + a.Package + "."), nil
+			return text("Revoked " + in.Permission + " from " + t.Package + "."), nil
+		})
+
+	addAPK(s, srv, "apk_afk", "Configure background AFK mode (1 FPS, low CPU) for an APK account or host.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkAFKIn) (*mcp.CallToolResult, error) {
+			if cfg, ok := s.APK.(interface {
+				ConfigureAPKAFK(ctx context.Context, pkg, accountID, perfMode string, keepAlive *bool, hideToAFK bool) error
+			}); ok {
+				accID := ""
+				if t.Account != nil {
+					accID = t.Account.ID
+				}
+				if err := cfg.ConfigureAPKAFK(ctx, t.Package, accID, in.PerfMode, in.KeepAlive, in.HideToAFK); err != nil {
+					return nil, err
+				}
+				return text("AFK settings updated."), nil
+			}
+			if t.Account != nil && s.Mobile != nil {
+				if cfg, ok := s.Mobile.(interface {
+					ConfigureMobileAFK(ctx context.Context, id, perfMode string, keepAlive *bool, hideToAFK bool) error
+				}); ok {
+					if err := cfg.ConfigureMobileAFK(ctx, t.Account.ID, in.PerfMode, in.KeepAlive, in.HideToAFK); err != nil {
+						return nil, err
+					}
+					return text("AFK settings updated."), nil
+				}
+			}
+			return nil, apperr.New("mobile_unsupported", "AFK configuration is not supported by this driver")
+		})
+
+	addAPK(s, srv, "apk_portal", "Enable or disable the ~50ms Accessibility Portal on the APK host or account.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkPortalIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
+			if err != nil {
+				return nil, err
+			}
+			pr, ok := c.(interface {
+				SetPortal(context.Context, bool) error
+			})
+			if !ok {
+				return nil, apperr.New("mobile_unsupported", "Accessibility Portal is not supported by this driver")
+			}
+			if err := pr.SetPortal(ctx, in.Enable); err != nil {
+				return nil, err
+			}
+			if in.Enable {
+				return text("Portal enabled."), nil
+			}
+			return text("Portal disabled."), nil
+		})
+
+	addAPK(s, srv, "apk_stop_app", "Force-stop the APK (or specified package) without powering off the VM.", false,
+		func(ctx context.Context, t apkTargetCtx, in apkPkgOptIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
+			if err != nil {
+				return nil, err
+			}
+			st, ok := c.(interface {
+				StopApp(context.Context, string) error
+			})
+			if !ok {
+				return nil, apperr.New("mobile_unsupported", "stopping apps is not supported by this driver")
+			}
+			pkg := strings.TrimSpace(in.Package)
+			if pkg == "" {
+				pkg = t.Package
+			}
+			if err := st.StopApp(ctx, pkg); err != nil {
+				return nil, err
+			}
+			return text("Stopped " + pkg + "."), nil
+		})
+
+	addAPK(s, srv, "apk_clear_app", "Clear data and cache of the APK (or specified package).", false,
+		func(ctx context.Context, t apkTargetCtx, in apkPkgOptIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
+			if err != nil {
+				return nil, err
+			}
+			cl, ok := c.(interface {
+				ClearApp(context.Context, string) error
+			})
+			if !ok {
+				return nil, apperr.New("mobile_unsupported", "clearing apps is not supported by this driver")
+			}
+			pkg := strings.TrimSpace(in.Package)
+			if pkg == "" {
+				pkg = t.Package
+			}
+			if err := cl.ClearApp(ctx, pkg); err != nil {
+				return nil, err
+			}
+			return text("Cleared " + pkg + "."), nil
+		})
+
+	addAPK(s, srv, "apk_metrics", "Report runtime metrics (actions, last_action_ms, snapshot_ms) for the running APK host or account.", true,
+		func(ctx context.Context, t apkTargetCtx, _ apkArg) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
+			if err != nil {
+				return nil, err
+			}
+			if mc, ok := c.(interface{ Metrics() mobile.Metrics }); ok {
+				m := mc.Metrics()
+				return text(fmt.Sprintf("actions=%d last_action_ms=%d snapshot_ms=%d", m.Actions, m.LastActionMS, m.SnapshotMS)), nil
+			}
+			return nil, apperr.New("mobile_unsupported", "metrics are not supported by this driver")
+		})
+
+	addAPK(s, srv, "apk_logs", "Read recent Android logcat entries (buffer: crash, main, or system) from the APK host or account.", true,
+		func(ctx context.Context, t apkTargetCtx, in apkLogsIn) (*mcp.CallToolResult, error) {
+			c, err := s.apkTargetControl(t)
+			if err != nil {
+				return nil, err
+			}
+			return deviceLogsResult(ctx, c, in.Buffer, in.Package, in.Limit)
 		})
 
 	if accs, ok := s.APK.(APKAccountBackend); ok {
@@ -830,7 +1140,7 @@ type apkAccountsListIn struct {
 	APK string `json:"apk,omitempty" jsonschema:"optional APK package or label filter"`
 }
 
-func (i apkAccountsListIn) who() string { return i.APK }
+func (i apkAccountsListIn) who() string { return "" }
 
 type apkAccountsCreateIn struct {
 	APK       string `json:"apk" jsonschema:"APK package or label"`
@@ -841,27 +1151,30 @@ type apkAccountsCreateIn struct {
 	AutoProxy *bool  `json:"auto_proxy,omitempty" jsonschema:"auto-assign free proxies (default false)"`
 }
 
-func (i apkAccountsCreateIn) who() string { return i.APK }
+func (i apkAccountsCreateIn) who() string { return "" }
 
 type apkAccountOpenIn struct {
 	Account string `json:"account" jsonschema:"APK account id or exact name (see list_apk_accounts)"`
 	Show    bool   `json:"show,omitempty" jsonschema:"open visible window (default false)"`
 }
 
-func (i apkAccountOpenIn) who() string { return i.Account }
+func (i apkAccountOpenIn) who() string { return "" }
 
 type apkAccountRefIn struct {
 	Account string `json:"account" jsonschema:"APK account id or exact name (see list_apk_accounts)"`
 }
 
-func (i apkAccountRefIn) who() string { return i.Account }
+func (i apkAccountRefIn) who() string { return "" }
 
 type apkAccountShotIn struct {
-	Account  string `json:"account" jsonschema:"APK account id or exact name"`
-	Annotate bool   `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark boxes"`
+	Account   string               `json:"account" jsonschema:"APK account id or exact name"`
+	Annotate  bool                 `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark boxes"`
+	Region    *control.ImageRegion `json:"region,omitempty" jsonschema:"optional crop region {x,y,w,h} in screen pixels"`
+	IfChanged bool                 `json:"if_changed,omitempty" jsonschema:"skip returning JPEG if screen/region hash is unchanged"`
+	SinceHash string               `json:"since_hash,omitempty" jsonschema:"previous hash from screenshot metadata to compare against"`
 }
 
-func (i apkAccountShotIn) who() string { return i.Account }
+func (i apkAccountShotIn) who() string { return "" }
 
 func (s *Server) addAPKAccountTools(srv *mcp.Server, accs APKAccountBackend) {
 	add(s, srv, "list_apk_accounts", "List isolated multi-accounts created inside the APK tab (separate from Mobile devices).", true,
@@ -919,8 +1232,31 @@ func (s *Server) addAPKAccountTools(srv *mcp.Server, accs APKAccountBackend) {
 			if err != nil {
 				return nil, err
 			}
+			leaseKey := "apk_account:" + a.ID
+			sid := mcpSession(ctx)
+			acquired := false
+			if sid != "" {
+				if o := (&s.leases).ownerOf(leaseKey); o != "" && o != "mcp:"+sid {
+					if a.State == "stopped" && strings.HasPrefix(o, "mcp:") {
+						(&s.leases).releaseFor(leaseKey, o)
+					} else {
+						return nil, apperr.Newf("apk_busy", "APK account %q is held by another agent session", a.Name).Safe()
+					}
+				}
+				had := (&s.leases).ownerOf(leaseKey) == "mcp:"+sid
+				if _, err := (&s.leases).acquireFor(leaseKey, "mcp:"+sid, time.Hour); err != nil {
+					return nil, err
+				}
+				acquired = !had
+			}
 			if err := accs.OpenAPKAccount(ctx, a.ID, in.Show); err != nil {
+				if acquired {
+					(&s.leases).releaseFor(leaseKey, "mcp:"+sid)
+				}
 				return nil, err
+			}
+			if c, err := accs.APKAccountControl(a.ID); err == nil {
+				prepareSessionBestEffort(ctx, c)
 			}
 			return text(fmt.Sprintf("Opened %s (%s).", a.Name, a.ID)), nil
 		})
@@ -931,23 +1267,43 @@ func (s *Server) addAPKAccountTools(srv *mcp.Server, accs APKAccountBackend) {
 			if err != nil {
 				return nil, err
 			}
+			leaseKey := "apk_account:" + a.ID
+			if sid := mcpSession(ctx); sid != "" {
+				if o := (&s.leases).ownerOf(leaseKey); o != "" && o != "mcp:"+sid {
+					return nil, apperr.Newf("apk_busy", "APK account %q is held by another agent session", a.Name).Safe()
+				}
+			}
 			if err := accs.CloseAPKAccount(ctx, a.ID); err != nil {
 				return nil, err
+			}
+			if sid := mcpSession(ctx); sid != "" {
+				(&s.leases).releaseFor(leaseKey, "mcp:"+sid)
 			}
 			return text(fmt.Sprintf("Closed %s (%s).", a.Name, a.ID)), nil
 		})
 
-	add(s, srv, "apk_account_screenshot", "Take a screenshot of a running APK multi-account.", true,
+	add(s, srv, "apk_account_screenshot", "Take a screenshot of a running APK multi-account. Supports annotate, region crop, and if_changed/since_hash.", true,
 		func(ctx context.Context, in apkAccountShotIn) (*mcp.CallToolResult, error) {
 			a, err := resolveAPKAccount(accs, in.Account)
 			if err != nil {
 				return nil, err
 			}
+			leaseKey := "apk_account:" + a.ID
+			if sid := mcpSession(ctx); sid != "" {
+				if o := (&s.leases).ownerOf(leaseKey); o != "" && o != "mcp:"+sid {
+					return nil, apperr.Newf("apk_busy", "APK account %q is held by another agent session", a.Name).Safe()
+				}
+			}
 			c, err := accs.APKAccountControl(a.ID)
 			if err != nil {
 				return nil, err
 			}
-			return screenshotWithAnnotate(ctx, c, in.Annotate)
+			return screenshotWithOpts(ctx, c, control.ScreenshotOpts{
+				Annotate:  in.Annotate,
+				Region:    in.Region,
+				IfChanged: in.IfChanged,
+				SinceHash: in.SinceHash,
+			})
 		})
 }
 

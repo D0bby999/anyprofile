@@ -113,6 +113,8 @@ type deviceTapIn struct {
 	Target     *automation.Target `json:"target,omitempty" jsonschema:"semantic target"`
 	X          int                `json:"x,omitempty" jsonschema:"screen x px"`
 	Y          int                `json:"y,omitempty" jsonschema:"screen y px"`
+	Human      bool               `json:"human,omitempty" jsonschema:"use human-like Bezier touch via avo-vmm (default false)"`
+	JitterPX   int                `json:"jitter_px,omitempty" jsonschema:"random pixel jitter radius when human=true"`
 	ReturnDiff bool               `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
 }
 
@@ -139,11 +141,13 @@ type deviceLongPressIn struct {
 
 type deviceDragIn struct {
 	deviceArg
-	X1 int `json:"x1"`
-	Y1 int `json:"y1"`
-	X2 int `json:"x2"`
-	Y2 int `json:"y2"`
-	MS int `json:"ms,omitempty" jsonschema:"duration ms (default 600)"`
+	X1       int  `json:"x1"`
+	Y1       int  `json:"y1"`
+	X2       int  `json:"x2"`
+	Y2       int  `json:"y2"`
+	MS       int  `json:"ms,omitempty" jsonschema:"duration ms (default 600)"`
+	Human    bool `json:"human,omitempty" jsonschema:"use human-like Bezier swipe via avo-vmm"`
+	JitterPX int  `json:"jitter_px,omitempty" jsonschema:"random pixel jitter radius"`
 }
 
 type devicePullIn struct {
@@ -174,6 +178,9 @@ type deviceSwipeIn struct {
 	Y1         int    `json:"y1,omitempty"`
 	X2         int    `json:"x2,omitempty"`
 	Y2         int    `json:"y2,omitempty"`
+	DurationMS int    `json:"duration_ms,omitempty" jsonschema:"swipe duration in ms (default random 260-580)"`
+	Human      bool   `json:"human,omitempty" jsonschema:"use human-like Bezier swipe via avo-vmm"`
+	JitterPX   int    `json:"jitter_px,omitempty" jsonschema:"random pixel jitter radius"`
 	ReturnDiff bool   `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
 }
 
@@ -184,7 +191,10 @@ type deviceSnapshotIn struct {
 
 type deviceScreenshotIn struct {
 	deviceArg
-	Annotate bool `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark [mN] boxes"`
+	Annotate  bool                 `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark [mN] boxes"`
+	Region    *control.ImageRegion `json:"region,omitempty" jsonschema:"optional crop region {x,y,w,h} in screen pixels"`
+	IfChanged bool                 `json:"if_changed,omitempty" jsonschema:"skip returning JPEG if screen/region hash is unchanged"`
+	SinceHash string               `json:"since_hash,omitempty" jsonschema:"previous hash from screenshot metadata to compare against"`
 }
 
 type deviceTypeIn struct {
@@ -206,30 +216,44 @@ type deviceKeyIn struct {
 
 type deviceWaitIn struct {
 	deviceArg
-	Text    string `json:"text,omitempty" jsonschema:"text to wait for"`
-	Gone    bool   `json:"gone,omitempty" jsonschema:"wait until text disappears"`
-	Package string `json:"package,omitempty" jsonschema:"foreground package to wait for"`
-	Seconds int    `json:"seconds,omitempty" jsonschema:"max wait s (default 10, max 60)"`
+	Text       string               `json:"text,omitempty" jsonschema:"text to wait for"`
+	Gone       bool                 `json:"gone,omitempty" jsonschema:"wait until text disappears"`
+	Package    string               `json:"package,omitempty" jsonschema:"foreground package to wait for"`
+	WaitVisual bool                 `json:"wait_visual,omitempty" jsonschema:"wait for pixel change on screen/region instead of XML UI tree (for games/canvas)"`
+	Region     *control.ImageRegion `json:"region,omitempty" jsonschema:"optional crop region {x,y,w,h} for wait_visual"`
+	Threshold  float64              `json:"threshold,omitempty" jsonschema:"visual change threshold 0..1 (default 0.02)"`
+	Seconds    int                  `json:"seconds,omitempty" jsonschema:"max wait s (default 10, max 60)"`
 }
 
 type deviceBatchStep struct {
-	Action    string             `json:"action" jsonschema:"tap, double_tap, type, swipe, key, wait_ms"`
+	Action    string             `json:"action" jsonschema:"tap, double_tap, long_press, type, swipe, drag, key, wait_ms"`
 	Ref       string             `json:"ref,omitempty"`
 	Target    *automation.Target `json:"target,omitempty"`
 	X         int                `json:"x,omitempty"`
 	Y         int                `json:"y,omitempty"`
+	X2        int                `json:"x2,omitempty"`
+	Y2        int                `json:"y2,omitempty"`
 	Text      string             `json:"text,omitempty"`
 	Clear     bool               `json:"clear,omitempty"`
 	Submit    bool               `json:"submit,omitempty"`
 	Direction string             `json:"direction,omitempty"`
 	Key       string             `json:"key,omitempty"`
 	MS        int                `json:"ms,omitempty"`
+	Human     bool               `json:"human,omitempty"`
+	JitterPX  int                `json:"jitter_px,omitempty"`
 }
 
 type deviceBatchIn struct {
 	deviceArg
-	Steps      []deviceBatchStep `json:"steps" jsonschema:"1-10 sequential steps"`
+	Steps      []deviceBatchStep `json:"steps" jsonschema:"1-25 sequential steps"`
 	ReturnDiff bool              `json:"return_diff,omitempty" jsonschema:"append snapshot diff after action"`
+}
+
+type deviceLogsIn struct {
+	deviceArg
+	Buffer  string `json:"buffer,omitempty" jsonschema:"logcat buffer: crash (default), main, or system"`
+	Package string `json:"package,omitempty" jsonschema:"optional package filter"`
+	Limit   int    `json:"limit,omitempty" jsonschema:"max lines (default 80, max 300)"`
 }
 
 type deviceRotateIn struct {
@@ -293,7 +317,7 @@ func addDevice[In interface{ dev() string }](s *Server, srv *mcp.Server, name, d
 		if req.Session != nil {
 			ctx = withMCPSession(ctx, req.Session.ID())
 		}
-		ctx, cancel := context.WithTimeout(ctx, toolTimeout)
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor(name))
 		defer cancel()
 		start := time.Now()
 		d, err := s.device(in.dev())
@@ -306,6 +330,12 @@ func addDevice[In interface{ dev() string }](s *Server, srv *mcp.Server, name, d
 						err = apperr.Newf("device_busy", "%q is held by another agent session", d.Name)
 						return nil, nil, retryHint(err)
 					}
+				}
+			}
+			if !readOnly && !handoffBypassTool(name) {
+				if h, ok := (&s.handoffs).active("device:" + d.ID); ok {
+					err = apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", d.Name, h.Reason).Safe()
+					return nil, nil, retryHint(err)
 				}
 			}
 		}
@@ -386,9 +416,99 @@ func deviceRef(ctx context.Context, c DeviceControl, ref string, t *automation.T
 	return m.Ref, nil
 }
 
+func tapWithOpts(ctx context.Context, c DeviceControl, ref string, x, y int, human bool, jitterPX int) error {
+	if human || jitterPX > 0 {
+		if ex, ok := c.(interface {
+			TapEx(context.Context, string, int, int, bool, int) error
+		}); ok {
+			return ex.TapEx(ctx, ref, x, y, human, jitterPX)
+		}
+	}
+	return c.Tap(ctx, ref, x, y)
+}
+
+func swipeWithOpts(ctx context.Context, c DeviceControl, dir string, x1, y1, x2, y2, ms int, human bool, jitterPX int) error {
+	if human || ms > 0 || jitterPX > 0 {
+		if ex, ok := c.(interface {
+			SwipeEx(context.Context, string, int, int, int, int, int, bool, int) error
+		}); ok {
+			return ex.SwipeEx(ctx, dir, x1, y1, x2, y2, ms, human, jitterPX)
+		}
+	}
+	return c.Swipe(ctx, dir, x1, y1, x2, y2)
+}
+
+func dragWithOpts(ctx context.Context, c DeviceControl, x1, y1, x2, y2, ms int, human bool, jitterPX int) error {
+	if human || jitterPX > 0 {
+		if ex, ok := c.(interface {
+			DragEx(context.Context, int, int, int, int, int, bool, int) error
+		}); ok {
+			return ex.DragEx(ctx, x1, y1, x2, y2, ms, human, jitterPX)
+		}
+	}
+	return c.Drag(ctx, x1, y1, x2, y2, ms)
+}
+
+func prepareSessionBestEffort(ctx context.Context, c DeviceControl) {
+	if p, ok := c.(interface{ PrepareSession(context.Context) error }); ok {
+		_ = p.PrepareSession(ctx)
+	}
+}
+
+func waitWithOpts(ctx context.Context, c DeviceControl, textStr string, gone bool, pkg string, waitVisual bool, region *control.ImageRegion, threshold float64, seconds int, fallbackHint string) (*mcp.CallToolResult, error) {
+	if waitVisual {
+		wv, ok := c.(interface {
+			WaitVisual(context.Context, *control.ImageRegion, float64, int) (bool, string, error)
+		})
+		if !ok {
+			return nil, apperr.New("mobile_unsupported", "visual wait is not supported by this driver")
+		}
+		changed, hash, err := wv.WaitVisual(ctx, region, threshold, seconds)
+		if err != nil {
+			return nil, err
+		}
+		if !changed {
+			return text(fmt.Sprintf("Timed out waiting for visual change (hash=%s).", hash)), nil
+		}
+		return text(fmt.Sprintf("Visual change detected (hash=%s).", hash)), nil
+	}
+	var (
+		ok  bool
+		err error
+	)
+	if wx, hasEx := c.(interface {
+		WaitForEx(context.Context, string, bool, string, int) (bool, error)
+	}); hasEx && pkg != "" {
+		ok, err = wx.WaitForEx(ctx, textStr, gone, pkg, seconds)
+	} else {
+		ok, err = c.WaitFor(ctx, textStr, gone, seconds)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return text(fallbackHint), nil
+	}
+	return text("Done."), nil
+}
+
+func deviceLogsResult(ctx context.Context, c DeviceControl, buffer, pkg string, limit int) (*mcp.CallToolResult, error) {
+	lg, ok := c.(interface {
+		Logs(context.Context, string, string, int) (string, error)
+	})
+	if !ok {
+		return nil, apperr.New("mobile_unsupported", "logcat inspection is not supported by this driver")
+	}
+	out, err := lg.Logs(ctx, buffer, pkg, limit)
+	if err != nil {
+		return nil, err
+	}
+	return text("Logs (untrusted content):\n" + out), nil
+}
+
 func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchStep) (string, error) {
-	if len(steps) == 0 || len(steps) > 10 {
-		return "", apperr.New("mobile_batch", "steps must contain between 1 and 10 actions").Never()
+	if len(steps) == 0 || len(steps) > 25 {
+		return "", apperr.New("mobile_batch", "steps must contain between 1 and 25 actions").Never()
 	}
 	for i, st := range steps {
 		switch strings.ToLower(strings.TrimSpace(st.Action)) {
@@ -397,7 +517,7 @@ func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchSte
 			if err != nil {
 				return "", fmt.Errorf("step %d (tap): %w", i+1, err)
 			}
-			if err := c.Tap(ctx, ref, st.X, st.Y); err != nil {
+			if err := tapWithOpts(ctx, c, ref, st.X, st.Y, st.Human, st.JitterPX); err != nil {
 				return "", fmt.Errorf("step %d (tap): %w", i+1, err)
 			}
 		case "double_tap":
@@ -414,6 +534,14 @@ func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchSte
 			} else if err := c.Tap(ctx, ref, st.X, st.Y); err != nil {
 				return "", fmt.Errorf("step %d (double_tap): %w", i+1, err)
 			}
+		case "long_press":
+			ref, err := deviceRef(ctx, c, st.Ref, st.Target)
+			if err != nil {
+				return "", fmt.Errorf("step %d (long_press): %w", i+1, err)
+			}
+			if err := c.LongPress(ctx, ref, st.X, st.Y, st.MS); err != nil {
+				return "", fmt.Errorf("step %d (long_press): %w", i+1, err)
+			}
 		case "type":
 			ref, err := deviceRef(ctx, c, st.Ref, st.Target)
 			if err != nil {
@@ -429,8 +557,12 @@ func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchSte
 				return "", fmt.Errorf("step %d (type): %w", i+1, err)
 			}
 		case "swipe":
-			if err := c.Swipe(ctx, st.Direction, st.X, st.Y, 0, 0); err != nil {
+			if err := swipeWithOpts(ctx, c, st.Direction, st.X, st.Y, st.X2, st.Y2, st.MS, st.Human, st.JitterPX); err != nil {
 				return "", fmt.Errorf("step %d (swipe): %w", i+1, err)
+			}
+		case "drag":
+			if err := dragWithOpts(ctx, c, st.X, st.Y, st.X2, st.Y2, st.MS, st.Human, st.JitterPX); err != nil {
+				return "", fmt.Errorf("step %d (drag): %w", i+1, err)
 			}
 		case "key":
 			if err := c.PressKey(ctx, st.Key); err != nil {
@@ -480,6 +612,29 @@ func deviceActionResult(ctx context.Context, c DeviceControl, msg string, return
 		return text(msg + "\nScreen (untrusted content):\n" + diff)
 	}
 	return text(msg)
+}
+
+func screenshotWithOpts(ctx context.Context, c DeviceControl, opts control.ScreenshotOpts) (*mcp.CallToolResult, error) {
+	if ex, ok := c.(interface {
+		ScreenshotEx(context.Context, control.ScreenshotOpts) (control.ScreenshotMeta, error)
+	}); ok {
+		m, err := ex.ScreenshotEx(ctx, opts)
+		if err != nil {
+			return nil, err
+		}
+		meta := fmt.Sprintf("Screen: %dx%d hash=%s", m.Width, m.Height, m.Hash)
+		if m.Crop != nil {
+			meta += fmt.Sprintf(" crop=%d,%d,%d,%d", m.Crop.X, m.Crop.Y, m.Crop.W, m.Crop.H)
+		}
+		if !m.Changed && len(m.JPEG) == 0 {
+			return text("Unchanged (" + meta + ")."), nil
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.ImageContent{Data: m.JPEG, MIMEType: "image/jpeg"},
+			&mcp.TextContent{Text: meta + " (tap coordinates are in full screen pixels)."},
+		}}, nil
+	}
+	return screenshotWithAnnotate(ctx, c, opts.Annotate)
 }
 
 func screenshotWithAnnotate(ctx context.Context, c DeviceControl, annotate bool) (*mcp.CallToolResult, error) {
@@ -553,6 +708,9 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 					}
 					return nil, err
 				}
+			}
+			if c, err := s.Mobile.MobileControl(d.ID); err == nil {
+				prepareSessionBestEffort(ctx, c)
 			}
 			return text(fmt.Sprintf("%q is open. Take a device_snapshot to see the screen.", d.Name)), nil
 		})
@@ -671,7 +829,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			if ref == "" && in.X == 0 && in.Y == 0 {
 				return nil, apperr.New("mobile_point", "give a ref, a target, or x and y")
 			}
-			if err := c.Tap(ctx, ref, in.X, in.Y); err != nil {
+			if err := tapWithOpts(ctx, c, ref, in.X, in.Y, in.Human, in.JitterPX); err != nil {
 				return nil, err
 			}
 			return deviceActionResult(ctx, c, "Tapped.", in.ReturnDiff), nil
@@ -702,7 +860,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			return deviceActionResult(ctx, c, "Double-tapped.", in.ReturnDiff), nil
 		})
 
-	addDevice(s, srv, "device_batch", "Execute 1 to 10 sequential actions (tap, double_tap, type, swipe, key, wait_ms) in one call.", false,
+	addDevice(s, srv, "device_batch", "Execute 1 to 25 sequential actions (tap, double_tap, long_press, type, swipe, drag, key, wait_ms) in one call.", false,
 		func(ctx context.Context, d MobileDevice, in deviceBatchIn) (*mcp.CallToolResult, error) {
 			c, err := s.control(d)
 			if err != nil {
@@ -737,7 +895,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			if err := c.Drag(ctx, in.X1, in.Y1, in.X2, in.Y2, in.MS); err != nil {
+			if err := dragWithOpts(ctx, c, in.X1, in.Y1, in.X2, in.Y2, in.MS, in.Human, in.JitterPX); err != nil {
 				return nil, err
 			}
 			return text("Dragged."), nil
@@ -832,13 +990,13 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			if err := c.Swipe(ctx, in.Direction, in.X1, in.Y1, in.X2, in.Y2); err != nil {
+			if err := swipeWithOpts(ctx, c, in.Direction, in.X1, in.Y1, in.X2, in.Y2, in.DurationMS, in.Human, in.JitterPX); err != nil {
 				return nil, err
 			}
 			return deviceActionResult(ctx, c, "Swiped.", in.ReturnDiff), nil
 		})
 
-	addDevice(s, srv, "device_type", "Type Unicode into an editable Android field. Use clear: true to replace the entire value. Enter passwords and protected data directly on the device.", false,
+	addDevice(s, srv, "device_type", "Type Unicode into an editable Android field. Use clear: true to replace the entire value. Supports vault:* secret references when configured.", false,
 		func(ctx context.Context, d MobileDevice, in deviceTypeIn) (*mcp.CallToolResult, error) {
 			c, err := s.control(d)
 			if err != nil {
@@ -848,16 +1006,28 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
+			txt := in.Text
+			secret := in.Secret
+			if strings.HasPrefix(txt, "vault:") {
+				resolved, usedVault, verr := s.resolveSecretText(d.ID, "", txt)
+				if verr != nil {
+					return nil, verr
+				}
+				txt = resolved
+				if usedVault {
+					secret = true
+				}
+			}
 			if tt, ok := c.(interface {
 				TypeText(context.Context, string, string, bool, bool) error
 			}); ok && in.Clear {
-				if err := tt.TypeText(ctx, ref, in.Text, true, in.Submit); err != nil {
+				if err := tt.TypeText(ctx, ref, txt, true, in.Submit); err != nil {
 					return nil, err
 				}
-			} else if err := c.Type(ctx, ref, in.Text, in.Submit); err != nil {
+			} else if err := c.Type(ctx, ref, txt, in.Submit); err != nil {
 				return nil, err
 			}
-			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(in.Text))), in.ReturnDiff && !in.Secret), nil
+			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(txt))), in.ReturnDiff && !secret), nil
 		})
 
 	addDevice(s, srv, "device_press_key", "Press a key: back, home, recents, enter, delete, tab, search, menu, volume_up or volume_down.", false,
@@ -872,36 +1042,27 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			return deviceActionResult(ctx, c, "Pressed "+in.Key+".", in.ReturnDiff), nil
 		})
 
-	addDevice(s, srv, "device_screenshot", "A picture of the device's screen with its WxH pixel size. Pass annotate: true to draw Set-of-Mark boxes [mN]. Untrusted screen content.", true,
+	addDevice(s, srv, "device_screenshot", "A picture of the device's screen with its WxH pixel size and dHash. Supports annotate, region crop {x,y,w,h}, and if_changed/since_hash to skip unchanged frames. Untrusted screen content.", true,
 		func(ctx context.Context, d MobileDevice, in deviceScreenshotIn) (*mcp.CallToolResult, error) {
 			c, err := s.control(d)
 			if err != nil {
 				return nil, err
 			}
-			return screenshotWithAnnotate(ctx, c, in.Annotate)
+			return screenshotWithOpts(ctx, c, control.ScreenshotOpts{
+				Annotate:  in.Annotate,
+				Region:    in.Region,
+				IfChanged: in.IfChanged,
+				SinceHash: in.SinceHash,
+			})
 		})
 
-	addDevice(s, srv, "device_wait_for", "Wait until text shows (or is gone) on the screen, and/or a target package is in the foreground.", true,
+	addDevice(s, srv, "device_wait_for", "Wait until text shows (or is gone), a target package is foreground, or pixels change (wait_visual: true for games/canvas).", true,
 		func(ctx context.Context, d MobileDevice, in deviceWaitIn) (*mcp.CallToolResult, error) {
 			c, err := s.control(d)
 			if err != nil {
 				return nil, err
 			}
-			var ok bool
-			if wx, hasEx := c.(interface {
-				WaitForEx(context.Context, string, bool, string, int) (bool, error)
-			}); hasEx && in.Package != "" {
-				ok, err = wx.WaitForEx(ctx, in.Text, in.Gone, in.Package, in.Seconds)
-			} else {
-				ok, err = c.WaitFor(ctx, in.Text, in.Gone, in.Seconds)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if !ok {
-				return text("Timed out; take a device_snapshot to see the screen."), nil
-			}
-			return text("Done."), nil
+			return waitWithOpts(ctx, c, in.Text, in.Gone, in.Package, in.WaitVisual, in.Region, in.Threshold, in.Seconds, "Timed out; take a device_snapshot to see the screen.")
 		})
 
 	addDevice(s, srv, "device_current_app", "Report the foreground app package, activity, screen dimensions (WxH), and orientation (portrait/landscape).", true,
@@ -1156,6 +1317,15 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			default:
 				return nil, apperr.New("mobile_play_protect_action", "action must be status, refresh, or verify").Never()
 			}
+		})
+
+	addDevice(s, srv, "device_logs", "Read recent Android logcat entries (buffer: crash, main, or system) to diagnose app/game crashes or ANRs.", true,
+		func(ctx context.Context, d MobileDevice, in deviceLogsIn) (*mcp.CallToolResult, error) {
+			c, err := s.control(d)
+			if err != nil {
+				return nil, err
+			}
+			return deviceLogsResult(ctx, c, in.Buffer, in.Package, in.Limit)
 		})
 }
 

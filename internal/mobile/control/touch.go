@@ -29,7 +29,12 @@ func (d *Device) DoubleTap(ctx context.Context, ref string, x, y int) error {
 	if err := d.Tap(ctx, "", x, y); err != nil {
 		return err
 	}
-	time.Sleep(time.Duration(70+rand.IntN(41)) * time.Millisecond)
+	delay := time.Duration(70+rand.IntN(41)) * time.Millisecond
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+	}
 	jx := max(0, x+rand.IntN(5)-2)
 	jy := max(0, y+rand.IntN(5)-2)
 	return d.Tap(ctx, "", jx, jy)
@@ -44,7 +49,7 @@ func (d *Device) LongPress(ctx context.Context, ref string, x, y, ms int) error 
 		}
 		x, y = r.Center()
 	}
-	if x <= 0 || y <= 0 {
+	if x < 0 || y < 0 || (ref == "" && x == 0 && y == 0) {
 		return apperr.New("mobile_point", "give a ref, or x and y")
 	}
 	if ms <= 0 || ms > 3000 {
@@ -56,7 +61,7 @@ func (d *Device) LongPress(ctx context.Context, ref string, x, y, ms int) error 
 
 func (d *Device) Drag(ctx context.Context, x1, y1, x2, y2, ms int) error {
 	d.wake(ctx)
-	if x1 <= 0 || y1 <= 0 || x2 <= 0 || y2 <= 0 {
+	if x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 || (x1 == 0 && y1 == 0 && x2 == 0 && y2 == 0) {
 		return apperr.New("mobile_point", "give both the start and the end point")
 	}
 	if ms <= 0 || ms > 3000 {

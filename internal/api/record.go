@@ -15,13 +15,13 @@ var mcpAction = map[string]string{
 	"device_press_key": "key", "device_swipe": "swipe", "device_long_press": "long_press",
 	"device_drag": "drag", "device_launch_app": "launch", "device_open_url": "open_url",
 	"device_pull_file": "pull",
+	"apk_tap": "tap", "apk_tap_text": "tap_text", "apk_type": "type",
+	"apk_press_key": "key", "apk_swipe": "swipe", "apk_long_press": "long_press",
+	"apk_drag": "drag", "apk_open_url": "open_url", "apk_pull_file": "pull",
 }
 
 func (in mcpRecordIn) who() string {
-	if in.Profile != "" {
-		return in.Profile
-	}
-	return in.Device
+	return in.Profile
 }
 
 func (s *Server) recordMCP(ctx context.Context, tool string, in any) {
@@ -49,6 +49,8 @@ func (s *Server) recordMCP(ctx context.Context, tool string, in any) {
 type mcpRecordIn struct {
 	Profile string `json:"profile,omitempty" jsonschema:"profile to record"`
 	Device  string `json:"device,omitempty" jsonschema:"device to record instead of a profile"`
+	APK     string `json:"apk,omitempty" jsonschema:"standalone APK to record"`
+	Account string `json:"account,omitempty" jsonschema:"isolated APK multi-account to record"`
 }
 
 type recordStopIn struct {

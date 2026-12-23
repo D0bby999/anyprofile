@@ -45,11 +45,16 @@ type Device struct {
 	Runtime        string
 	Locale         string
 	FastScreenshot func(ctx context.Context) ([]byte, int, int, error)
+	HumanTap       func(ctx context.Context, x, y int) error
+	HumanSwipe     func(ctx context.Context, x1, y1, x2, y2, durationMS int) error
 
 	mu          sync.Mutex
 	refs        map[string]Rect
 	lastOutline string
 	portalURL   string
+
+	hashMu     sync.Mutex
+	lastHashes map[string]uint64
 
 	shMu      sync.Mutex
 	sh        *adb.Session
