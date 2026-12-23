@@ -57,6 +57,8 @@ export function CheckProxy(arg1:string):Promise<store.Proxy>;
 
 export function CheckUpdate():Promise<service.UpdateStatus>;
 
+export function ChooseMediaDir():Promise<string>;
+
 export function ClearAPKCache(arg1:string):Promise<void>;
 
 export function ClearAPKData(arg1:string):Promise<void>;
@@ -131,6 +133,8 @@ export function DeleteTemplate(arg1:string):Promise<void>;
 
 export function DownloadAPKFromURL(arg1:string,arg2:string):Promise<service.APKInspect>;
 
+export function DownloadMedia(arg1:service.MediaDownloadRequest):Promise<service.MediaDownloadResult>;
+
 export function DuplicateProfile(arg1:service.DuplicateInput):Promise<Array<store.Profile>>;
 
 export function DuplicateTemplate(arg1:string):Promise<store.Template>;
@@ -173,6 +177,8 @@ export function InstallEngine(arg1:string):Promise<void>;
 
 export function InstallEngineVersion(arg1:string,arg2:string):Promise<void>;
 
+export function InstallMediaTool():Promise<service.MediaToolStatus>;
+
 export function InstallMobileApps(arg1:string):Promise<number>;
 
 export function InstallMobileAurora(arg1:string):Promise<void>;
@@ -207,6 +213,8 @@ export function ListProxies():Promise<Array<service.ProxyRow>>;
 
 export function ListTemplates():Promise<Array<store.Template>>;
 
+export function ListTrashedAPKAccounts():Promise<Array<service.APKAccountRow>>;
+
 export function ListTrashedAPKs():Promise<Array<store.MobileAPK>>;
 
 export function ListUncatalogedAPKs(arg1:string):Promise<Array<service.UncatalogedAPK>>;
@@ -214,6 +222,8 @@ export function ListUncatalogedAPKs(arg1:string):Promise<Array<service.Uncatalog
 export function MatchExit(arg1:string):Promise<void>;
 
 export function MaxConcurrentLaunches():Promise<number>;
+
+export function MediaToolStatus():Promise<service.MediaToolStatus>;
 
 export function MobileAvailability():Promise<service.MobileAvailability>;
 
@@ -297,6 +307,8 @@ export function ProStatus():Promise<service.ProStatus>;
 
 export function PurgeAPK(arg1:string):Promise<void>;
 
+export function PurgeAPKAccount(arg1:string):Promise<void>;
+
 export function PurgeMobileDevice(arg1:string):Promise<void>;
 
 export function PurgeProfile(arg1:string):Promise<void>;
@@ -311,6 +323,8 @@ export function RenameFolder(arg1:string,arg2:string):Promise<void>;
 
 export function ReorderFolders(arg1:Array<string>):Promise<void>;
 
+export function ReportSmokeResult(arg1:boolean,arg2:string):Promise<void>;
+
 export function ResetFingerprint(arg1:string):Promise<void>;
 
 export function ResetMobileDevice(arg1:string,arg2:string):Promise<void>;
@@ -319,6 +333,8 @@ export function ResetMobileLocationToProxy(arg1:string):Promise<string>;
 
 export function RestoreAPK(arg1:string):Promise<void>;
 
+export function RestoreAPKAccount(arg1:string):Promise<void>;
+
 export function RestoreMobileBackup(arg1:string):Promise<void>;
 
 export function RestoreMobileDevice(arg1:string):Promise<void>;
@@ -326,6 +342,8 @@ export function RestoreMobileDevice(arg1:string):Promise<void>;
 export function RestoreProfile(arg1:string):Promise<void>;
 
 export function RestoreSnapshot(arg1:number):Promise<number>;
+
+export function RevealPath(arg1:string):Promise<void>;
 
 export function RotateMobileDevice(arg1:string):Promise<void>;
 
@@ -397,6 +415,8 @@ export function ShowMobileDevice(arg1:string):Promise<void>;
 
 export function Sites():Promise<Array<site.Site>>;
 
+export function SmokeMode():Promise<boolean>;
+
 export function SnapshotSettings():Promise<service.SnapshotSettings>;
 
 export function Snapshots(arg1:string):Promise<Array<store.Snapshot>>;
@@ -448,6 +468,8 @@ export function TakeWhatsNew():Promise<service.WhatsNew>;
 export function TapMobileDevice(arg1:string,arg2:number,arg3:number):Promise<void>;
 
 export function TrashAPK(arg1:string):Promise<void>;
+
+export function TrashAPKAccount(arg1:string):Promise<void>;
 
 export function TrashMobileDevice(arg1:string):Promise<void>;
 

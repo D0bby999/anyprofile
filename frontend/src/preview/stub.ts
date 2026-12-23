@@ -25,6 +25,7 @@ const previewProfiles = profiles.map((p) => ({ ...p }))
 const previewProxies = [...proxies]
 let previewAPKs = [...(mobileAPKs as unknown as Array<Record<string, unknown>>)]
 let previewTrashedAPKs: Array<Record<string, unknown>> = []
+let previewTrashedAPKAccounts: Array<Record<string, unknown>> = []
 let previewPerfMode: 'normal' | 'eco' | 'afk' = 'afk'
 let previewApkHost = { hostId: 'apk-host', state: 'running', diskMb: 2840, profile: 'game', ramMb: 4096, cpus: 4, withGms: true, keepRunning: true }
 const eventHandlers = new Map<string, Set<(...args: unknown[]) => void>>()
@@ -92,6 +93,8 @@ const answers: Record<string, unknown> = {
   Language: async () => (params.get('lang') === 'vi' ? 'vi' : 'en'),
   Onboarded: async () => true,
   StartupError: async () => '',
+  SmokeMode: async () => false,
+  ReportSmokeResult: async () => {},
   FileVaultOn: async () => true,
   ListProfiles: async () => previewProfiles,
   StartProfile: async (id: string) => { setPreviewMode(id, 'running', 'normal') },
@@ -278,6 +281,28 @@ Highlights:
     }
   },
   ListAPKAccounts: async (pkg: string) => (pkg ? previewAPKAccounts.filter((a) => a.package === pkg) : previewAPKAccounts),
+  ListTrashedAPKAccounts: async () => previewTrashedAPKAccounts,
+  TrashAPKAccount: async (id: string) => {
+    const found = previewAPKAccounts.find((a) => a.id === id)
+    if (found) {
+      previewAPKAccounts = previewAPKAccounts.filter((a) => a.id !== id)
+      previewTrashedAPKAccounts = [{ ...found, deletedAt: new Date().toISOString() }, ...previewTrashedAPKAccounts]
+    }
+    emitEvent('data:changed', 'apk')
+  },
+  RestoreAPKAccount: async (id: string) => {
+    const found = previewTrashedAPKAccounts.find((a) => a.id === id)
+    if (found) {
+      previewTrashedAPKAccounts = previewTrashedAPKAccounts.filter((a) => a.id !== id)
+      previewAPKAccounts = [{ ...found, deletedAt: '' }, ...previewAPKAccounts]
+    }
+    emitEvent('data:changed', 'apk')
+  },
+  PurgeAPKAccount: async (id: string) => {
+    previewTrashedAPKAccounts = previewTrashedAPKAccounts.filter((a) => a.id !== id)
+    previewAPKAccounts = previewAPKAccounts.filter((a) => a.id !== id)
+    emitEvent('data:changed', 'apk')
+  },
   DeleteAPKAccount: async (id: string) => {
     previewAPKAccounts = previewAPKAccounts.filter((a) => a.id !== id)
     emitEvent('data:changed', 'apk')
@@ -553,6 +578,31 @@ Highlights:
   SetSnapshotSettings: async () => {},
   ClearCache: async () => 580 * 1024 * 1024,
   ClearUploads: async () => 1.2 * 1024 * 1024 * 1024,
+  MediaToolStatus: async () => ({
+    installed: true,
+    managed: true,
+    path: '/Users/demo/Library/Application Support/AnyProfile/tools/yt-dlp',
+    ffmpeg: true,
+    defaultDir: '/Users/demo/Downloads',
+  }),
+  InstallMediaTool: async () => ({
+    installed: true,
+    managed: true,
+    path: '/Users/demo/Library/Application Support/AnyProfile/tools/yt-dlp',
+    ffmpeg: true,
+    defaultDir: '/Users/demo/Downloads',
+  }),
+  ChooseMediaDir: async () => '/Users/demo/Downloads/Clips',
+  RevealPath: async () => {},
+  DownloadMedia: async (req: { url?: string; profile?: string; outDir?: string; format?: string }) => ({
+    files: [`${req.outDir || '/Users/demo/Downloads'}/Sample Short [demo123].${req.format === 'audio' ? 'mp3' : 'mp4'}`],
+    outDir: req.outDir || '/Users/demo/Downloads',
+    title: 'How Jet Engines Actually Work',
+    extractor: 'Youtube',
+    usedProfile: req.profile ? 'Studio US' : '',
+    usedCookies: !!req.profile,
+    usedProxy: !!req.profile,
+  }),
 }
 
 const app = new Proxy(

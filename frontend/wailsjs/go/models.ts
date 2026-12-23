@@ -1171,6 +1171,70 @@ export namespace service {
 		    return a;
 		}
 	}
+	export class MediaDownloadRequest {
+	    url: string;
+	    profile?: string;
+	    outDir?: string;
+	    format?: string;
+	    playlist?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new MediaDownloadRequest(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.url = source["url"];
+	        this.profile = source["profile"];
+	        this.outDir = source["outDir"];
+	        this.format = source["format"];
+	        this.playlist = source["playlist"];
+	    }
+	}
+	export class MediaDownloadResult {
+	    files: string[];
+	    outDir: string;
+	    title?: string;
+	    extractor?: string;
+	    usedProfile?: string;
+	    usedCookies: boolean;
+	    usedProxy: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new MediaDownloadResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.files = source["files"];
+	        this.outDir = source["outDir"];
+	        this.title = source["title"];
+	        this.extractor = source["extractor"];
+	        this.usedProfile = source["usedProfile"];
+	        this.usedCookies = source["usedCookies"];
+	        this.usedProxy = source["usedProxy"];
+	    }
+	}
+	export class MediaToolStatus {
+	    installed: boolean;
+	    managed: boolean;
+	    path?: string;
+	    ffmpeg: boolean;
+	    defaultDir: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MediaToolStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.installed = source["installed"];
+	        this.managed = source["managed"];
+	        this.path = source["path"];
+	        this.ffmpeg = source["ffmpeg"];
+	        this.defaultDir = source["defaultDir"];
+	    }
+	}
 	export class MobileEngineChoice {
 	    driver: string;
 	    kind: string;
@@ -1699,6 +1763,11 @@ export namespace service {
 	    label: string;
 	    note: string;
 	    expiresOn: string;
+	    scheme?: string;
+	    host?: string;
+	    port?: number;
+	    username?: string;
+	    password?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ProxyMeta(source);
@@ -1709,6 +1778,11 @@ export namespace service {
 	        this.label = source["label"];
 	        this.note = source["note"];
 	        this.expiresOn = source["expiresOn"];
+	        this.scheme = source["scheme"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.username = source["username"];
+	        this.password = source["password"];
 	    }
 	}
 	

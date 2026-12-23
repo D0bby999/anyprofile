@@ -5,11 +5,25 @@ data/
 # Keep local plans private; version only the accepted upgrade roadmap.
 /plans/*
 !/plans/261027-1406-anyprofile-upgrade-roadmap/
+!/plans/261212-1629-anyandroid-lite/
+/plans/261212-1629-anyandroid-lite/**
+!/plans/261212-1629-anyandroid-lite/aosp-kit/
+!/plans/261212-1629-anyandroid-lite/aosp-kit/build-lite.sh
+!/plans/261212-1629-anyandroid-lite/aosp-kit/README.md
+!/plans/261212-1629-anyandroid-lite/reports/
+!/plans/261212-1629-anyandroid-lite/reports/checks/
+!/plans/261212-1629-anyandroid-lite/reports/checks/build-stock.sh
+!/plans/261212-1629-anyandroid-lite/reports/checks/run-stock.command
+!/plans/261212-1629-anyandroid-lite/reports/checks/measure-footprint.py
+!/plans/261212-1629-anyandroid-lite/reports/checks/test_lite_tools.py
 # The paid recipe pack: kept beside the code, never pushed
 /pro
 /promo-videos
 .DS_Store
 build/bin
+build/anyprofile-cli
+build/anyprofile-view
+/dist/
 # Binaries built in the repo root (go build, GOOS=windows go vet …)
 /anyprofile
 /*.exe

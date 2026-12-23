@@ -236,9 +236,11 @@ phát hành: chưa đạt thì không phát hành. Cách máy mobile chạy: `do
     Chạy lại với `only_me`: video đăng ở chế độ Chỉ mình tôi.
 13. Trên máy thử sạch, dùng `device_type`, `device_batch` và `apk_type` nhập tiếng Việt có emoji, ký tự `%s`, chèn ở con trỏ và thử `clear: true`. Chữ phải đúng, không cài APK, không đổi bàn phím, không có cảnh báo Play Protect. Thử chuỗi giả trong ô mật khẩu: phải từ chối, không gửi Enter hoặc chụp ảnh lỗi.
 
+14. Trên macOS, thử cả cửa sổ Mobile và APK ở chế độ Tự động. Mở ứng dụng yêu cầu ngang, đổi sang ngang ngược rồi mở Cài đặt hoặc về Home. Cửa sổ phải theo hướng hiển thị thực tế, không kéo méo hoặc lộn ngược. Chạm một điểm lệch tâm ở từng hướng; kiểm tra cả bản xem trong ứng dụng và ảnh chụp. Khóa hướng thủ công rồi bật lại Tự động, kiểm tra cửa sổ theo ứng dụng trở lại.
+
 ### Không chặn phát hành, nên làm trước khi quảng cáo
 
-14. Trong 2 tuần, dùng vài tài khoản TikTok phụ như người thật trên máy ảo Mac, trên LDPlayer và trên điện thoại
+15. Trong 2 tuần, dùng vài tài khoản TikTok phụ như người thật trên máy ảo Mac, trên LDPlayer và trên điện thoại
     thật, cùng loại proxy. So lượt xem và tình trạng tài khoản (bị hạn chế, bị đòi xác minh).
 
 ## Phần D: đợt nâng cấp 261027 (kịch bản mới — chưa chạy, bổ sung 2026-10-27)

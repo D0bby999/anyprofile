@@ -55,6 +55,7 @@ type Server struct {
 	ProRecipes       string
 	Mobile           MobileBackend
 	APK              APKBackend
+	Media            MediaBackend
 	prompts          promptSet
 	App              AppBackend
 	AgentManage      bool
@@ -146,6 +147,9 @@ func (s *Server) list(w http.ResponseWriter, _ *http.Request) {
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
+	}
+	if ps == nil {
+		ps = []Profile{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"profiles": ps})
 }
@@ -288,4 +292,12 @@ type statusWriter struct {
 func (w *statusWriter) WriteHeader(code int) {
 	w.code = code
 	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
 }

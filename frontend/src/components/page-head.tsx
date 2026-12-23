@@ -6,7 +6,7 @@ export function PageHead({ title, badge, sub, narrow, wide, children }: { title:
     <header className={`pagehead drag${narrow ? ' narrow' : ''}${wide ? ' wide' : ''}`}>
       <h1>{title}</h1>
       {badge && <span className="chip warn">{badge}</span>}
-      {sub && <span className="sub">{sub}</span>}
+      {sub && <span className="sub" title={sub}>{sub}</span>}
       <span className="spacer" />
       {children}
     </header>

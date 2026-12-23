@@ -90,6 +90,10 @@ export function CheckUpdate() {
   return window['go']['main']['App']['CheckUpdate']();
 }
 
+export function ChooseMediaDir() {
+  return window['go']['main']['App']['ChooseMediaDir']();
+}
+
 export function ClearAPKCache(arg1) {
   return window['go']['main']['App']['ClearAPKCache'](arg1);
 }
@@ -238,6 +242,10 @@ export function DownloadAPKFromURL(arg1, arg2) {
   return window['go']['main']['App']['DownloadAPKFromURL'](arg1, arg2);
 }
 
+export function DownloadMedia(arg1) {
+  return window['go']['main']['App']['DownloadMedia'](arg1);
+}
+
 export function DuplicateProfile(arg1) {
   return window['go']['main']['App']['DuplicateProfile'](arg1);
 }
@@ -322,6 +330,10 @@ export function InstallEngineVersion(arg1, arg2) {
   return window['go']['main']['App']['InstallEngineVersion'](arg1, arg2);
 }
 
+export function InstallMediaTool() {
+  return window['go']['main']['App']['InstallMediaTool']();
+}
+
 export function InstallMobileApps(arg1) {
   return window['go']['main']['App']['InstallMobileApps'](arg1);
 }
@@ -390,6 +402,10 @@ export function ListTemplates() {
   return window['go']['main']['App']['ListTemplates']();
 }
 
+export function ListTrashedAPKAccounts() {
+  return window['go']['main']['App']['ListTrashedAPKAccounts']();
+}
+
 export function ListTrashedAPKs() {
   return window['go']['main']['App']['ListTrashedAPKs']();
 }
@@ -404,6 +420,10 @@ export function MatchExit(arg1) {
 
 export function MaxConcurrentLaunches() {
   return window['go']['main']['App']['MaxConcurrentLaunches']();
+}
+
+export function MediaToolStatus() {
+  return window['go']['main']['App']['MediaToolStatus']();
 }
 
 export function MobileAvailability() {
@@ -570,6 +590,10 @@ export function PurgeAPK(arg1) {
   return window['go']['main']['App']['PurgeAPK'](arg1);
 }
 
+export function PurgeAPKAccount(arg1) {
+  return window['go']['main']['App']['PurgeAPKAccount'](arg1);
+}
+
 export function PurgeMobileDevice(arg1) {
   return window['go']['main']['App']['PurgeMobileDevice'](arg1);
 }
@@ -598,6 +622,10 @@ export function ReorderFolders(arg1) {
   return window['go']['main']['App']['ReorderFolders'](arg1);
 }
 
+export function ReportSmokeResult(arg1, arg2) {
+  return window['go']['main']['App']['ReportSmokeResult'](arg1, arg2);
+}
+
 export function ResetFingerprint(arg1) {
   return window['go']['main']['App']['ResetFingerprint'](arg1);
 }
@@ -614,6 +642,10 @@ export function RestoreAPK(arg1) {
   return window['go']['main']['App']['RestoreAPK'](arg1);
 }
 
+export function RestoreAPKAccount(arg1) {
+  return window['go']['main']['App']['RestoreAPKAccount'](arg1);
+}
+
 export function RestoreMobileBackup(arg1) {
   return window['go']['main']['App']['RestoreMobileBackup'](arg1);
 }
@@ -628,6 +660,10 @@ export function RestoreProfile(arg1) {
 
 export function RestoreSnapshot(arg1) {
   return window['go']['main']['App']['RestoreSnapshot'](arg1);
+}
+
+export function RevealPath(arg1) {
+  return window['go']['main']['App']['RevealPath'](arg1);
 }
 
 export function RotateMobileDevice(arg1) {
@@ -770,6 +806,10 @@ export function Sites() {
   return window['go']['main']['App']['Sites']();
 }
 
+export function SmokeMode() {
+  return window['go']['main']['App']['SmokeMode']();
+}
+
 export function SnapshotSettings() {
   return window['go']['main']['App']['SnapshotSettings']();
 }
@@ -872,6 +912,10 @@ export function TapMobileDevice(arg1, arg2, arg3) {
 
 export function TrashAPK(arg1) {
   return window['go']['main']['App']['TrashAPK'](arg1);
+}
+
+export function TrashAPKAccount(arg1) {
+  return window['go']['main']['App']['TrashAPKAccount'](arg1);
 }
 
 export function TrashMobileDevice(arg1) {

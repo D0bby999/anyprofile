@@ -13,6 +13,7 @@ import (
 	goruntime "runtime"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/D0bby999/anyprofile/internal/agent"
@@ -32,18 +33,22 @@ import (
 )
 
 type App struct {
-	ctx          context.Context
-	svc          *service.Service
-	engines      map[string]engine.Engine
-	fury         *fury.Fury
-	startErr     error
-	api          apiState
-	shutdownOnce sync.Once
-	agent        *agent.Hub
-	backupMu     sync.Mutex
-	backupFile   string
-	proMu        sync.Mutex
-	proWait      *purchaseWait
+	ctx             context.Context
+	svc             *service.Service
+	engines         map[string]engine.Engine
+	fury            *fury.Fury
+	startErr        error
+	api             apiState
+	shutdownOnce    sync.Once
+	agent           *agent.Hub
+	backupMu        sync.Mutex
+	backupFile      string
+	proMu           sync.Mutex
+	proWait         *purchaseWait
+	smokeMode       bool
+	smokeScreenshot string
+	smokeDone       atomic.Bool
+	smokePassed     atomic.Bool
 }
 
 func NewApp() *App { return &App{} }
@@ -56,6 +61,15 @@ func (a *App) startup(ctx context.Context) {
 	}
 	if pkg := launchAPKArg(os.Args); pkg != "" {
 		go func() { _ = a.LaunchAPK(pkg, "") }()
+	}
+	if a.smokeMode {
+		go func() {
+			time.Sleep(20 * time.Second)
+			if !a.smokeDone.Load() {
+				fmt.Fprintln(os.Stderr, "[smoke-test] FAIL: timed out waiting for frontend handshake")
+				os.Exit(1)
+			}
+		}()
 	}
 }
 
@@ -170,6 +184,7 @@ func (a *App) init() error {
 	go a.svc.PruneEngines(context.Background())
 	go func() {
 		prune := func() {
+			a.svc.CleanPurging()
 			a.svc.PruneSnapshots()
 			a.svc.PruneLogs(14 * 24 * time.Hour)
 			a.svc.PruneUploads(14 * 24 * time.Hour)
@@ -438,6 +453,40 @@ func (a *App) StartupError() string {
 		return ""
 	}
 	return a.startErr.Error()
+}
+
+func (a *App) SmokeMode() bool {
+	return a.smokeMode
+}
+
+func (a *App) ReportSmokeResult(ok bool, detail string) {
+	if !a.smokeDone.CompareAndSwap(false, true) {
+		return
+	}
+	if ok && a.smokeMode && a.smokeScreenshot != "" {
+		if err := captureSmokeScreenshot(a.smokeScreenshot); err != nil {
+			ok = false
+			detail = fmt.Sprintf("%s (screenshot failed: %v)", detail, err)
+		} else {
+			detail = fmt.Sprintf("%s screenshot=%s", detail, a.smokeScreenshot)
+		}
+	}
+	a.smokePassed.Store(ok)
+	if ok {
+		fmt.Printf("[smoke-test] PASS: %s\n", detail)
+	} else {
+		fmt.Fprintf(os.Stderr, "[smoke-test] FAIL: %s\n", detail)
+	}
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+func (a *App) smokeExitCode() int {
+	if a.smokePassed.Load() {
+		return 0
+	}
+	return 1
 }
 
 func (a *App) ready() error {

@@ -1,7 +1,7 @@
 ---
 title: "AnyProfile upgrade: hiệu năng, Folders, Templates và Synchronizer"
 description: "Roadmap có hợp đồng queue/query/sync, ngân sách đo được và gate nghiệm thu đa nền tảng."
-status: in_progress
+status: completed
 priority: P1
 effort: 17d
 tags: [feature, frontend, backend, tech-debt]

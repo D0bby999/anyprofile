@@ -212,3 +212,16 @@ func TestErrors(t *testing.T) {
 		t.Fatalf("DELETE = %d, want 405", code)
 	}
 }
+
+func TestListEmptyProfilesReturnsEmptyArray(t *testing.T) {
+	f, h := setup()
+	f.profiles = nil
+	code, out := do(h, "GET", "/v1/profiles", "", nil)
+	if code != 200 {
+		t.Fatalf("code = %d, want 200", code)
+	}
+	ps, ok := out["profiles"].([]any)
+	if !ok || len(ps) != 0 {
+		t.Fatalf("empty profiles = %#v, want non-nil empty []", out["profiles"])
+	}
+}

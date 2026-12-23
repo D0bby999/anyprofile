@@ -3,6 +3,15 @@
 The notes of each release tag are shown in the app's update prompt; this file
 keeps them together.
 
+## 2.0.0 (2026-12-23)
+
+- Added built-in Media Downloader across the desktop app (**Media** tab), MCP (`download_media`), and CLI (`anyprofile-cli download <url>`) supporting YouTube, Shorts, TikTok, Instagram, X, Vimeo, and 1,000+ `yt-dlp` sites.
+- Reuses the selected browser profile's live cookies (exported to a temporary `0600` Netscape file and removed after each download), User-Agent, and per-profile proxy via a local relay without exposing proxy credentials in process arguments.
+- Added automatic managed `yt-dlp` binary installation into AnyProfile's tools folder when `yt-dlp` is not already installed on the host, plus one-click folder selection, format presets (`MP4`, `Best`, `Audio MP3`), and Reveal-in-Finder history in the desktop UI.
+- Keeps **Android 17** (`16968706`, Isolated) as the default Mobile image with verified `gfxstream` Metal/WHPX support, while supporting optional custom image/GApps staging via `ANYPROFILE_MOBILE_IMAGE_URL` and `ANYPROFILE_MOBILE_GAPPS_URL`.
+- Added Compatibility Center, Guest Security Probe, and Physical Android Controller support in `internal/mobile/`.
+- Hardened desktop release QA and runtime quality: added deterministic `--smoke-test` / `--screenshot` verification (`WKWebView.takeSnapshotWithConfiguration:`), fixed single-row `.pagehead` alignment on **Mobile** and **Media** tabs, and ensured `GET /v1/profiles` always serializes empty lists as `[]` instead of `null`.
+
 ## 1.2.2 (2026-11-26)
 
 - Fixed macOS Space switching and Chrome window flicker during Agent mode open/close/automation: switched macOS Agent mode back to `--headless=new` (zero OS `NSWindow`, zero Dock icon, zero WindowServer Space jumps) while automatically injecting realistic screen `--window-size` and macOS Retina `--force-device-scale-factor=2` alongside AnyBrowser's full fingerprint patches.

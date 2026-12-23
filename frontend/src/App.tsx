@@ -15,6 +15,7 @@ import { NewProfileDialog } from './components/new-profile-dialog'
 import { Icon, LogoMark } from './components/icons'
 import { ProfilesPage } from './pages/profiles-page'
 import { ProxiesPage } from './pages/proxies-page'
+import { MediaPage } from './pages/media-page'
 import { MobilePage } from './pages/mobile-page'
 import { ApkPage } from './pages/apk-page'
 import { TrashPage } from './pages/trash-page'
@@ -71,6 +72,19 @@ export default function App() {
     Api.Onboarded().then(setOnboarded).catch(() => setOnboarded(true))
     Api.FileVaultOn().then(setFileVaultOn)
   }, [])
+  useEffect(() => {
+    if (onboarded === null) return
+    let cancelled = false
+    Promise.resolve(Api.SmokeMode?.()).then((isSmoke) => {
+      if (!isSmoke || cancelled) return
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!cancelled) {
+          void Api.ReportSmokeResult?.(true, `mounted onboarded=${String(onboarded)} page=${pageRef.current}`)
+        }
+      }))
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [onboarded])
   const refreshEngines = () => {
     Api.Defaults().then(setDefaults).catch(() => {})
     Api.Engines().then(setEngines).catch(() => {})
@@ -199,6 +213,7 @@ export default function App() {
     { id: 'running', label: t.nav.running, icon: 'running', run: () => navigate('profiles', 'running') },
     { id: 'attention', label: t.nav.attention, icon: 'alert', run: () => navigate('profiles', 'attention') },
     { id: 'proxies', label: t.nav.proxies, icon: 'proxy', run: () => setPage('proxies') },
+    { id: 'media', label: t.nav.media, icon: 'download', run: () => setPage('media') },
     { id: 'trash', label: t.nav.trash, icon: 'trash', run: () => setPage('trash') },
     { id: 'tools', label: t.nav.tools, icon: 'spark', run: () => setToolsOpen(true) },
     { id: 'settings', label: t.nav.settings, icon: 'settings', run: () => setPage('settings') },
@@ -229,6 +244,7 @@ export default function App() {
         {page === 'mobile' && <MobilePage mobile={mobile} createSeq={mobileCreateSeq} onOpenPro={() => openSettings('settings-pro')} onOpenSettings={() => openSettings()} />}
         {page === 'apk' && <ApkPage mobile={mobile} createSeq={apkCreateSeq} onOpenPro={() => openSettings('settings-pro')} onOpenMobile={() => setPage('mobile')} onChanged={refreshAPKs} />}
         {page === 'proxies' && <ProxiesPage onChanged={() => { refreshProxies(); profiles.reload(); mobile.reload() }} />}
+        {page === 'media' && <MediaPage profiles={profiles.rows} />}
         {page === 'trash' && <TrashPage onChanged={() => { profiles.reload(); mobile.reload(); refreshAPKs() }} />}
         {page === 'settings' && (
           <SettingsPage mobile={mobile} engines={engines ?? []} engineCounts={engineCounts} defaults={defaults} onEnginesChanged={refreshEngines} theme={theme} onTheme={setTheme} fileVaultOn={fileVaultOn}

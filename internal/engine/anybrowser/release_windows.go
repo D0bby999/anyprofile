@@ -11,13 +11,13 @@ const (
 	Version  = "0.5.1.159"
 	Chromium = "159.0.8154.34"
 
-	releaseDate         = "2026-12-10"
-	legacyGoogleKeyEnv  = false
-	platform            = "windows"
-	hostPlat            = "windows-amd64"
-	teamID              = ""
-	personaID           = "anybrowser-windows"
-	setsTZ              = false
+	releaseDate        = "2026-12-10"
+	legacyGoogleKeyEnv = false
+	platform           = "windows"
+	hostPlat           = "windows-amd64"
+	teamID             = ""
+	personaID          = "anybrowser-windows"
+	setsTZ             = false
 	// Windows PrefHashStore resets external edits to default_content_setting_values.geolocation.
 	supportsGeolocation = false
 
