@@ -37,6 +37,8 @@ func TestLocateRuntime(t *testing.T) {
 		"bin/adb",
 		"gfxstream/lib64/libgfxstream_backend.dylib",
 		"image/123/boot.img",
+		"image/123/init_boot.img",
+		"image/123/vbmeta.img",
 		"image/123/vendor_boot.img",
 		"image/123/super.img",
 		"image/123/userdata.img",
@@ -516,6 +518,8 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 	})
 	imageFiles := map[string]string{
 		"boot.img":              "boot",
+		"init_boot.img":         "init",
+		"vbmeta.img":            "vbmeta",
 		"vendor_boot.img":       "vboot",
 		"super.img":             "super",
 		superGMSName:            "super-gms",
@@ -547,9 +551,11 @@ func TestInstallAvoRuntimeAndCuttlefish(t *testing.T) {
 	http.DefaultClient = srv.Client()
 	defer func() { http.DefaultClient = oldClient }()
 
-	prevAPI, prevSHA := cuttlefishAPIBase, cuttlefishSHA256
-	cuttlefishAPIBase, cuttlefishSHA256 = srv.URL, imgSHA
-	defer func() { cuttlefishAPIBase, cuttlefishSHA256 = prevAPI, prevSHA }()
+	prevAPI, prevSHA, prevAMD64SHA := cuttlefishAPIBase, cuttlefishSHA256, cuttlefishAMD64SHA256
+	cuttlefishAPIBase, cuttlefishSHA256, cuttlefishAMD64SHA256 = srv.URL, imgSHA, imgSHA
+	defer func() {
+		cuttlefishAPIBase, cuttlefishSHA256, cuttlefishAMD64SHA256 = prevAPI, prevSHA, prevAMD64SHA
+	}()
 
 	avoRoot := t.TempDir()
 	t.Setenv("ANYPROFILE_AVO_DIR", avoRoot)
@@ -766,5 +772,111 @@ func TestCameraManifestAndEntitlements(t *testing.T) {
 				t.Errorf("%s missing %q", c.rel, w)
 			}
 		}
+	}
+}
+
+func TestCustomImageSourceInstallAndValidation(t *testing.T) {
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_URL", "ftp://bad.example/img.zip")
+	if _, err := resolveImageSource(); err == nil {
+		t.Fatal("expected non-http(s) custom image URL to fail")
+	}
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_URL", "https://r2.example/a12.zip")
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_SHA256", "not-a-sha")
+	if _, err := resolveImageSource(); err == nil {
+		t.Fatal("expected invalid SHA256 to fail")
+	}
+
+	zipBytes, hexSHA, _ := makeZipBytes(t, map[string]string{
+		"boot.img":        "ANDROID!\x00\x00\x00\x00\x01\x00\x00\x00",
+		"vbmeta.img":      "vb",
+		"vendor_boot.img": "v",
+		"super.img":       "s",
+		"userdata.img":    "u",
+	})
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(zipBytes)
+	}))
+	defer srv.Close()
+	oldClient := http.DefaultClient
+	http.DefaultClient = srv.Client()
+	defer func() { http.DefaultClient = oldClient }()
+
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_URL", srv.URL+"/aosp_cf_arm64_only_phone-img-a12.zip")
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_SHA256", hexSHA)
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_VERSION", "a12-20261214")
+
+	avoRoot := t.TempDir()
+	for _, rel := range []string{"bin/anyprofile-vmm", "bin/anyprofile-view", "bin/adb", "gfxstream/lib64/libgfxstream_backend.dylib"} {
+		p := filepath.Join(avoRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fixture"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("ANYPROFILE_MOBILE_GAPPS_URL", "")
+	drv := &Driver{avoRoot: avoRoot}
+	if err := drv.Install(t.Context(), nil); err != nil {
+		t.Fatalf("install clean custom image: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(avoRoot, "image", "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(got)) != "a12-20261214" {
+		t.Fatalf("current = %q, want a12-20261214", strings.TrimSpace(string(got)))
+	}
+	dir := filepath.Join(avoRoot, "image", "a12-20261214")
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_VERSION", "different-build")
+	if err := drv.Install(t.Context(), nil); err == nil {
+		t.Fatal("silently switched active image")
+	}
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_VERSION", "a12-20261214")
+	t.Setenv("ANYPROFILE_MOBILE_IMAGE_SHA256", strings.Repeat("0", 64))
+	if _, err := drv.checkedRuntime(); err == nil {
+		t.Fatal("accepted changed archive under same version")
+	}
+	if current, err := os.ReadFile(filepath.Join(avoRoot, "image", "current")); err != nil || !bytes.Equal(current, got) {
+		t.Fatal("changed active image on conflict")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "boot.img"), []byte("ANDROID!\x00\x00\x00\x00\x00\x00\x00\x00"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if validateImage(dir) == nil {
+		t.Fatal("accepted missing generic ramdisk")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "init_boot.img"), []byte("init"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateImage(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(filepath.Join(dir, "vbmeta.img"), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Locate(avoRoot); err == nil {
+		t.Fatal("accepted empty vbmeta")
+	}
+	if err := os.Remove(filepath.Join(dir, "vbmeta.img")); err != nil {
+		t.Fatal(err)
+	}
+	if validateImage(dir) == nil {
+		t.Fatal("accepted missing vbmeta")
+	}
+}
+
+func TestDefaultImageSourceArch(t *testing.T) {
+	arm, err := defaultImageSourceForArch("arm64")
+	if err != nil || arm.Target != CuttlefishTarget || arm.Artifact != CuttlefishArtifact || arm.SHA256 != CuttlefishSHA256 {
+		t.Fatalf("arm64 source = %+v, err=%v", arm, err)
+	}
+	amd, err := defaultImageSourceForArch("amd64")
+	if err != nil || amd.Target != CuttlefishAMD64Target || amd.Artifact != CuttlefishAMD64Artifact || amd.SHA256 != CuttlefishAMD64SHA256 {
+		t.Fatalf("amd64 source = %+v, err=%v", amd, err)
+	}
+	if _, err := defaultImageSourceForArch("386"); err == nil {
+		t.Fatal("expected unsupported arch error")
 	}
 }

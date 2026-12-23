@@ -5,6 +5,9 @@
 package avo
 
 import (
+	"encoding/binary"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -88,12 +91,32 @@ func Locate(avoRoot string) (Runtime, error) {
 	}
 	r.ImageVersion = ver
 	r.ImageDir = filepath.Join(avoRoot, "image", ver)
-	for _, img := range []string{"boot.img", "vendor_boot.img", "super.img", "userdata.img"} {
-		if !exists(filepath.Join(r.ImageDir, img)) {
-			return r, errImageMissing
-		}
+	if err := validateImage(r.ImageDir); err != nil {
+		return r, errImageMissing
 	}
 	return r, nil
+}
+
+func validateImage(dir string) error {
+	for _, name := range []string{"boot.img", "vendor_boot.img", "super.img", "userdata.img", "vbmeta.img", "init_boot.img"} {
+		info, err := os.Lstat(filepath.Join(dir, name))
+		if name == "init_boot.img" && os.IsNotExist(err) {
+			// Android 12 can carry the generic ramdisk in boot.img instead.
+			boot, err := os.Open(filepath.Join(dir, "boot.img"))
+			if err != nil {
+				return err
+			}
+			defer boot.Close()
+			var header [16]byte
+			if _, err := io.ReadFull(boot, header[:]); err == nil && string(header[:8]) == "ANDROID!" && binary.LittleEndian.Uint32(header[12:]) != 0 {
+				continue
+			}
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("Android image missing or invalid: %s", name)
+		}
+	}
+	return nil
 }
 
 func bundledOrEngineView(engRoot string) string {

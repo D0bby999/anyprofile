@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.anyprofile.sharedlab">
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="35" />
+    <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+        <activity android:name="dev.anyprofile.sharedlab.Main" android:exported="true"
+            android:allowEmbedded="true" android:resizeableActivity="true" />
+    </application>
+</manifest>

@@ -71,13 +71,14 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, apperr.New("api_body", "the body is not JSON: "+err.Error()))
 		return
 	}
-	if err := s.checkSession(in.Session, in); err != nil {
+	owner, ttl, err := s.checkSession(in.Session, in)
+	if err != nil {
 		writeErr(w, actStatus(err), err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	res, err := s.doAct(ctx, in)
+	res, err := s.doAct(ctx, in, owner, ttl)
 	if err != nil {
 		writeErr(w, actStatus(err), err)
 		return
@@ -102,9 +103,11 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, apperr.New("api_steps", "give at least one step"))
 		return
 	}
-	if err := s.checkSession(in.Session, in.actRequest); err != nil {
-		writeErr(w, actStatus(err), err)
-		return
+	if in.Profile != "" || in.Device != "" {
+		if _, _, err := s.checkSession(in.Session, in.actRequest); err != nil {
+			writeErr(w, actStatus(err), err)
+			return
+		}
 	}
 	stop := true
 	if in.StopOnError != nil {
@@ -112,6 +115,13 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
+	runOwner := ephemeralOwner("run")
+	ephemeralProfiles := map[string]bool{}
+	defer func() {
+		for pid := range ephemeralProfiles {
+			(&s.leases).releaseProfileFor(pid, runOwner)
+		}
+	}()
 	type stepReply struct {
 		OK     bool   `json:"ok"`
 		Result any    `json:"result,omitempty"`
@@ -129,14 +139,22 @@ func (s *Server) run(w http.ResponseWriter, r *http.Request) {
 		if step.Session == "" {
 			step.Session = in.Session
 		}
-		if err := s.checkSession(step.Session, step); err != nil {
+		owner, ttl, err := s.checkSession(step.Session, step)
+		if err != nil {
 			out = append(out, stepReply{OK: false, Error: err.Error()})
 			if stop {
 				break
 			}
 			continue
 		}
-		res, err := s.doAct(ctx, step)
+		if owner == "" && step.Profile != "" {
+			if p, perr := s.profile(step.Profile); perr == nil {
+				owner = runOwner
+				ttl = 10 * time.Minute
+				ephemeralProfiles[p.ID] = true
+			}
+		}
+		res, err := s.doAct(ctx, step, owner, ttl)
 		if err != nil {
 			out = append(out, stepReply{OK: false, Error: err.Error()})
 			if stop {
@@ -173,7 +191,7 @@ func (s *Server) findAct(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := s.doAct(ctx, in)
+	res, err := s.doAct(ctx, in, "", 0)
 	if err != nil {
 		writeErr(w, actStatus(err), err)
 		return
@@ -202,7 +220,7 @@ func (s *Server) traceTail(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"lines": all})
 }
 
-func (s *Server) doAct(ctx context.Context, in actRequest) (any, error) {
+func (s *Server) doAct(ctx context.Context, in actRequest, owner string, ttl time.Duration) (any, error) {
 	if in.Action == "" {
 		return nil, apperr.New("api_action", "give an action, like click or find")
 	}
@@ -210,7 +228,7 @@ func (s *Server) doAct(ctx context.Context, in actRequest) (any, error) {
 		return nil, apperr.New("api_surface", "give profile or device, not both")
 	}
 	if in.Profile != "" {
-		return s.browserAct(ctx, in)
+		return s.browserAct(ctx, in, owner, ttl)
 	}
 	if in.Device != "" {
 		return s.deviceAct(ctx, in)
@@ -218,43 +236,169 @@ func (s *Server) doAct(ctx context.Context, in actRequest) (any, error) {
 	return nil, apperr.New("api_surface", "give a profile or a device")
 }
 
-func (s *Server) browserAct(ctx context.Context, in actRequest) (any, error) {
+func (s *Server) resolveHTTPTab(ctx context.Context, p Profile, b *agent.Browser, owner, requestedTab string, createIfBusy bool, ttl time.Duration) (string, error) {
+	if owner != "" {
+		if ttl <= 0 {
+			ttl = 60 * time.Second
+		}
+		if requestedTab != "" {
+			tabID, err := b.ResolveTab(ctx, requestedTab)
+			if err != nil {
+				return "", err
+			}
+			if err := (&s.leases).claimTab(p.ID, tabID, owner, ttl); err != nil {
+				var ae *apperr.Error
+				if errors.As(err, &ae) && ae.Code == "tab_busy" {
+					return "", apperr.Newf("tab_busy", "tab %q on %q is held by another agent session; open a new tab or use another tab", tabID, p.Name).Safe()
+				}
+				return "", err
+			}
+			return tabID, nil
+		}
+		return s.assignSessionTab(ctx, p, b, owner, createIfBusy, ttl)
+	}
+	if requestedTab != "" {
+		tabID, err := b.ResolveTab(ctx, requestedTab)
+		if err != nil {
+			return "", err
+		}
+		if tabOwner := (&s.leases).tabOwner(p.ID, tabID); tabOwner != "" {
+			return "", apperr.Newf("tab_busy", "tab %q on %q is held by another agent session; open a new tab or create a session", tabID, p.Name).Safe()
+		}
+		return tabID, nil
+	}
+	ts, err := b.Tabs(ctx)
+	if err != nil {
+		return "", err
+	}
+	live := make([]string, len(ts))
+	preferred := ""
+	for i, t := range ts {
+		live[i] = t.ID
+		if t.Current {
+			preferred = t.ID
+		}
+	}
+	if tabID := (&s.leases).unheldTab(p.ID, live, preferred); tabID != "" {
+		return tabID, nil
+	}
+	if !createIfBusy {
+		if len(ts) == 0 {
+			return "", apperr.New("agent_no_tab", "the browser has no tab open; use open_tab")
+		}
+		return "", apperr.Newf("tab_busy", "all tabs on %q are held by other agent sessions; create a session via POST /v1/sessions, call open_tab, or pass a free tab", p.Name).Safe()
+	}
+	nt, err := b.OpenBlankTab(ctx)
+	if err != nil {
+		return "", err
+	}
+	return nt.ID, nil
+}
+
+func (s *Server) browserAct(ctx context.Context, in actRequest, owner string, ttl time.Duration) (any, error) {
 	if s.Agent == nil {
 		return nil, apperr.New("api_agent", "agent support is not available")
 	}
-	_, b, err := s.browser(in.Profile)
+	p, b, err := s.browser(in.Profile)
 	if err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(in.Action) {
+	action := strings.ToLower(in.Action)
+	switch action {
+	case "tabs", "list_tabs":
+		ts, err := b.Tabs(ctx)
+		if err != nil {
+			return nil, err
+		}
+		type tabView struct {
+			agent.Tab
+			Held bool `json:"held,omitempty"`
+		}
+		cur := ""
+		if owner != "" {
+			cur = (&s.leases).currentTab(owner, p.ID)
+		}
+		out := make([]tabView, len(ts))
+		for i, t := range ts {
+			v := tabView{Tab: t}
+			if owner != "" {
+				v.Current = t.ID == cur
+			}
+			if to := (&s.leases).tabOwner(p.ID, t.ID); to != "" && to != owner {
+				v.Held = true
+			}
+			out[i] = v
+		}
+		return out, nil
+	case "open_tab":
+		var (
+			t   agent.Tab
+			err error
+		)
+		if strings.TrimSpace(in.URL) == "" {
+			t, err = b.OpenBlankTab(ctx)
+		} else {
+			t, err = b.OpenTab(ctx, in.URL)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if owner != "" {
+			if ttl <= 0 {
+				ttl = 60 * time.Second
+			}
+			if err := (&s.leases).claimTab(p.ID, t.ID, owner, ttl); err != nil {
+				return nil, err
+			}
+		}
+		return t, nil
+	case "close_tab":
+		tab, err := s.resolveHTTPTab(ctx, p, b, owner, in.Tab, false, ttl)
+		if err != nil {
+			return nil, err
+		}
+		if err := b.CloseTab(ctx, tab); err != nil {
+			return nil, err
+		}
+		if owner != "" {
+			(&s.leases).releaseTab(p.ID, tab, owner)
+		}
+		return map[string]any{"closed": tab}, nil
+	}
+	createIfBusy := action == "navigate" || action == "goto"
+	tab, err := s.resolveHTTPTab(ctx, p, b, owner, in.Tab, createIfBusy, ttl)
+	if err != nil {
+		return nil, err
+	}
+	switch action {
 	case "navigate", "goto":
-		return b.Navigate(ctx, in.Tab, in.URL, "")
+		return b.Navigate(ctx, tab, in.URL, "")
 	case "find":
 		if in.Target == nil {
 			return nil, apperr.New("api_target", "find needs a target")
 		}
-		return b.Find(ctx, in.Tab, *in.Target, in.Limit)
+		return b.Find(ctx, tab, *in.Target, in.Limit)
 	case "click":
-		ref, err := s.targetRef(ctx, b, in.Tab, in.Ref, in.Target)
+		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
 			return nil, err
 		}
-		return b.Click(ctx, in.Tab, ref)
+		return b.Click(ctx, tab, ref)
 	case "click_text":
 		t := automation.Target{Text: in.Text}
 		if in.Target != nil {
 			t = *in.Target
 		}
-		m, err := b.FindOne(ctx, in.Tab, t)
+		m, err := b.FindOne(ctx, tab, t)
 		if err != nil {
 			return nil, err
 		}
-		return b.Click(ctx, in.Tab, m.Ref)
+		return b.Click(ctx, tab, m.Ref)
 	case "click_first":
 		if in.Target == nil {
 			return nil, apperr.New("api_target", "click_first needs a target")
 		}
-		matches, err := b.Find(ctx, in.Tab, *in.Target, 0)
+		matches, err := b.Find(ctx, tab, *in.Target, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -272,59 +416,59 @@ func (s *Server) browserAct(ctx context.Context, in actRequest) (any, error) {
 				break
 			}
 		}
-		return b.Click(ctx, in.Tab, pick.Ref)
+		return b.Click(ctx, tab, pick.Ref)
 	case "type":
-		ref, err := s.targetRef(ctx, b, in.Tab, in.Ref, in.Target)
+		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
 			return nil, err
 		}
-		return b.Type(ctx, in.Tab, ref, in.Text, !in.Keep, in.Submit)
+		return b.Type(ctx, tab, ref, in.Text, !in.Keep, in.Submit)
 	case "read":
 		ref := in.Ref
 		if in.Target != nil {
-			r, err := s.targetRef(ctx, b, in.Tab, "", in.Target)
+			r, err := s.targetRef(ctx, b, tab, "", in.Target)
 			if err != nil {
 				return nil, err
 			}
 			ref = r
 		}
-		return b.ReadPage(ctx, in.Tab, ref, in.Offset, in.Links)
+		return b.ReadPage(ctx, tab, ref, in.Offset, in.Links)
 	case "press", "press_key":
-		return b.PressKey(ctx, in.Tab, in.Key)
+		return b.PressKey(ctx, tab, in.Key)
 	case "scroll":
-		return b.Scroll(ctx, in.Tab, in.Ref, in.Pages)
+		return b.Scroll(ctx, tab, in.Ref, in.Pages)
 	case "select", "select_option":
-		ref, err := s.targetRef(ctx, b, in.Tab, in.Ref, in.Target)
+		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
 			return nil, err
 		}
-		return b.SelectOption(ctx, in.Tab, ref, in.Option)
+		return b.SelectOption(ctx, tab, ref, in.Option)
 	case "wait":
 		secs := in.Seconds
 		if secs <= 0 || secs > 60 {
 			secs = 10
 		}
-		return b.WaitFor(ctx, in.Tab, in.Text, in.Gone, in.URL, time.Duration(secs)*time.Second)
+		return b.WaitFor(ctx, tab, in.Text, in.Gone, in.URL, time.Duration(secs)*time.Second)
 	case "hover":
-		ref, err := s.targetRef(ctx, b, in.Tab, in.Ref, in.Target)
+		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
 			return nil, err
 		}
-		return b.Hover(ctx, in.Tab, ref)
+		return b.Hover(ctx, tab, ref)
 	case "double_click":
-		ref, err := s.targetRef(ctx, b, in.Tab, in.Ref, in.Target)
+		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
 			return nil, err
 		}
-		return b.DoubleClick(ctx, in.Tab, ref)
+		return b.DoubleClick(ctx, tab, ref)
 	case "right_click":
-		ref, err := s.targetRef(ctx, b, in.Tab, in.Ref, in.Target)
+		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
 			return nil, err
 		}
-		return b.RightClick(ctx, in.Tab, ref)
+		return b.RightClick(ctx, tab, ref)
 	case "drag":
-		return b.Drag(ctx, in.Tab, in.FromRef, in.ToRef, in.X1, in.Y1, in.X2, in.Y2, in.Steps)
+		return b.Drag(ctx, tab, in.FromRef, in.ToRef, in.X1, in.Y1, in.X2, in.Y2, in.Steps)
 	case "upload":
 		if len(in.Files) == 0 {
 			return nil, apperr.New("api_upload", "give files from the uploads folder")
@@ -333,17 +477,17 @@ func (s *Server) browserAct(ctx context.Context, in actRequest) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		ref, err := s.targetRef(ctx, b, in.Tab, in.Ref, in.Target)
+		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
 			return nil, err
 		}
-		return b.UploadFile(ctx, in.Tab, ref, files)
+		return b.UploadFile(ctx, tab, ref, files)
 	case "network":
-		return b.Requests(ctx, in.Tab, in.URL, in.Types, in.Limit)
+		return b.Requests(ctx, tab, in.URL, in.Types, in.Limit)
 	case "body":
-		return b.ResponseBody(ctx, in.Tab, in.RequestID, in.Offset)
+		return b.ResponseBody(ctx, tab, in.RequestID, in.Offset)
 	case "screenshot":
-		img, err := b.Screenshot(ctx, in.Tab)
+		img, err := b.Screenshot(ctx, tab)
 		if err != nil {
 			return nil, err
 		}

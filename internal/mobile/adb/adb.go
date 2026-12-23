@@ -19,6 +19,8 @@ import (
 
 const ServerPort = 5137
 
+const DisplayRotationCommand = `dumpsys window displays 2>/dev/null | sed -n '/Display: mDisplayId=0 /,/^ *mRotation=/s/^ *mRotation=\([0-3]\) .*/\1/p'`
+
 type Client struct {
 	Bin        string
 	Port       int

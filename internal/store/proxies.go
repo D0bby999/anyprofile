@@ -79,6 +79,18 @@ func (s *Store) UpdateProxyMeta(id, label, note, expiresOn string) error {
 	return affected(res, err)
 }
 
+func (s *Store) UpdateProxyConnection(p Proxy, resetCheck bool) error {
+	if resetCheck {
+		res, err := s.db.Exec(`UPDATE proxies SET label=?, scheme=?, host=?, port=?, username=?, note=?, expires_on=?,
+			exit_ip='', country='', timezone='', lat=NULL, lon=NULL, rotating=0, exit_ip6='', timezone6='', checked_at='', failed_at=''
+			WHERE id=?`, p.Label, p.Scheme, p.Host, p.Port, p.Username, p.Note, p.ExpiresOn, p.ID)
+		return affected(res, err)
+	}
+	res, err := s.db.Exec(`UPDATE proxies SET label=?, scheme=?, host=?, port=?, username=?, note=?, expires_on=? WHERE id=?`,
+		p.Label, p.Scheme, p.Host, p.Port, p.Username, p.Note, p.ExpiresOn, p.ID)
+	return affected(res, err)
+}
+
 func (s *Store) SaveProxyCheck(p Proxy) error {
 	res, err := s.db.Exec(`UPDATE proxies SET exit_ip=?, country=?, timezone=?, lat=?, lon=?, rotating=?,
 		exit_ip6=?, timezone6=?, checked_at=?, failed_at='' WHERE id=?`,

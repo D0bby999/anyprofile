@@ -13,6 +13,7 @@ type Props = {
 
 export function MobileViewer({ row, onClose, onOpenGps }: Props) {
   const [src, setSrc] = useState('')
+  const [aspect, setAspect] = useState((row.screenW || 780) / (row.screenH || 1688))
   const [err, setErr] = useState('')
   const [status, setStatus] = useState('')
   const alive = useRef(true)
@@ -46,8 +47,7 @@ export function MobileViewer({ row, onClose, onOpenGps }: Props) {
 
   const screenPt = (e: PointerEvent<HTMLImageElement>) => {
     const r = e.currentTarget.getBoundingClientRect()
-    const w = row.screenW || 780
-    const h = row.screenH || 1688
+    const { naturalWidth: w, naturalHeight: h } = e.currentTarget
     return {
       x: Math.round(((e.clientX - r.left) / r.width) * w),
       y: Math.round(((e.clientY - r.top) / r.height) * h),
@@ -74,8 +74,7 @@ export function MobileViewer({ row, onClose, onOpenGps }: Props) {
   }
 
   const onWheel = (e: WheelEvent<HTMLImageElement>) => {
-    const w = row.screenW || 780
-    const h = row.screenH || 1688
+    const { naturalWidth: w, naturalHeight: h } = e.currentTarget
     const cx = Math.round(w / 2)
     const dir = e.deltaY > 0 ? 1 : -1
     const y1 = Math.round(h * (dir > 0 ? 0.72 : 0.28))
@@ -100,7 +99,7 @@ export function MobileViewer({ row, onClose, onOpenGps }: Props) {
       title={row.name}
       icon="mobile"
       onClose={onClose}
-      className="mobileviewer"
+      className={aspect > 1 ? 'mobileviewer landscape' : 'mobileviewer'}
       footer={
         <>
           <button type="button" className="btn sm" onClick={() => key('back')}>{t.mobile.back}</button>
@@ -113,12 +112,18 @@ export function MobileViewer({ row, onClose, onOpenGps }: Props) {
       {err !== '' && <div className="banner danger" role="alert">{err}</div>}
       {status !== '' && <div className="banner" role="status">{status}</div>}
       <div className="mobileviewer-stage">
-        <div className="mobileviewer-bezel">
-          <div className="mobileviewer-notch" aria-hidden="true" />
+        <div className="mobileviewer-bezel" style={{ aspectRatio: aspect, width: `min(calc(min(66vh, 640px) * ${aspect}), 100% - 156px)` }}>
+          {aspect <= 1 && <div className="mobileviewer-notch" aria-hidden="true" />}
           {src !== ''
             ? <img
                 className="mobileviewer-image"
                 src={src}
+                onLoad={({ currentTarget: img }) => {
+                  if (img.naturalHeight && img.naturalWidth / img.naturalHeight !== aspect) {
+                    downPt.current = null
+                    setAspect(img.naturalWidth / img.naturalHeight)
+                  }
+                }}
                 alt={row.name}
                 draggable={false}
                 onPointerDown={onPointerDown}

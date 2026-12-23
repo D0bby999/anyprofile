@@ -24,6 +24,8 @@ func TestCloneDeviceClonesDisksAndMarksReinit(t *testing.T) {
 		"bin/adb",
 		"gfxstream/lib64/libgfxstream_backend.dylib",
 		"image/v1/boot.img",
+		"image/v1/init_boot.img",
+		"image/v1/vbmeta.img",
 		"image/v1/vendor_boot.img",
 		"image/v1/super.img",
 		"image/v1/userdata.img",

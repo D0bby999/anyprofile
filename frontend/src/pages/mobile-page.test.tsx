@@ -23,6 +23,7 @@ const api = {
   ScreenshotMobileDevice: vi.fn(() => Promise.resolve('/tmp/shot.jpg')),
   MobilePreviewFrame: vi.fn(() => Promise.resolve('abc')),
   TapMobileDevice: vi.fn(() => Promise.resolve()),
+  SwipeMobileDevice: vi.fn(() => Promise.resolve()),
   PressMobileKey: vi.fn(() => Promise.resolve()),
   StartMobileRecording: vi.fn(() => Promise.resolve()),
   StopMobileRecording: vi.fn(() => Promise.resolve('/tmp/clip.mp4')),
@@ -75,12 +76,20 @@ describe('MobilePage', () => {
     await waitFor(() => expect(api.BackupMobileDevice).toHaveBeenCalledWith('d1'))
   })
 
-  it('opens the in-app viewer', async () => {
+  it('fits the in-app viewer and its input coordinates to the live frame', async () => {
     page([device({ state: 'running' })], avail())
     await openRowMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: t.mobile.viewInApp }))
     await waitFor(() => expect(api.MobilePreviewFrame).toHaveBeenCalledWith('d1'))
-    expect(await screen.findByRole('dialog')).toBeTruthy()
+    const dialog = await screen.findByRole('dialog')
+    const img = await within(dialog).findByRole('img', { name: 'Phone 1' })
+    for (const [w, h] of [[1688, 780], [780, 1688]]) {
+      Object.defineProperties(img, { naturalWidth: { value: w, configurable: true }, naturalHeight: { value: h, configurable: true } })
+      fireEvent.load(img)
+      expect(dialog.classList.contains('landscape')).toBe(w > h)
+      fireEvent.wheel(img, { deltaY: 1 })
+      expect(api.SwipeMobileDevice).toHaveBeenLastCalledWith('d1', w / 2, Math.round(h * 0.72), w / 2, Math.round(h * 0.28), 220)
+    }
   })
 
   it('takes a screenshot from the row menu', async () => {

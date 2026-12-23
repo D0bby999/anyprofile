@@ -273,6 +273,7 @@ func (s *Service) mobileReady() error {
 
 func (s *Service) mobileRow(d store.MobileDevice) MobileRow {
 	s.upgradeMobileDriver(&d)
+	d = effectiveAPKProfile(d)
 	row := MobileRow{
 		MobileDevice: d,
 		State:        mobile.Stopped,
@@ -362,8 +363,21 @@ func checkMobileInput(in *MobileInput) error {
 	return nil
 }
 
+func effectiveAPKProfile(d store.MobileDevice) store.MobileDevice {
+	if d.APKPackage == "" || d.Preset != "afk" || d.Density != 240 || d.RAMMB != 3072 || d.CPUs != 2 {
+		return d
+	}
+	if (d.ScreenW == 720 && d.ScreenH == 1280) || (d.ScreenW == 1280 && d.ScreenH == 720) {
+		p := apkAccountProfile(d.WithGMS)
+		d.ScreenW, d.ScreenH, d.Density, d.RAMMB = p.ScreenW, p.ScreenH, p.Density, p.RAM
+	}
+	return d
+}
+
 func mobileDevice(d store.MobileDevice) mobile.Device {
+	d = effectiveAPKProfile(d)
 	return mobile.Device{ID: d.ID, Name: d.Name, Driver: d.Driver, Ref: d.DriverRef, RAMMB: d.RAMMB, CPUs: d.CPUs,
+		AppMode: d.APKPackage != "", APKPackage: d.APKPackage,
 		Preset: d.Preset, ScreenW: d.ScreenW, ScreenH: d.ScreenH, Density: d.Density,
 		WithGMS: d.WithGMS, IdentityJSON: d.IdentityJSON}
 }
@@ -699,6 +713,7 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 	if err != nil {
 		return MobileStart{}, err
 	}
+	var accountApp store.MobileAPK
 	if d.APKPackage != "" {
 		if !s.apkAccountMu.TryRLock() {
 			return MobileStart{}, mobile.ErrBusy
@@ -708,11 +723,11 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 		if err != nil {
 			return MobileStart{}, err
 		}
-		rec, err := s.Store.GetMobileAPK(d.APKPackage)
+		accountApp, err = s.Store.GetMobileAPK(d.APKPackage)
 		if err != nil {
 			return MobileStart{}, err
 		}
-		if rec.DeletedAt != "" {
+		if accountApp.DeletedAt != "" {
 			return MobileStart{}, apperr.New("apk_trashed", "restore the app before opening an account")
 		}
 	}
@@ -731,7 +746,7 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 		return MobileStart{}, err
 	}
 	proxyMS := time.Since(proxyStarted).Milliseconds()
-	o := mobile.StartOptions{Timezone: net.Timezone, Locale: androidLocale(net), Country: net.Country, Lat: net.Lat, Lon: net.Lon, Headless: headless, NoFocus: noFocus}
+	o := mobile.StartOptions{Timezone: net.Timezone, Locale: androidLocale(net), Country: net.Country, Lat: net.Lat, Lon: net.Lon, Headless: headless || d.APKPackage != "", NoFocus: noFocus}
 	badgeStatus, badgeLabel := "direct", "Direct connection"
 	if d.ProxyID != "" {
 		up, err := s.proxyUpstream(d.ProxyID)
@@ -793,7 +808,7 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 			devSpec.Preset = "balanced"
 		}
 	}
-	if s.MobileKeepAlive(d.ID) || d.Preset == "afk" {
+	if s.MobileKeepAlive(d.ID) || (d.Preset == "afk" && d.APKPackage == "") {
 		devSpec.KeepRunning = true
 		s.SetMobileKeepAlive(d.ID, true)
 	}
@@ -804,8 +819,19 @@ func (s *Service) startMobile(ctx context.Context, id string, headless, noFocus 
 	if tight, err := s.ramTight(); err == nil && tight {
 		res.Warning = "ram_tight"
 	}
+	wasRunning := s.mobileRunning(id)
 	if err := s.Mobile.Start(ctx, devSpec, o); err != nil {
 		return res, err
+	}
+	if d.APKPackage != "" {
+		if err := s.openAPKAccount(ctx, id, accountApp, headless); err != nil {
+			if !wasRunning {
+				stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				err = errors.Join(err, s.StopMobileDevice(stopCtx, id))
+			}
+			return res, err
+		}
 	}
 	s.ctlMu.Lock()
 	if s.mobileLocale == nil {
@@ -1160,7 +1186,7 @@ func (s *Service) showMobileDeviceWithTitle(ctx context.Context, id, title strin
 	if title != "" {
 		dev.Name = title
 	}
-	dev.AppMode = appMode
+	dev.AppMode = dev.AppMode || appMode
 	dev.KeepRunning = s.MobileKeepAlive(id) || (appMode && s.APKHostConfig().KeepRunning)
 	s.setMobileAFKBackground(id, false)
 	if err := sh.Show(ctx, dev); err != nil {
@@ -1322,7 +1348,7 @@ func (s *Service) destroyMobileDevice(ctx context.Context, d store.MobileDevice)
 		}
 	}
 	for _, dir := range []string{s.Dirs.MobileDevice(d.ID), s.Dirs.MobileBackup(d.ID)} {
-		if err := os.RemoveAll(dir); err != nil {
+		if err := s.removeDirAsync(dir); err != nil {
 			return err
 		}
 	}

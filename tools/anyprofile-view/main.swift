@@ -43,7 +43,10 @@ fragment float4 fullscreen_fs(VSOut in [[stage_in]],
                               texture2d<float, access::sample> tex [[texture(0)]],
                               constant uint &rot [[buffer(0)]]) {
     constexpr sampler s(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
-    float2 uv = (rot != 0u) ? float2(1.0 - in.uv.y, in.uv.x) : in.uv;
+    float2 uv = in.uv;
+    if (rot == 1u) uv = float2(1.0 - in.uv.y, in.uv.x);
+    if (rot == 2u) uv = 1.0 - in.uv;
+    if (rot == 3u) uv = float2(in.uv.y, 1.0 - in.uv.x);
     float4 c = tex.sample(s, uv);
     return float4(c.rgb, 1.0);
 }
@@ -583,7 +586,7 @@ final class MetalRenderer {
 
     func render(fromShmBuffer shmBuf: MTLBuffer?, rawPtr: UnsafeRawPointer, offset: Int,
                 width: Int, height: Int, stride: Int, bufSize: Int, format: UInt32,
-                rotate90: Bool, to layer: CAMetalLayer) -> Bool {
+                rotation: Int, to layer: CAMetalLayer) -> Bool {
         guard let drawable = layer.nextDrawable(),
               let cmdBuf = commandQueue.makeCommandBuffer() else { return false }
 
@@ -622,7 +625,7 @@ final class MetalRenderer {
         guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rp) else { return false }
         enc.setRenderPipelineState(pipeline)
         enc.setFragmentTexture(targetTex, index: 0)
-        var rot: UInt32 = rotate90 ? 1 : 0
+        var rot = UInt32(rotation)
         enc.setFragmentBytes(&rot, length: MemoryLayout<UInt32>.size, index: 0)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         enc.endEncoding()
@@ -687,7 +690,7 @@ final class ShmSurface {
         return true
     }
 
-    func renderLatestMetal(renderer: MetalRenderer, layer: CAMetalLayer, rotate90: Bool = false, force: Bool = false) -> Bool {
+    func renderLatestMetal(renderer: MetalRenderer, layer: CAMetalLayer, rotation: Int, force: Bool = false) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard let base = ptr, width > 0, height > 0, bufSize > 0 else { return false }
@@ -702,7 +705,7 @@ final class ShmSurface {
 
         let ok = renderer.render(fromShmBuffer: shmBuffer, rawPtr: base, offset: off,
                                  width: width, height: height, stride: stride, bufSize: bufSize,
-                                 format: format, rotate90: rotate90, to: layer)
+                                 format: format, rotation: rotation, to: layer)
         OSMemoryBarrier()
         let seq2 = base.loadUnaligned(fromByteOffset: 48, as: UInt64.self)
         if ok && seq2 <= seq1 + 1 {
@@ -750,11 +753,16 @@ final class ShmSurface {
             intent: .defaultIntent
         )
     }
+}
 
-    func dimensions() -> (Int, Int) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (width, height)
+private extension CGImage {
+    static let orientationContext = CIContext()
+
+    func oriented(_ rotation: Int) -> CGImage {
+        guard rotation != 0 else { return self }
+        let direction: CGImagePropertyOrientation = rotation == 1 ? .left : rotation == 2 ? .down : .right
+        let image = CIImage(cgImage: self).oriented(direction)
+        return CGImage.orientationContext.createCGImage(image, from: image.extent) ?? self
     }
 }
 
@@ -765,7 +773,7 @@ final class ViewportView: NSView {
     private let onShortcut: (String) -> Void
     var onMasterEvent: (([String: Any]) -> Void)?
     var syncMaster = false
-    var rotate90 = false
+    var rotation = 0
     let metalLayer: CAMetalLayer?
     private var touching = false
     private var wheelTimer: DispatchWorkItem?
@@ -838,10 +846,12 @@ final class ViewportView: NSView {
         let h = max(bounds.height, 1)
         let lx = max(0.0, min(1.0, Double(pt.x / w)))
         let ly = max(0.0, min(1.0, 1.0 - Double(pt.y / h)))
-        if rotate90 {
-            return (1.0 - ly, lx)
+        switch rotation {
+        case 1: return (1.0 - ly, lx)
+        case 2: return (1.0 - lx, 1.0 - ly)
+        case 3: return (ly, 1.0 - lx)
+        default: return (lx, ly)
         }
-        return (lx, ly)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -1277,6 +1287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private let surface = ShmSurface()
     private let renderQueue = DispatchQueue(label: "anyprofile.view.render", qos: .userInteractive)
+    private var renderRotation = 0
     private let pendingLock = NSLock()
     private var framePending = false
     private var aspectRatio: CGFloat
@@ -1285,6 +1296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var landscape = false
     private var autoRotate = true
     private var orientTimer: DispatchSourceTimer?
+    private var orientPollTick: Int = 0
     private var orientPollBusy = false
 
     init(controlPath: String, viewSockPath: String, title: String, rect: NSRect, onTop: Bool, muted: Bool, appMode: Bool, keepRunning: Bool, ownerPID: pid_t, noFocus: Bool, boundsFile: String, adbBin: String, adbSerial: String) {
@@ -1545,10 +1557,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                     adb.run(["shell", "settings put system accelerometer_rotation 1"])
                 }
                 if !silent { showToast("Auto-rotate") }
-                pollAndroidOrientation()
+                pollAndroidOrientation(force: true)
             } else if let wantLandscape = obj["landscape"] as? Bool {
                 autoRotate = false
-                applyOrientation(wantLandscape, lockAndroid: true, silent: silent)
+                lockOrientation(wantLandscape, silent: silent)
             }
         case "afk-hide":
             actionHideToAFK()
@@ -1759,8 +1771,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func startAutoRotateMonitor() {
         guard adb.available else { return }
-        let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        t.schedule(deadline: .now() + .milliseconds(800), repeating: .milliseconds(1200), leeway: .milliseconds(250))
+        let t = DispatchSource.makeTimerSource(queue: .main)
+        t.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(800), leeway: .milliseconds(100))
         t.setEventHandler { [weak self] in
             self?.pollAndroidOrientation()
         }
@@ -1768,45 +1780,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         orientTimer = t
     }
 
-    private func pollAndroidOrientation() {
-        guard autoRotate, adb.available, !afkMode, !minimized, !isBossHidden, !orientPollBusy else { return }
+    private func pollAndroidOrientation(force: Bool = false) {
+        guard autoRotate, adb.available, !minimized, !isOccluded, !isBossHidden, !orientPollBusy else { return }
+        if !force {
+            orientPollTick &+= 1
+            // Throttle background/AFK dumpsys polling to cut host adb spawns and system_server lock contention.
+            let stride = afkMode ? 8 : (window?.isKeyWindow == true ? 1 : 4)
+            if orientPollTick % stride != 0 { return }
+        }
         orientPollBusy = true
-        adb.run(["shell", "dumpsys input 2>/dev/null | grep -m1 SurfaceOrientation"]) { [weak self] ok, out in
+        // Android 17 no longer reports SurfaceOrientation. user_rotation is only a preference.
+        let query = #"""
+        rot=$(dumpsys window displays 2>/dev/null | sed -n '/Display: mDisplayId=0 /,/^ *mRotation=/s/^ *mRotation=\([0-3]\) .*/\1/p')
+        if [ -n "$rot" ]; then echo "$rot"; else dumpsys input 2>/dev/null | sed -n 's/^ *SurfaceOrientation: *\([0-3]\)$/\1/p' | head -n 1; fi
+        """#
+        adb.run(["shell", query]) { [weak self] ok, out in
             guard let self else { return }
             self.orientPollBusy = false
-            guard ok, self.autoRotate else { return }
-            // SurfaceOrientation: 0|2 = portrait, 1|3 = landscape.
-            guard let colon = out.firstIndex(of: ":") else { return }
-            let val = out[out.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let rot = Int(val.prefix(1)) else { return }
-            let wantLandscape = (rot == 1 || rot == 3)
-            DispatchQueue.main.async {
-                guard self.autoRotate, wantLandscape != self.landscape else { return }
-                self.applyOrientation(wantLandscape, lockAndroid: false, silent: true)
-            }
+            guard ok, self.autoRotate, let rotation = Int(out), (0...3).contains(rotation),
+                  rotation != self.viewport.rotation else { return }
+            self.applyRotation(rotation)
         }
     }
 
     @objc private func actionRotate() {
         autoRotate = false
-        applyOrientation(!landscape, lockAndroid: true)
+        lockOrientation(!landscape)
     }
 
-    private func applyOrientation(_ wantLandscape: Bool, lockAndroid: Bool = true, silent: Bool = false) {
-        let (rawW, rawH) = surface.dimensions()
-        let baseW = rawW > 0 ? rawW : (guestW > 0 ? guestW : 780)
-        let baseH = rawH > 0 ? rawH : (guestH > 0 ? guestH : 1688)
-        let changed = (landscape != wantLandscape)
+    private func lockOrientation(_ wantLandscape: Bool, silent: Bool = false) {
         landscape = wantLandscape
-        viewport.rotate90 = wantLandscape && (baseW <= baseH)
-        let effW = wantLandscape ? max(baseW, baseH) : min(baseW, baseH)
-        let effH = wantLandscape ? min(baseW, baseH) : max(baseW, baseH)
-        if lockAndroid && adb.available {
-            let rot = wantLandscape ? "1" : "0"
-            adb.run(["shell", "settings put system accelerometer_rotation 0; settings put system user_rotation \(rot)"])
+        guard guestW > 0, guestH > 0 else { return }
+        let rotation = (guestW > guestH) == wantLandscape ? 0 : 1
+        if adb.available {
+            adb.run(["shell", "settings put system accelerometer_rotation 0; settings put system user_rotation \(rotation)"])
         }
-        resizeWindowForAspect(w: effW, h: effH, animate: changed)
-        viewIPC?.sendEvent(["ev": "orientation", "landscape": wantLandscape, "w": effW, "h": effH])
+        applyRotation(rotation)
         if !silent {
             showToast(wantLandscape ? "Landscape" : "Portrait")
         }
@@ -1831,7 +1840,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             showToast("No frame yet")
             return
         }
-        let rep = NSBitmapImageRep(cgImage: img)
+        let rep = NSBitmapImageRep(cgImage: img.oriented(viewport.rotation))
         guard let png = rep.representation(using: .png, properties: [:]) else { return }
         let df = DateFormatter()
         df.dateFormat = "yyyyMMdd-HHmmss"
@@ -1895,6 +1904,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         viewIPC?.sendEvent(["ev": "focus"])
         applyEffectiveFPS()
+        pollAndroidOrientation(force: true)
     }
     func windowDidResignKey(_ notification: Notification) { applyEffectiveFPS() }
     func windowDidMiniaturize(_ notification: Notification) {
@@ -1912,6 +1922,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         applyEffectiveFPS()
         if !isOccluded {
             scheduleRender(force: true)
+            pollAndroidOrientation(force: true)
         }
     }
 
@@ -1919,17 +1930,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard w > 0, h > 0 else { return }
         guestW = w
         guestH = h
-        if w > h {
-            // Native landscape framebuffer from VMM: no shader rotation needed.
-            landscape = true
-            viewport.rotate90 = false
+        if autoRotate {
+            applyRotation(viewport.rotation)
         } else {
-            viewport.rotate90 = landscape
+            lockOrientation(landscape, silent: true)
         }
-        let effW = landscape ? max(w, h) : min(w, h)
-        let effH = landscape ? min(w, h) : max(w, h)
-        resizeWindowForAspect(w: effW, h: effH, animate: false)
-        viewIPC?.sendEvent(["ev": "orientation", "landscape": landscape, "w": effW, "h": effH])
+    }
+
+    private func applyRotation(_ rotation: Int) {
+        viewport.rotation = rotation
+        renderQueue.async { self.renderRotation = rotation }
+        guard guestW > 0, guestH > 0 else { return }
+        let (w, h) = rotation.isMultiple(of: 2) ? (guestW, guestH) : (guestH, guestW)
+        landscape = w > h
+        resizeWindowForAspect(w: w, h: h, animate: (aspectRatio > 1) != landscape)
+        viewIPC?.sendEvent(["ev": "orientation", "landscape": landscape, "rotation": rotation, "w": w, "h": h])
     }
 
     private func resizeWindowForAspect(w: Int, h: Int, animate: Bool) {
@@ -1983,7 +1998,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 // Dedicated Background/AFK rail button: keep VM alive at 1 FPS (~0% GPU).
                 client.sendSyncNow("resume")
                 client.sendSyncNow("fps \(hiddenFPS)")
-            } else if appMode {
+            } else if appMode && !stopOnClose {
                 if afkMode || keepRunning {
                     client.sendSyncNow("resume")
                     client.sendSyncNow("fps \(hiddenFPS)")
@@ -2030,12 +2045,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             self.pendingLock.unlock()
 
             if let renderer = self.metalRenderer, let ml = self.viewport.metalLayer {
-                _ = self.surface.renderLatestMetal(renderer: renderer, layer: ml, rotate90: self.viewport.rotate90, force: forceNow)
+                _ = self.surface.renderLatestMetal(renderer: renderer, layer: ml, rotation: self.renderRotation, force: forceNow)
             } else if let img = self.surface.latestCGImage(ignoreSeq: forceNow) {
                 DispatchQueue.main.async {
                     CATransaction.begin()
                     CATransaction.setDisableActions(true)
-                    self.viewport.layer?.contents = img
+                    self.viewport.layer?.contents = img.oriented(self.viewport.rotation)
                     CATransaction.commit()
                 }
             }
@@ -2113,6 +2128,7 @@ var winH: Double = 720
 var onTop = false
 var muted = false
 var appMode = false
+var stopOnClose = false
 var keepRunning = false
 var ownerPID: pid_t = 0
 var noFocus = false
@@ -2138,6 +2154,7 @@ while i < args.count {
     case "--on-top":       onTop = true
     case "--muted":        muted = true
     case "--app-mode":     appMode = true
+    case "--stop-on-close": stopOnClose = true
     case "--keep-running": keepRunning = true
     case "--no-focus":     noFocus = true
     default: break
@@ -2146,7 +2163,7 @@ while i < args.count {
 }
 
 guard !controlPath.isEmpty else {
-    fputs("usage: anyprofile-view --control <control.sock> [--title TITLE] [--x X --y Y --w W --h H] [--bounds-file PATH] [--adb-bin PATH --adb-serial SERIAL] [--owner-pid PID] [--on-top] [--muted] [--app-mode] [--keep-running] [--no-focus]\n", stderr)
+    fputs("usage: anyprofile-view --control <control.sock> [--title TITLE] [--x X --y Y --w W --h H] [--bounds-file PATH] [--adb-bin PATH --adb-serial SERIAL] [--owner-pid PID] [--on-top] [--muted] [--app-mode] [--stop-on-close] [--keep-running] [--no-focus]\n", stderr)
     exit(2)
 }
 

@@ -33,6 +33,7 @@ import (
 	"unsafe"
 
 	"github.com/D0bby999/anyprofile/internal/mobile"
+	"github.com/D0bby999/anyprofile/internal/mobile/adb"
 )
 
 type shmHeader struct {
@@ -41,6 +42,7 @@ type shmHeader struct {
 	height int
 	stride int
 	format uint32
+	seq    uint64
 }
 
 // FastScreenshot reads the latest rendered Android frame directly from
@@ -51,16 +53,35 @@ func (d *Driver) FastScreenshot(ctx context.Context, dev mobile.Device) ([]byte,
 	if p == nil || p.ctrlSock == "" {
 		return nil, 0, 0, errors.New("device not running")
 	}
-	hdr, err := readSHMHeader(ctx, p.ctrlSock)
+	hdr, err := waitSHMHeader(ctx, p.ctrlSock, 0, true)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	_, _, wantLandscape := d.DisplayDims(dev)
-	rotate90 := wantLandscape && hdr.width < hdr.height
-	return captureSHMToJPEG(hdr, rotate90)
+	d.mu.Lock()
+	orientation, known := d.orientations[dev.ID]
+	visible := p.view != nil
+	d.mu.Unlock()
+	rotation := orientation.Rotation
+	if !visible || !known {
+		c, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		defer cancel()
+		out, err := p.adb.Shell(c, adb.DisplayRotationCommand)
+		if err == nil {
+			if r, err := strconv.Atoi(strings.TrimSpace(out)); err == nil && r >= 0 && r <= 3 {
+				rotation = r
+			}
+		}
+	} else if rotation == 0 && (orientation.W > orientation.H) != (hdr.width > hdr.height) {
+		rotation = 1
+	}
+	return captureSHMToJPEG(hdr, rotation)
 }
 
-func readSHMHeader(ctx context.Context, ctrlSock string) (shmHeader, error) {
+func readSHMHeader(ctx context.Context, ctrlSock string, scanout int) (shmHeader, error) {
+	return waitSHMHeader(ctx, ctrlSock, scanout, false)
+}
+
+func waitSHMHeader(ctx context.Context, ctrlSock string, scanout int, fresh bool) (shmHeader, error) {
 	var dialer net.Dialer
 	dctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
 	defer cancel()
@@ -69,28 +90,52 @@ func readSHMHeader(ctx context.Context, ctrlSock string) (shmHeader, error) {
 		return shmHeader{}, err
 	}
 	defer c.Close()
-	_ = c.SetDeadline(time.Now().Add(800 * time.Millisecond))
+	deadline, _ := dctx.Deadline()
+	_ = c.SetDeadline(deadline)
+	stop := context.AfterFunc(dctx, func() { c.Close() })
+	defer stop()
 	if _, err := c.Write([]byte("subscribe\n")); err != nil {
 		return shmHeader{}, err
 	}
 	sc := bufio.NewScanner(c)
-	for i := 0; i < 8 && sc.Scan(); i++ {
+	target := strconv.Itoa(scanout)
+	var header shmHeader
+	for sc.Scan() {
 		parts := strings.Fields(sc.Text())
-		if len(parts) >= 8 && parts[0] == "frames" && parts[1] == "0" && strings.HasPrefix(parts[7], "shm:") {
+		if len(parts) < 2 || parts[1] != target {
+			continue
+		}
+		if parts[0] == "frame" && len(parts) == 3 && header.name != "" {
+			if seq, err := strconv.ParseUint(parts[2], 10, 64); err == nil && seq > 0 {
+				header.seq = seq
+				return header, nil
+			}
+		}
+		if parts[0] != "frames" {
+			continue
+		}
+		header = shmHeader{}
+		if len(parts) >= 8 && strings.HasPrefix(parts[7], "shm:") {
 			w, _ := strconv.Atoi(parts[3])
 			h, _ := strconv.Atoi(parts[4])
 			stride, _ := strconv.Atoi(parts[5])
 			fmtVal, _ := strconv.ParseUint(parts[6], 10, 32)
 			name := strings.TrimPrefix(parts[7], "shm:")
-			if w > 0 && h > 0 && stride >= w*4 && name != "" {
-				return shmHeader{name: name, width: w, height: h, stride: stride, format: uint32(fmtVal)}, nil
+			if w > 0 && h > 0 && w <= 8192 && h <= 8192 && stride >= w*4 && stride <= 65536 && name != "" {
+				header = shmHeader{name: name, width: w, height: h, stride: stride, format: uint32(fmtVal)}
+				if !fresh {
+					return header, nil
+				}
 			}
 		}
 	}
-	return shmHeader{}, errors.New("no shm framebuffer header from vmm")
+	if err := sc.Err(); err != nil {
+		return shmHeader{}, err
+	}
+	return shmHeader{}, errors.New("no matching shm framebuffer from vmm")
 }
 
-func captureSHMToJPEG(hdr shmHeader, rotate90 bool) ([]byte, int, int, error) {
+func captureSHMToJPEG(hdr shmHeader, rotation int) ([]byte, int, int, error) {
 	cname := C.CString(hdr.name)
 	defer C.free(unsafe.Pointer(cname))
 	fd := int(C.ap_shm_open_rdonly(cname))
@@ -117,8 +162,8 @@ func captureSHMToJPEG(hdr shmHeader, rotate90 bool) ([]byte, int, int, error) {
 	bytesNeeded := hdr.stride * hdr.height
 	for attempt := 0; attempt < 3; attempt++ {
 		seq1 := atomic.LoadUint64((*uint64)(unsafe.Pointer(&mem[48])))
-		if seq1 == 0 {
-			return nil, 0, 0, errors.New("no frame written yet")
+		if seq1 == 0 || seq1 < hdr.seq {
+			return nil, 0, 0, errors.New("no fresh frame written yet")
 		}
 		idx := int(atomic.LoadUint32((*uint32)(unsafe.Pointer(&mem[40]))))
 		if idx < 0 || idx >= 3 {
@@ -136,7 +181,7 @@ func captureSHMToJPEG(hdr shmHeader, rotate90 bool) ([]byte, int, int, error) {
 			if isBlankSHMFrame(snap, hdr.width, hdr.height, hdr.stride) {
 				return nil, 0, 0, errors.New("shm frame is blank")
 			}
-			return encodeSHMFrame(snap, hdr.width, hdr.height, hdr.stride, hdr.format, rotate90)
+			return encodeSHMFrame(snap, hdr.width, hdr.height, hdr.stride, hdr.format, rotation)
 		}
 	}
 	return nil, 0, 0, errors.New("shm frame busy")
@@ -159,20 +204,18 @@ func isBlankSHMFrame(raw []byte, w, h, stride int) bool {
 	return true
 }
 
-// encodeSHMFrame converts a raw BGRA (format==0) or RGBA (format!=0) buffer
-// into an image.RGBA (optionally rotated 90° CCW for landscape) and encodes JPEG.
-func encodeSHMFrame(raw []byte, w, h, stride int, format uint32, rotate90 bool) ([]byte, int, int, error) {
+func encodeSHMFrame(raw []byte, w, h, stride int, format uint32, rotation int) ([]byte, int, int, error) {
 	if w <= 0 || h <= 0 || stride < w*4 || len(raw) < stride*h {
 		return nil, 0, 0, errors.New("invalid frame dimensions")
 	}
 	outW, outH := w, h
-	if rotate90 {
+	if rotation%2 != 0 {
 		outW, outH = h, w
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, outW, outH))
 	isBGRA := format == 0
 
-	if !rotate90 {
+	if rotation == 0 {
 		for y := 0; y < h; y++ {
 			srcRow := raw[y*stride : y*stride+w*4]
 			dstRow := dst.Pix[y*dst.Stride : y*dst.Stride+w*4]
@@ -191,13 +234,17 @@ func encodeSHMFrame(raw []byte, w, h, stride int, format uint32, rotate90 bool) 
 			}
 		}
 	} else {
-		// 90° CCW rotation matching Android ROTATION_90 (user_rotation=1):
-		// landscape (lx, ly) samples portrait (px = w-1-ly, py = lx).
 		for ly := 0; ly < outH; ly++ {
-			px := w - 1 - ly
 			dstRow := dst.Pix[ly*dst.Stride:]
 			for lx := 0; lx < outW; lx++ {
-				si := lx*stride + px*4
+				px, py := w-1-ly, lx
+				switch rotation {
+				case 2:
+					px, py = w-1-lx, h-1-ly
+				case 3:
+					px, py = ly, h-1-lx
+				}
+				si := py*stride + px*4
 				di := lx * 4
 				if isBGRA {
 					dstRow[di] = raw[si+2]

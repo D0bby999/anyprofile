@@ -240,15 +240,24 @@ func (d *Device) Tap(ctx context.Context, ref string, x, y int) error {
 }
 
 func (d *Device) screen(ctx context.Context) (int, int, error) {
-	out, err := d.shell(ctx, "wm size")
+	out, err := d.shell(ctx, "wm size; echo ---ROT---; "+adb.DisplayRotationCommand)
 	if err != nil {
 		return 0, 0, err
 	}
+	return parseScreenSize(out)
+}
+
+func parseScreenSize(out string) (int, int, error) {
+	out, rotation, _ := strings.Cut(out, "---ROT---")
 	line := out
 	if i := strings.LastIndex(out, "size: "); i >= 0 {
 		line = out[i+6:]
 	}
-	w, h, ok := strings.Cut(strings.Fields(line)[0], "x")
+	fields := strings.Fields(line)
+	if len(fields) == 0 {
+		return 0, 0, fmt.Errorf("wm size: %q", out)
+	}
+	w, h, ok := strings.Cut(fields[0], "x")
 	if !ok {
 		return 0, 0, fmt.Errorf("wm size: %q", out)
 	}
@@ -256,6 +265,9 @@ func (d *Device) screen(ctx context.Context) (int, int, error) {
 	hi, err2 := strconv.Atoi(h)
 	if err1 != nil || err2 != nil {
 		return 0, 0, fmt.Errorf("wm size: %q", out)
+	}
+	if rot := strings.TrimSpace(rotation); rot == "1" || rot == "3" {
+		return hi, wi, nil
 	}
 	return wi, hi, nil
 }
@@ -756,20 +768,14 @@ type AppState struct {
 }
 
 func (d *Device) CurrentApp(ctx context.Context) (AppState, error) {
-	out, err := d.shell(ctx, "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4; echo ---ROT---; settings get system user_rotation 2>/dev/null")
+	out, err := d.shell(ctx, "dumpsys window 2>/dev/null | grep -E 'mCurrentFocus|mFocusedApp' | head -n 4")
 	if err != nil && out == "" {
 		return AppState{}, err
 	}
-	focusPart, rotPart, _ := strings.Cut(out, "---ROT---")
-	st := parseFocusApp(focusPart)
-	rot := strings.TrimSpace(rotPart)
-	rotated := rot == "1" || rot == "3"
+	st := parseFocusApp(out)
 	if w, h, serr := d.screen(ctx); serr == nil && w > 0 && h > 0 {
-		if rotated && w < h {
-			w, h = h, w
-		}
 		st.Width, st.Height = w, h
-		if w > h || rotated {
+		if w > h {
 			st.Orientation = "landscape"
 		} else {
 			st.Orientation = "portrait"

@@ -15,6 +15,7 @@ import (
 
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
+	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 )
 
 type complianceDriver struct {
@@ -110,5 +111,66 @@ esac
 	}
 	if got, err := s.MobilePlayProtectInfo(ctx, d.ID); err != nil || got.IssuedAt != 90 {
 		t.Fatalf("late read overwrote offline cache: issued=%d err=%v", got.IssuedAt, err)
+	}
+}
+
+func TestMobileCompatibilityStatus_NoGMSAndBuildChange(t *testing.T) {
+	ctx := context.Background()
+	s, f := newMobileService(t, "active")
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "adb")
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+cd "${0%/*}" || exit 1
+case "$*" in
+  *SELINUX=*) cat probe ;;
+  *base64*) cat current 2>/dev/null || true ;;
+esac
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s.Mobile = mobile.NewManager(&complianceDriver{f, bin}, s.Store, s.Log, nil)
+	d, err := s.CreateMobileDevice(ctx, MobileInput{Name: "CompatQA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Mobile.Start(ctx, mobileDevice(d), mobile.StartOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Mobile.Stop(ctx, mobileDevice(d))
+	s.Clock = func() time.Time { return time.Unix(100, 0) }
+
+	// Case 1: Clean guest without GMS must invalidate integrity & certification.
+	if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("SELINUX=Enforcing\nVBOOT=green\nVBMETA=locked\nFP=build-a12-1\nGMS=\nKEYMINT=1 IKeyMintDevice/default\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.MobileCompatibilityStatus(ctx, d.ID, vm.EnvIsolatedA12, vm.IntegritySnapshot{
+		Basic: vm.VerdictPass, Source: "play_integrity", BuildFingerprint: "build-a12-1", MeasuredAt: 90, ExpiresAt: 200,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GMSAvailable || got.Certification.Kind != "no_gms" || got.Integrity.Basic != vm.VerdictUnmeasured {
+		t.Fatalf("no-GMS guest must clear cert and integrity: %+v", got)
+	}
+	if got.Security.SELinux != "enforcing" || !got.Security.KeyMintAvailable || got.Security.GoogleAttested {
+		t.Fatalf("unexpected security status: %+v", got.Security)
+	}
+
+	// Case 2: GMS present + fresh compliance cache, but integrity was measured on an old build.
+	pb := []byte{10, 16, 10, 14, 8, 2, 18, 2, 8, 95, 26, 2, 8, 120, 34, 2, 8, 42}
+	if err := os.WriteFile(filepath.Join(dir, "current"), []byte(base64.StdEncoding.EncodeToString(pb)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("SELINUX=Enforcing\nVBOOT=green\nVBMETA=locked\nFP=build-a12-2\nGMS=package:/system/priv-app/GmsCore.apk\nKEYMINT=1 IKeyMintDevice/default\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got2, err := s.MobileCompatibilityStatus(ctx, d.ID, vm.EnvIsolatedA12, vm.IntegritySnapshot{
+		Basic: vm.VerdictPass, Source: "play_integrity", BuildFingerprint: "build-a12-1", MeasuredAt: 90, ExpiresAt: 200,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got2.GMSAvailable || got2.Certification.Status != "certified" || got2.Integrity.Basic != vm.VerdictUnmeasured {
+		t.Fatalf("GMS cert must stay separate from stale build integrity: %+v", got2)
 	}
 }

@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"time"
 
@@ -24,16 +26,20 @@ const (
 	RuntimeEngine = "anymobile-avo"
 	ImageEngine   = "anymobile-avo-image"
 
-	CuttlefishBuild        = "16968706"
-	CuttlefishTarget       = "aosp_cf_arm64_only_phone-userdebug"
-	CuttlefishArtifact     = "aosp_cf_arm64_only_phone-img-16968706.zip"
-	CuttlefishSHA256       = "0226a4f49ad4f080ae1f9c10d6c8e28fc3d0995fc9b2b9515958dd2ba57406ca"
-	cuttlefishPublicAPIKey = "AIzaSyBIelMvbjtNkpa5O96eqbm_IuSUA5WsO14"
+	CuttlefishBuild         = "16968706"
+	CuttlefishTarget        = "aosp_cf_arm64_only_phone-userdebug"
+	CuttlefishArtifact      = "aosp_cf_arm64_only_phone-img-16968706.zip"
+	CuttlefishSHA256        = "0226a4f49ad4f080ae1f9c10d6c8e28fc3d0995fc9b2b9515958dd2ba57406ca"
+	CuttlefishAMD64Target   = "aosp_cf_x86_64_only_phone-userdebug"
+	CuttlefishAMD64Artifact = "aosp_cf_x86_64_only_phone-img-16968706.zip"
+	CuttlefishAMD64SHA256   = "810863433bfa6e6cde2c880d3e2f7692a2b045c45a5e592fc58415316d15d81b"
+	cuttlefishPublicAPIKey  = "AIzaSyBIelMvbjtNkpa5O96eqbm_IuSUA5WsO14"
 )
 
 var (
-	cuttlefishAPIBase = "https://androidbuild-pa.googleapis.com/v4"
-	cuttlefishSHA256  = CuttlefishSHA256
+	cuttlefishAPIBase     = "https://androidbuild-pa.googleapis.com/v4"
+	cuttlefishSHA256      = CuttlefishSHA256
+	cuttlefishAMD64SHA256 = CuttlefishAMD64SHA256
 )
 
 var errNoRelease = apperr.New("anymobile_runtime_unavailable", "the Mobile Metal runtime is not published for this computer yet")
@@ -61,16 +67,101 @@ func (d *Driver) runtimeMatchesOffer() bool {
 
 func (d *Driver) checkedRuntime() (Runtime, error) {
 	rt, err := Locate(d.avoRoot)
+	if err == nil {
+		err = checkImageSource(rt.ImageDir, rt.ImageVersion)
+	}
 	if err == nil && !d.runtimeMatchesOffer() {
 		return rt, apperr.New("anymobile_runtime_mismatch", "runtime files differ from the offered version; reinstall the runtime")
 	}
 	return rt, err
 }
 
+type imageSource struct {
+	BuildID   string
+	Target    string
+	DirectURL string
+	Artifact  string
+	SHA256    string
+	Custom    bool
+}
+
+func defaultImageSourceForArch(goarch string) (imageSource, error) {
+	switch goarch {
+	case "arm64":
+		return imageSource{
+			BuildID:  CuttlefishBuild,
+			Target:   CuttlefishTarget,
+			Artifact: CuttlefishArtifact,
+			SHA256:   cuttlefishSHA256,
+		}, nil
+	case "amd64":
+		return imageSource{
+			BuildID:  CuttlefishBuild,
+			Target:   CuttlefishAMD64Target,
+			Artifact: CuttlefishAMD64Artifact,
+			SHA256:   cuttlefishAMD64SHA256,
+		}, nil
+	default:
+		return imageSource{}, fmt.Errorf("unsupported AnyMobile architecture: %s", goarch)
+	}
+}
+
+func resolveImageSource() (imageSource, error) {
+	rawURL := strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_IMAGE_URL"))
+	if rawURL == "" {
+		return defaultImageSourceForArch(goruntime.GOARCH)
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return imageSource{}, errors.New("ANYPROFILE_MOBILE_IMAGE_URL must be an http(s) URL")
+	}
+	sha := strings.ToLower(strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_IMAGE_SHA256")))
+	if !isHexSHA256(sha) {
+		return imageSource{}, errors.New("ANYPROFILE_MOBILE_IMAGE_SHA256 must be a 64-char hex SHA-256")
+	}
+	ver := strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_IMAGE_VERSION"))
+	if ver == "" {
+		ver = "custom-a12"
+	}
+	if strings.ContainsAny(ver, `/\:`) || strings.HasPrefix(ver, ".") || strings.EqualFold(ver, "current") || ver == CuttlefishBuild {
+		return imageSource{}, errors.New("ANYPROFILE_MOBILE_IMAGE_VERSION contains invalid path characters")
+	}
+	return imageSource{BuildID: ver, DirectURL: rawURL, Artifact: "android-image.zip", SHA256: sha, Custom: true}, nil
+}
+
+func checkImageSource(dir, version string) error {
+	src, err := resolveImageSource()
+	if err != nil || !src.Custom || version == "" {
+		return err
+	}
+	pin, err := os.ReadFile(filepath.Join(dir, ".archive-sha256"))
+	if version != src.BuildID || err != nil || strings.TrimSpace(string(pin)) != src.SHA256 {
+		return apperr.New("anymobile_image_conflict", "custom Android image differs from the active image; use a separate QA data directory")
+	}
+	return nil
+}
+
+func isHexSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
 func (d *Driver) InstallStatus() mobile.InstallStatus {
+	latestImg := CuttlefishBuild
+	if src, err := resolveImageSource(); err == nil {
+		latestImg = src.BuildID
+	}
 	st := mobile.InstallStatus{
 		Runtime: mobile.Component{Engine: RuntimeEngine},
-		Image:   mobile.Component{Engine: ImageEngine, Latest: CuttlefishBuild},
+		Image:   mobile.Component{Engine: ImageEngine, Latest: latestImg},
 	}
 	rt, err := Locate(d.avoRoot)
 	var ae *apperr.Error
@@ -109,6 +200,9 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 		}
 	}
 	st := d.InstallStatus()
+	if err := checkImageSource(filepath.Join(d.avoRoot, "image", st.Image.Installed), st.Image.Installed); err != nil {
+		return err
+	}
 	if st.Runtime.Installed == "" || st.Runtime.NeedsRuntime(true) || !d.runtimeMatchesOffer() {
 		rs := d.offered.For(RuntimeEngine)
 		if len(rs) == 0 {
@@ -133,6 +227,9 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 	if err != nil {
 		return err
 	}
+	if exists(filepath.Join(rt.ImageDir, ".archive-sha256")) && strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_GAPPS_URL")) == "" {
+		return nil
+	}
 	if _, ready := gmsBaseReady(rt); !ready {
 		report("anymobile-avo-google-play", 0, 0)
 		if _, err = d.PrepareGMSBase(ctx, rt); err != nil {
@@ -143,35 +240,41 @@ func (d *Driver) Install(ctx context.Context, progress func(engine string, done,
 }
 
 func (d *Driver) installCuttlefishImage(ctx context.Context, progress engine.Progress) error {
+	src, err := resolveImageSource()
+	if err != nil {
+		return err
+	}
 	imageRoot := filepath.Join(d.avoRoot, "image")
-	dst := filepath.Join(imageRoot, CuttlefishBuild)
+	dst := filepath.Join(imageRoot, src.BuildID)
 	current := filepath.Join(imageRoot, "current")
-	for _, path := range []string{current, dst} {
-		if _, err := os.Lstat(path); err == nil {
+	for _, p := range []string{current, dst} {
+		if _, err := os.Lstat(p); err == nil {
 			return apperr.New("anymobile_image_conflict", "existing Android image is incomplete; restore it from backup before reinstalling")
 		} else if !os.IsNotExist(err) {
 			return err
 		}
 	}
-	signedURL, err := resolveCuttlefishURL(ctx, cuttlefishAPIBase, CuttlefishBuild)
-	if err != nil {
-		return fmt.Errorf("resolve Android image URL: %w", err)
+	downloadURL := src.DirectURL
+	if downloadURL == "" {
+		downloadURL, err = resolveCuttlefishURL(ctx, cuttlefishAPIBase, src.BuildID, src.Target, src.Artifact)
+		if err != nil {
+			return fmt.Errorf("resolve Android image URL: %w", err)
+		}
 	}
 	if err := os.MkdirAll(imageRoot, 0o700); err != nil {
 		return err
 	}
-	staging := filepath.Join(imageRoot, ".staging-"+CuttlefishBuild)
-	_ = os.RemoveAll(staging)
-	defer os.RemoveAll(staging)
-	if err := os.MkdirAll(staging, 0o700); err != nil {
+	staging, err := os.MkdirTemp(imageRoot, ".staging-")
+	if err != nil {
 		return err
 	}
+	defer os.RemoveAll(staging)
 
-	archive := filepath.Join(staging, CuttlefishArtifact)
-	if err := engine.Download(ctx, signedURL, archive, progress); err != nil {
+	archive := filepath.Join(staging, src.Artifact)
+	if err := engine.Download(ctx, downloadURL, archive, progress); err != nil {
 		return fmt.Errorf("download Android image: %w", err)
 	}
-	if err := engine.VerifySHA256(archive, cuttlefishSHA256); err != nil {
+	if err := engine.VerifySHA256(archive, src.SHA256); err != nil {
 		return fmt.Errorf("verify Android image: %w", err)
 	}
 	tree := filepath.Join(staging, "tree")
@@ -180,13 +283,16 @@ func (d *Driver) installCuttlefishImage(ctx context.Context, progress engine.Pro
 	}
 	_ = os.Remove(archive)
 
-	for _, img := range []string{"boot.img", "vendor_boot.img", "super.img", "userdata.img"} {
-		if !exists(filepath.Join(tree, img)) {
-			return fmt.Errorf("Android image archive missing %s", img)
+	if err := validateImage(tree); err != nil {
+		return err
+	}
+	if src.Custom {
+		if err := os.WriteFile(filepath.Join(tree, ".archive-sha256"), []byte(src.SHA256), 0o600); err != nil {
+			return err
 		}
 	}
 	pointer := filepath.Join(staging, "current")
-	if err := os.WriteFile(pointer, []byte(CuttlefishBuild+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(pointer, []byte(src.BuildID+"\n"), 0o600); err != nil {
 		return err
 	}
 	if err := os.Rename(tree, dst); err != nil {
@@ -198,9 +304,9 @@ func (d *Driver) installCuttlefishImage(ctx context.Context, progress engine.Pro
 	return nil
 }
 
-func resolveCuttlefishURL(ctx context.Context, apiBase, buildID string) (string, error) {
+func resolveCuttlefishURL(ctx context.Context, apiBase, buildID, target, artifact string) (string, error) {
 	u := fmt.Sprintf("%s/builds/%s/%s/attempts/latest/artifacts/%s/url",
-		strings.TrimRight(apiBase, "/"), buildID, CuttlefishTarget, CuttlefishArtifact)
+		strings.TrimRight(apiBase, "/"), buildID, target, artifact)
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(cctx, http.MethodGet, u, nil)

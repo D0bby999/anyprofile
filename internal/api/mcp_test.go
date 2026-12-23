@@ -89,6 +89,23 @@ func (p *pipe) Call(_ context.Context, session, method string, params any) (json
 			tid, _ = pm["targetId"].(string)
 		}
 		out = map[string]any{"sessionId": "S_" + tid}
+	case "Page.navigate":
+		if tid, ok := strings.CutPrefix(session, "S_"); ok {
+			if pm, ok := params.(map[string]any); ok {
+				if u, ok := pm["url"].(string); ok && u != "" {
+					p.mu.Lock()
+					p.ensureTargets()
+					for _, t := range p.targets {
+						if t["targetId"] == tid {
+							t["url"] = u
+							break
+						}
+					}
+					p.mu.Unlock()
+				}
+			}
+		}
+		out = map[string]any{"loaderId": "L"}
 	case "Page.getFrameTree":
 		out = map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "F", "loaderId": "L"}}}
 	case "Page.createIsolatedWorld":
@@ -96,7 +113,9 @@ func (p *pipe) Call(_ context.Context, session, method string, params any) (json
 	case "Runtime.evaluate":
 		expr := params.(map[string]any)["expression"].(string)
 		v := any("visible")
-		if strings.Contains(expr, "title") {
+		if strings.Contains(expr, "readyState") {
+			v = "complete"
+		} else if strings.Contains(expr, "title") {
 			urlStr, titleStr := "https://shop.example/", "Shop"
 			if tid, ok := strings.CutPrefix(session, "S_"); ok {
 				p.mu.Lock()
@@ -374,8 +393,8 @@ func TestMCPLeaseAcrossSessions(t *testing.T) {
 	}
 }
 
-func TestMCPConcurrentOpenAndHTTPLeaseConflict(t *testing.T) {
-	f, _, srv := mcpSetup(t)
+func TestMCPAndHTTPConcurrentTabIsolation(t *testing.T) {
+	f, s, srv := mcpSetup(t)
 	one, err := connect(t, srv, rewrite{token: token})
 	if err != nil {
 		t.Fatal(err)
@@ -407,45 +426,106 @@ func TestMCPConcurrentOpenAndHTTPLeaseConflict(t *testing.T) {
 	if started != 1 {
 		t.Fatalf("started %d times, want 1", started)
 	}
-	// Both sessions must hold distinct tabs (one has T1234567, the other T2000000).
+	// Both MCP sessions must hold distinct tabs (one has T1234567, the other T2000000).
 	c0 := strings.Contains(outs[0], "T1234567 (current)")
 	c1 := strings.Contains(outs[1], "T1234567 (current)")
 	if c0 == c1 {
 		t.Fatalf("sessions did not get distinct current tabs:\n0: %s\n1: %s", outs[0], outs[1])
 	}
 
-	// Exclusive HTTP session conflicts while MCP sessions hold the profile.
 	client := &http.Client{Transport: rewrite{token: token}}
-	req, _ := http.NewRequest("POST", srv.URL+"/v1/sessions", strings.NewReader(`{"profile":"Kênh"}`))
-	req.Header.Set("Content-Type", "application/json")
-	res, err := client.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusConflict {
-		t.Fatalf("HTTP session while MCP holds profile = %d, want 409", res.StatusCode)
+	doHTTP := func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader(body))
+		if body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(res.Body).Decode(&out)
+		return res.StatusCode, out
 	}
 
-	// Release both MCP sessions, then create an HTTP session and verify MCP respects it.
-	if out, isErr := call(t, one, "close_profile", map[string]any{"profile": "Kênh"}); isErr {
-		t.Fatalf("close one: %s", out)
+	// HTTP session shares the open profile with MCP sessions on its own isolated tab.
+	code, httpSess := doHTTP("POST", "/v1/sessions", `{"profile":"Kênh"}`)
+	httpSID, _ := httpSess["id"].(string)
+	httpTab, _ := httpSess["tab"].(string)
+	if code != http.StatusCreated || httpSID == "" || httpTab == "" || httpTab == "T1234567" || httpTab == "T2000000" {
+		t.Fatalf("HTTP session alongside MCP = %d %+v", code, httpSess)
 	}
-	if out, isErr := call(t, two, "close_profile", map[string]any{"profile": "Kênh"}); isErr {
-		t.Fatalf("close two: %s", out)
+	// HTTP session works on its own tab, but cannot steal an MCP tab.
+	if code, body := doHTTP("POST", "/v1/act", fmt.Sprintf(`{"profile":"Kênh","session":%q,"action":"find","target":{"text":"Go"}}`, httpSID)); code != http.StatusOK {
+		t.Fatalf("HTTP session act = %d %+v", code, body)
 	}
-	req2, _ := http.NewRequest("POST", srv.URL+"/v1/sessions", strings.NewReader(`{"profile":"Kênh"}`))
-	req2.Header.Set("Content-Type", "application/json")
-	res2, err := client.Do(req2)
+	if code, body := doHTTP("POST", "/v1/act", fmt.Sprintf(`{"profile":"Kênh","session":%q,"tab":"T1234567","action":"find","target":{"text":"Go"}}`, httpSID)); code != http.StatusConflict {
+		t.Fatalf("HTTP session foreign MCP tab = %d %+v, want 409 tab_busy", code, body)
+	}
+	// MCP cannot steal the HTTP session's tab.
+	if out, isErr := call(t, one, "snapshot", map[string]any{"profile": "Kênh", "tab": httpTab}); !isErr || !strings.Contains(out, "tab_busy") {
+		t.Fatalf("MCP on HTTP tab = %q (err %v), want tab_busy", out, isErr)
+	}
+
+	// Stateless HTTP navigate auto-opens a fresh tab instead of failing with profile_busy,
+	// and a follow-up stateless find reuses that unheld tab without touching MCP/HTTP tabs.
+	if code, body := doHTTP("POST", "/v1/act", `{"profile":"Kênh","action":"navigate","url":"https://impact.example/"}`); code != http.StatusOK {
+		t.Fatalf("stateless HTTP navigate while MCP+HTTP active = %d %+v", code, body)
+	}
+	if code, body := doHTTP("POST", "/v1/act", `{"profile":"Kênh","action":"find","target":{"text":"Go"}}`); code != http.StatusOK {
+		t.Fatalf("stateless HTTP find on unheld tab = %d %+v", code, body)
+	}
+	if code, body := doHTTP("POST", "/v1/act", `{"profile":"Kênh","tab":"T1234567","action":"find","target":{"text":"Go"}}`); code != http.StatusConflict {
+		t.Fatalf("stateless HTTP on MCP tab = %d %+v, want 409", code, body)
+	}
+	// Multi-step /v1/run also succeeds alongside MCP sessions.
+	if code, body := doHTTP("POST", "/v1/run", `{"profile":"Kênh","steps":[{"action":"navigate","url":"https://impact.example/app"},{"action":"find","target":{"text":"Go"}}]}`); code != http.StatusOK {
+		t.Fatalf("HTTP /v1/run alongside MCP = %d %+v", code, body)
+	}
+
+	// Closing both MCP sessions keeps the browser running while the HTTP session holds it.
+	if out, isErr := call(t, one, "close_profile", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(out, "kept open") {
+		t.Fatalf("close one while HTTP active = %q (err %v)", out, isErr)
+	}
+	if out, isErr := call(t, two, "close_profile", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(out, "kept open") {
+		t.Fatalf("close two while HTTP active = %q (err %v)", out, isErr)
+	}
+	if len(f.stopped) != 0 {
+		t.Fatalf("profile stopped while HTTP session still active: %v", f.stopped)
+	}
+
+	// Releasing the HTTP session allows MCP to join and later stop cleanly.
+	if code, _ := doHTTP("DELETE", "/v1/sessions/"+httpSID, ""); code != http.StatusOK {
+		t.Fatalf("release HTTP session = %d", code)
+	}
+	// Verify a 404 on a dead Mcp-Session-Id releases any orphaned leases for that session.
+	if _, err := (&s.leases).holdProfile("p1", "mcp:dead-session", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	deadReq, _ := http.NewRequest("POST", srv.URL+"/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	deadReq.Header.Set("Content-Type", "application/json")
+	deadReq.Header.Set("Accept", "application/json, text/event-stream")
+	deadReq.Header.Set("Mcp-Session-Id", "dead-session")
+	deadRes, err := client.Do(deadReq)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res2.Body.Close()
-	if res2.StatusCode != http.StatusCreated {
-		t.Fatalf("HTTP session after MCP release = %d, want 201", res2.StatusCode)
+	deadRes.Body.Close()
+	if deadRes.StatusCode != http.StatusNotFound {
+		t.Fatalf("dead MCP session status = %d, want 404", deadRes.StatusCode)
 	}
-	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); !isErr || !strings.Contains(out, "profile_busy") {
-		t.Fatalf("MCP open while HTTP holds exclusive lease = %q (err %v), want profile_busy", out, isErr)
+	if isHolder, others := (&s.leases).profileHoldStatus("p1", "mcp:dead-session"); isHolder || others != 0 {
+		t.Fatalf("dead MCP session lease was not released on 404: isHolder=%v others=%d", isHolder, others)
+	}
+
+	// MCP can open and close cleanly now.
+	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("MCP reopen after HTTP release = %q", out)
+	}
+	if out, isErr := call(t, one, "close_profile", map[string]any{"profile": "Kênh"}); isErr || !strings.Contains(out, "Closed") {
+		t.Fatalf("MCP final close = %q (err %v)", out, isErr)
 	}
 }
 

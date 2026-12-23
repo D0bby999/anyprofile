@@ -168,6 +168,25 @@ func (a *App) ListAPKAccounts(pkg string) ([]service.APKAccountRow, error) {
 	return a.svc.ListAPKAccounts(pkg)
 }
 
+func (a *App) ListTrashedAPKAccounts() ([]service.APKAccountRow, error) {
+	if err := a.ready(); err != nil {
+		return nil, err
+	}
+	return a.svc.ListTrashedAPKAccounts()
+}
+
+func (a *App) TrashAPKAccount(id string) error {
+	return a.must(func() error { return a.svc.TrashAPKAccount(a.ctx, id) })
+}
+
+func (a *App) RestoreAPKAccount(id string) error {
+	return a.must(func() error { return a.svc.RestoreAPKAccount(id) })
+}
+
+func (a *App) PurgeAPKAccount(id string) error {
+	return a.must(func() error { return a.svc.PurgeAPKAccount(a.ctx, id) })
+}
+
 func (a *App) DeleteAPKAccount(id string) error {
 	return a.must(func() error { return a.svc.DeleteAPKAccount(a.ctx, id) })
 }

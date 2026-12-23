@@ -595,8 +595,8 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 	if devs[0].ProxyID != "px-farm-1" || devs[1].ProxyID != "" {
 		t.Fatalf("proxy assignment = [%q, %q], want [px-farm-1, \"\"]", devs[0].ProxyID, devs[1].ProxyID)
 	}
-	if devs[0].ScreenW != 1280 || devs[0].ScreenH != 720 {
-		t.Fatalf("expected landscape dimensions 1280x720, got %dx%d", devs[0].ScreenW, devs[0].ScreenH)
+	if devs[0].ScreenW != 540 || devs[0].ScreenH != 1170 || devs[0].RAMMB != 3072 {
+		t.Fatalf("expected native GMS display 540x1170 with 3 GiB, got %dx%d with %d MiB", devs[0].ScreenW, devs[0].ScreenH, devs[0].RAMMB)
 	}
 
 	raw, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(devs[0].ID), "inst", ".auto_install_apk"))
@@ -656,6 +656,23 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 	}
 	if mobileRows, err := s.ListMobileDevices(store.ProfileFilter{}); err != nil || len(mobileRows) != 1 || mobileRows[0].ID != userPhone.ID {
 		t.Fatalf("DeleteAPK must not affect regular Mobile devices: %+v, %v", mobileRows, err)
+	}
+}
+
+func TestAPKProfileOnlyReplacesOriginalAccountDefaults(t *testing.T) {
+	phone := store.MobileDevice{Preset: "afk", ScreenW: 720, ScreenH: 1280, Density: 240, RAMMB: 3072, CPUs: 2}
+	custom := phone
+	custom.APKPackage, custom.Density = "com.example.game", 260
+	for _, d := range []store.MobileDevice{phone, custom} {
+		dev := mobileDevice(d)
+		if dev.ScreenW != d.ScreenW || dev.ScreenH != d.ScreenH || dev.Density != d.Density || dev.RAMMB != d.RAMMB || dev.AppMode != (d.APKPackage != "") {
+			t.Fatalf("overrode mobile or custom profile: %+v", dev)
+		}
+	}
+	phone.APKPackage, phone.WithGMS = "com.example.game", true
+	phone.ScreenW, phone.ScreenH = 1280, 720
+	if dev := mobileDevice(phone); dev.ScreenW != 540 || dev.ScreenH != 1170 || dev.RAMMB != 3072 || !dev.AppMode {
+		t.Fatalf("wrong landscape GMS account: %+v", dev)
 	}
 }
 
@@ -874,5 +891,75 @@ func TestTrashRestorePurgeAPK(t *testing.T) {
 	trashed, _ = s.ListTrashedAPKs()
 	if len(trashed) != 0 {
 		t.Fatalf("expected 0 trashed APKs after purge, got %d", len(trashed))
+	}
+}
+
+func TestTrashRestorePurgeAPKAccount(t *testing.T) {
+	s, driver := newMobileService(t, "active")
+	ctx := context.Background()
+	const pkg = "com.trash.acc"
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{Package: pkg, Label: "Acc App"}); err != nil {
+		t.Fatal(err)
+	}
+	var accs []store.MobileDevice
+	for _, name := range []string{"Acc #1", "Acc #2"} {
+		d, err := s.createMobileDevice(ctx, MobileInput{Name: name}, pkg)
+		if err != nil {
+			t.Fatalf("createMobileDevice: %v", err)
+		}
+		accs = append(accs, d)
+	}
+	if err := s.PurgeAPKAccount(ctx, accs[0].ID); code(err) != "apk_account_not_trashed" {
+		t.Fatalf("purge live account = %v, want apk_account_not_trashed", err)
+	}
+	if err := s.TrashAPKAccount(ctx, accs[0].ID); err != nil {
+		t.Fatalf("TrashAPKAccount: %v", err)
+	}
+	if live, _ := s.ListAPKAccounts(pkg); len(live) != 1 || live[0].ID != accs[1].ID {
+		t.Fatalf("ListAPKAccounts after trash = %+v", live)
+	}
+	if trashed, err := s.ListTrashedAPKAccounts(); err != nil || len(trashed) != 1 || trashed[0].ID != accs[0].ID {
+		t.Fatalf("ListTrashedAPKAccounts = %+v, %v", trashed, err)
+	}
+	if mobileTrashed, err := s.ListMobileDevices(store.ProfileFilter{Trashed: true}); err != nil || len(mobileTrashed) != 0 {
+		t.Fatalf("APK account leaked into trashed Mobile list: %+v, %v", mobileTrashed, err)
+	}
+	// Restoring an account whose parent app is trashed restores both.
+	if err := s.TrashAPK(ctx, pkg); err != nil {
+		t.Fatalf("TrashAPK: %v", err)
+	}
+	if err := s.RestoreAPKAccount(accs[0].ID); err != nil {
+		t.Fatalf("RestoreAPKAccount: %v", err)
+	}
+	if apps, _ := s.ListAPKs(); len(apps) != 1 {
+		t.Fatalf("parent APK was not restored with account: %+v", apps)
+	}
+	if live, _ := s.ListAPKAccounts(pkg); len(live) != 2 {
+		t.Fatalf("ListAPKAccounts after restore = %+v", live)
+	}
+	// Trash and purge account 0; then trash account 1 and purge parent APK to verify both clean up.
+	if err := s.TrashAPKAccount(ctx, accs[0].ID); err != nil {
+		t.Fatalf("TrashAPKAccount 2: %v", err)
+	}
+	if err := s.PurgeAPKAccount(ctx, accs[0].ID); err != nil {
+		t.Fatalf("PurgeAPKAccount: %v", err)
+	}
+	if trashed, _ := s.ListTrashedAPKAccounts(); len(trashed) != 0 {
+		t.Fatalf("expected 0 trashed accounts after purge, got %d", len(trashed))
+	}
+	if err := s.TrashAPKAccount(ctx, accs[1].ID); err != nil {
+		t.Fatalf("TrashAPKAccount accs[1]: %v", err)
+	}
+	if err := s.TrashAPK(ctx, pkg); err != nil {
+		t.Fatalf("TrashAPK 2: %v", err)
+	}
+	if err := s.PurgeAPK(ctx, pkg); err != nil {
+		t.Fatalf("PurgeAPK with trashed account: %v", err)
+	}
+	if trashed, _ := s.ListTrashedAPKAccounts(); len(trashed) != 0 {
+		t.Fatalf("PurgeAPK left trashed account behind: %+v", trashed)
+	}
+	if len(driver.deleted) != 2 {
+		t.Fatalf("driver.deleted = %v, want 2 accounts deleted", driver.deleted)
 	}
 }

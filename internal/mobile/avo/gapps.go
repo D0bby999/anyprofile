@@ -558,8 +558,9 @@ func startHomePinWatcher(ctx context.Context, a adb.Client, log *slog.Logger) {
 	c, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	encoded := base64.StdEncoding.EncodeToString([]byte(homePinWatcherScript))
+	// Write synchronously before backgrounding so the subshell does not hold adb's stdout/stderr pipe open.
 	launch := fmt.Sprintf(
-		"echo %s | base64 -d > /data/local/tmp/ap-homepin.sh && chmod 700 /data/local/tmp/ap-homepin.sh && setsid nohup sh /data/local/tmp/ap-homepin.sh </dev/null >/dev/null 2>&1 &",
+		"echo %s | base64 -d > /data/local/tmp/ap-homepin.sh && chmod 700 /data/local/tmp/ap-homepin.sh; setsid nohup sh /data/local/tmp/ap-homepin.sh </dev/null >/dev/null 2>&1 &",
 		encoded,
 	)
 	if _, err := a.Shell(c, "su 0 sh -c '"+launch+"'"); err != nil {

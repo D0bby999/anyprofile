@@ -637,8 +637,13 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
   return (
     <>
       <PageHead title={t.mobile.title} badge={t.mobile.beta} sub={t.mobile.total(rows.length)}>
+        <button className="btn primary nodrag" disabled={!canUse} onClick={() => setEditing('new')}>
+          <Icon name="plus" />{t.mobile.newDevice}
+        </button>
+      </PageHead>
+      <div className="pagebody">
         {runningRows.length > 0 && (
-          <>
+          <div className="row" style={{ flexWrap: 'wrap' }}>
             <span className="mobile-deck-pill" role="status">
               <span className="mobile-state-dot is-running" />
               {runningRows.length}/{rows.length} {t.mobile.state.running}
@@ -649,13 +654,8 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
               {syncActive ? t.mobile.syncActive : t.mobile.sync}
             </button>
             <button className="btn sm nodrag" onClick={() => setMacroOpen(true)}>{t.mobile.macro}</button>
-          </>
+          </div>
         )}
-        <button className="btn primary nodrag" disabled={!canUse} onClick={() => setEditing('new')}>
-          <Icon name="plus" />{t.mobile.newDevice}
-        </button>
-      </PageHead>
-      <div className="pagebody">
         {avail && !avail.pro && (
           <section className="card pad">
             <h2>{t.mobile.proTitle}</h2>

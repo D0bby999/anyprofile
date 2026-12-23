@@ -48,12 +48,15 @@ func (d Dirs) Recipes() string { return filepath.Join(d.Root, "recipes") }
 
 func (d Dirs) Pro() string { return filepath.Join(d.Root, "pro") }
 
+func (d Dirs) Tools() string { return filepath.Join(d.Root, "tools") }
+
 func (d Dirs) Mobile() string                { return filepath.Join(d.Root, "mobile") }
 func (d Dirs) MobileDevices() string         { return filepath.Join(d.Mobile(), "devices") }
 func (d Dirs) MobileDevice(id string) string { return filepath.Join(d.MobileDevices(), id) }
 func (d Dirs) MobileBackups() string         { return filepath.Join(d.Mobile(), "backups") }
 func (d Dirs) MobileBackup(id string) string { return filepath.Join(d.MobileBackups(), id) }
 func (d Dirs) MobileRuntime() string         { return filepath.Join(d.Mobile(), "runtime") }
+func (d Dirs) Purging() string               { return filepath.Join(d.Root, ".purging") }
 
 func (d Dirs) Ensure() error {
 	for _, p := range []string{d.Root, d.Engines(), d.Profiles(), d.Logs(), d.Backups(), d.Snapshots(), d.Extensions(), d.Uploads(), d.Recipes(), d.MobileDevices(), d.MobileBackups()} {

@@ -10,6 +10,29 @@ import (
 	"testing"
 )
 
+func TestSHMRotationKeepsCornersUpright(t *testing.T) {
+	const w, h = 32, 64
+	raw := make([]byte, w*h*4)
+	for y := 0; y < h/2; y++ {
+		for x := 0; x < w/2; x++ {
+			raw[(y*w+x)*4] = 255
+		}
+	}
+	for rotation, corner := range [][2]int{{4, 4}, {4, w - 5}, {w - 5, h - 5}, {h - 5, 4}} {
+		data, _, _, err := encodeSHMFrame(raw, w, h, w*4, 1, rotation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := jpeg.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r, _, _, _ := img.At(corner[0], corner[1]).RGBA(); r>>8 < 200 {
+			t.Errorf("rotation %d: missing red corner %v", rotation, corner)
+		}
+	}
+}
+
 func TestEncodeSHMFrameBGRAAndRotate90(t *testing.T) {
 	const w, h = 4, 8
 	stride := w * 4
@@ -17,7 +40,7 @@ func TestEncodeSHMFrameBGRAAndRotate90(t *testing.T) {
 	for i := 0; i < len(raw); i += 4 {
 		raw[i], raw[i+1], raw[i+2], raw[i+3] = 0, 0, 255, 255
 	}
-	jpg, ow, oh, err := encodeSHMFrame(raw, w, h, stride, 0, false)
+	jpg, ow, oh, err := encodeSHMFrame(raw, w, h, stride, 0, 0)
 	if err != nil {
 		t.Fatalf("portrait encode: %v", err)
 	}
@@ -33,7 +56,7 @@ func TestEncodeSHMFrameBGRAAndRotate90(t *testing.T) {
 		t.Fatalf("expected red pixel after BGRA swap, got (%d,%d,%d)", r>>8, g>>8, b>>8)
 	}
 
-	jpgRot, rw, rh, err := encodeSHMFrame(raw, w, h, stride, 1, true)
+	jpgRot, rw, rh, err := encodeSHMFrame(raw, w, h, stride, 1, 1)
 	if err != nil {
 		t.Fatalf("rotate90 encode: %v", err)
 	}

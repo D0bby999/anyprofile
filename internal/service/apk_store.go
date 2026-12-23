@@ -405,10 +405,6 @@ func (s *Service) ImportInstalledAPK(ctx context.Context, in APKImportInput) (st
 		}
 	}
 
-	ori := info.Orientation
-	if in.Orientation == "auto" || in.Orientation == "portrait" || in.Orientation == "landscape" {
-		ori = in.Orientation
-	}
 	label := strings.TrimSpace(in.Label)
 	if label == "" {
 		label = info.Label
@@ -420,7 +416,7 @@ func (s *Service) ImportInstalledAPK(ctx context.Context, in APKImportInput) (st
 		VersionName:    info.VersionName,
 		VersionCode:    info.VersionCode,
 		LaunchActivity: info.LaunchActivity,
-		Orientation:    ori,
+		Orientation:    apkWindowOrientation(in.Orientation),
 		ABIs:           info.ABIs,
 		FilePath:       cachedPath,
 		IconData:       info.IconData,

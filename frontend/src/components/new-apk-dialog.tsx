@@ -160,16 +160,10 @@ export function NewApkDialog({
     setModel('')
     setNotes('')
     setMakeShortcut(true)
-    if (next.kind === 'file') {
-      setLabel(next.inspect.label || '')
-      setOrientation(next.inspect.orientation || 'auto')
-    } else if (next.kind === 'store') {
-      setLabel(next.app.title || '')
-      setOrientation('auto')
-    } else {
-      setLabel(next.label || '')
-      setOrientation('auto')
-    }
+    setOrientation('auto')
+    if (next.kind === 'file') setLabel(next.inspect.label || '')
+    else if (next.kind === 'store') setLabel(next.app.title || '')
+    else setLabel(next.label || '')
   }
 
   const pickLocalFile = async () => {

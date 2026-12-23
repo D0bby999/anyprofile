@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Api, copyText, service } from '../api'
 import { t } from '../i18n'
 import { errorText, formatDate, relativeTime } from '../lib/format'
@@ -37,6 +37,14 @@ export function ProxyDrawer({ row, onClose, onUpdated, onDeleted }: Props) {
   const [checking, setChecking] = useState(false)
   const [copied, setCopied] = useState(false)
   const [expiresOn, setExpiresOn] = useState(row.expiresOn || '')
+  const [editingConn, setEditingConn] = useState(false)
+  const [savingConn, setSavingConn] = useState(false)
+  const [connError, setConnError] = useState('')
+  const [scheme, setScheme] = useState(row.scheme || 'http')
+  const [host, setHost] = useState(row.host || '')
+  const [port, setPort] = useState(String(row.port || ''))
+  const [username, setUsername] = useState(row.username || '')
+  const [password, setPassword] = useState('')
   const toast = useToast()
   const confirm = useConfirm()
   const tabRefs = useRef<Record<ProxyTab, HTMLButtonElement | null>>({
@@ -48,6 +56,59 @@ export function ProxyDrawer({ row, onClose, onUpdated, onDeleted }: Props) {
   useEffect(() => {
     setExpiresOn(row.expiresOn || '')
   }, [row.expiresOn])
+
+  useEffect(() => {
+    setEditingConn(false)
+    setConnError('')
+    setScheme(row.scheme || 'http')
+    setHost(row.host || '')
+    setPort(String(row.port || ''))
+    setUsername(row.username || '')
+    setPassword('')
+  }, [row.id, row.scheme, row.host, row.port, row.username])
+
+  const portNum = Number.parseInt(port, 10)
+  const connValid = !!host.trim() && Number.isInteger(portNum) && portNum >= 1 && portNum <= 65535
+
+  const startEditConn = () => {
+    setConnError('')
+    setScheme(row.scheme || 'http')
+    setHost(row.host || '')
+    setPort(String(row.port || ''))
+    setUsername(row.username || '')
+    setPassword('')
+    setEditingConn(true)
+  }
+
+  const saveConn = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!connValid || savingConn) return
+    setSavingConn(true)
+    setConnError('')
+    try {
+      await Api.UpdateProxy(
+        row.id,
+        service.ProxyMeta.createFrom({
+          label: row.label,
+          note: row.note,
+          expiresOn: row.expiresOn,
+          scheme,
+          host: host.trim(),
+          port: portNum,
+          username: username.trim(),
+          password,
+        }),
+      )
+      setEditingConn(false)
+      setPassword('')
+      toast.success(t.proxies.connectionSaved)
+      onUpdated()
+    } catch (err) {
+      setConnError(errorText(err))
+    } finally {
+      setSavingConn(false)
+    }
+  }
 
   const saveMeta = async (patch: Partial<service.ProxyMeta>): Promise<boolean> => {
     try {
@@ -223,17 +284,77 @@ export function ProxyDrawer({ row, onClose, onUpdated, onDeleted }: Props) {
       {tab === 'overview' && (
         <div className="drawer-body" role="tabpanel" id="ppanel-overview" aria-labelledby="ptab-overview">
           <section className="dgroup" aria-label={t.proxies.connection}>
-            <h3>{t.proxies.connection}</h3>
-            <dl className="facts">
-              <dt>{t.proxies.scheme}</dt>
-              <dd className="mono">{row.scheme.toUpperCase()}</dd>
-              <dt>{t.proxies.host}</dt>
-              <dd className="mono selectable">{row.host}</dd>
-              <dt>{t.proxies.port}</dt>
-              <dd className="mono">{row.port}</dd>
-              <dt>{t.proxies.username}</dt>
-              <dd className="mono">{row.username || '—'}</dd>
-            </dl>
+            <div className="row" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3>{t.proxies.connection}</h3>
+              {!editingConn && (
+                <button type="button" className="btn sm ghost" onClick={startEditConn}>
+                  <Icon name="pencil" className="icon sm" />
+                  {t.proxies.editConnection}
+                </button>
+              )}
+            </div>
+            {editingConn ? (
+              <form onSubmit={saveConn} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div className="row" style={{ alignItems: 'flex-start', gap: 8 }}>
+                  <label className="field" style={{ flex: '0 0 104px' }}>
+                    <span className="label">{t.proxies.scheme}</span>
+                    <select className="select" disabled={savingConn} value={scheme} onChange={(e) => setScheme(e.target.value)}>
+                      <option value="http">HTTP</option>
+                      <option value="https">HTTPS</option>
+                      <option value="socks5">SOCKS5</option>
+                    </select>
+                  </label>
+                  <label className="field" style={{ flex: 2, minWidth: 0 }}>
+                    <span className="label">{t.proxies.host}</span>
+                    <input className="input mono" required disabled={savingConn} value={host} placeholder={t.proxies.hostPlaceholder}
+                      spellCheck={false} autoComplete="off" onChange={(e) => setHost(e.target.value)} />
+                  </label>
+                  <label className="field" style={{ flex: '0 0 84px' }}>
+                    <span className="label">{t.proxies.port}</span>
+                    <input className="input mono" type="number" min={1} max={65535} required disabled={savingConn} value={port}
+                      onChange={(e) => setPort(e.target.value)} />
+                  </label>
+                </div>
+                <div className="grid2">
+                  <label className="field">
+                    <span className="label">{t.proxies.username}</span>
+                    <input className="input" disabled={savingConn} value={username} autoComplete="off" spellCheck={false}
+                      onChange={(e) => setUsername(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span className="label">{t.proxies.password}</span>
+                    <input className="input" type="password" disabled={savingConn} value={password} autoComplete="new-password"
+                      placeholder={t.proxies.passwordKeepPlaceholder} onChange={(e) => setPassword(e.target.value)} />
+                  </label>
+                </div>
+                {connError && (
+                  <div className="banner danger" role="alert">
+                    <Icon name="alert" />
+                    <span>{connError}</span>
+                  </div>
+                )}
+                <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                  <button type="button" className="btn sm ghost" disabled={savingConn} onClick={() => { setEditingConn(false); setConnError('') }}>
+                    {t.common.cancel}
+                  </button>
+                  <button type="submit" className={`btn sm primary${savingConn ? ' busy' : ''}`} aria-busy={savingConn} disabled={!connValid || savingConn}>
+                    <Icon name={savingConn ? 'refresh' : 'check'} className="icon sm" />
+                    {t.proxies.saveConnection}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <dl className="facts">
+                <dt>{t.proxies.scheme}</dt>
+                <dd className="mono">{row.scheme.toUpperCase()}</dd>
+                <dt>{t.proxies.host}</dt>
+                <dd className="mono selectable">{row.host}</dd>
+                <dt>{t.proxies.port}</dt>
+                <dd className="mono">{row.port}</dd>
+                <dt>{t.proxies.username}</dt>
+                <dd className="mono">{row.username || '—'}</dd>
+              </dl>
+            )}
             <div className="row muted" style={{ fontSize: 'var(--t-xs)', marginTop: 8 }}>
               <Icon name="key" className="icon sm" />
               <span>{t.proxies.passwordNote}</span>

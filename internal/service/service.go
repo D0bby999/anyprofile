@@ -67,12 +67,17 @@ type Service struct {
 	// BrowserCookieKey reads this computer's Chromium Safe Storage password on
 	// macOS when backing up or restoring AnyBrowser cookie jars; nil in tests.
 	BrowserCookieKey func() ([]byte, error)
+	// RunMediaCmd runs yt-dlp; nil executes the real binary from PATH.
+	RunMediaCmd func(ctx context.Context, bin string, args []string) (stdout, stderr string, err error)
+	// MediaToolURL overrides the yt-dlp download URL in tests.
+	MediaToolURL string
 
 	accountMu    sync.Mutex
 	accountLogin *proAccountLogin
 	snapMu       sync.Mutex
 	updMu        sync.Mutex // one update download at a time
 	proMu        sync.Mutex // one Pro check or install at a time
+	mediaToolMu  sync.Mutex // one yt-dlp binary install at a time
 	ctlMu        sync.Mutex
 	controls     map[string]*control.Device    // the agent's handle on each running mobile device
 	mobileLocale map[string]string             // the proxy's language set at each device's last open
@@ -82,6 +87,7 @@ type Service struct {
 	pauseMu        sync.Mutex
 	pauseTimers    map[string]*time.Timer // freeze a headless device after a quiet period
 	apkAccountMu   sync.RWMutex
+	apkUninstallMu sync.Mutex // serializes deferred host uninstalls outside apkAccountMu
 	apkIdleMu      sync.Mutex
 	apkIdleTimer   *time.Timer   // power off paused APK host after idle timeout to reclaim RAM
 	apkIdleTimeout time.Duration // 0 = default 3m; tests may override

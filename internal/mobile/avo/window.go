@@ -209,6 +209,9 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 	}
 	if dev.AppMode {
 		args = append(args, "--app-mode")
+		if dev.APKPackage != "" {
+			args = append(args, "--stop-on-close")
+		}
 	}
 	if dev.KeepRunning {
 		args = append(args, "--keep-running")

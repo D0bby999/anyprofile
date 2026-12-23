@@ -62,6 +62,52 @@ func dirSize(path string) int64 {
 	return total
 }
 
+// removeDirAsync renames path into .purging on the same filesystem so purge
+// returns immediately while recursive deletion finishes in the background.
+func (s *Service) removeDirAsync(path string) error {
+	if path == "" {
+		return nil
+	}
+	if _, err := os.Lstat(path); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if s.Dirs.Root == "" {
+		return os.RemoveAll(path)
+	}
+	stageDir := s.Dirs.Purging()
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
+		return os.RemoveAll(path)
+	}
+	dst := filepath.Join(stageDir, randomHex(8)+"-"+filepath.Base(path))
+	if err := os.Rename(path, dst); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return os.RemoveAll(path)
+	}
+	go func() { _ = os.RemoveAll(dst) }()
+	return nil
+}
+
+// CleanPurging sweeps any staged deletions left behind if the app quit mid-purge.
+func (s *Service) CleanPurging() {
+	if s.Dirs.Root == "" {
+		return
+	}
+	for _, dir := range []string{s.Dirs.Purging(), filepath.Join(s.Dirs.Mobile(), ".purging")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 func (s *Service) knownIDs() (map[string]bool, error) {
 	ids := map[string]bool{}
 	for _, f := range []store.ProfileFilter{{}, {Trashed: true}} {

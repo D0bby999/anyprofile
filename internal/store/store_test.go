@@ -387,6 +387,15 @@ func TestProxyMeta(t *testing.T) {
 	if got, _ := s.GetProxy("px1"); got.Label != "new" || got.Note != "note2" || got.ExpiresOn != "2026-11-01" {
 		t.Fatalf("after update = %+v", got)
 	}
+	if err := s.SaveProxyCheck(Proxy{ID: "px1", ExitIP: "1.2.3.4", Country: "US", Timezone: "America/New_York"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateProxyConnection(Proxy{ID: "px1", Label: "new", Scheme: "socks5", Host: "entry2.example", Port: 20002, Username: "u2", Note: "note2", ExpiresOn: "2026-11-01"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.GetProxy("px1"); got.Scheme != "socks5" || got.Host != "entry2.example" || got.Port != 20002 || got.Username != "u2" || got.ExitIP != "" || got.CheckedAt != "" {
+		t.Fatalf("after connection update = %+v", got)
+	}
 }
 
 func TestProxyMetaMigration(t *testing.T) {

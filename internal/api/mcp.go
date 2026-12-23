@@ -280,8 +280,11 @@ func register[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly,
 			ctx = withMCPSession(ctx, req.Session.ID())
 		}
 		timeout := toolTimeout
-		if name == "request_human" {
+		switch name {
+		case "request_human":
 			timeout = 310 * time.Second
+		case "download_media":
+			timeout = 600 * time.Second
 		}
 		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
@@ -481,11 +484,10 @@ func (s *Server) mcpHandler() http.Handler {
 	h := mcp.NewStreamableHTTPHandler(getServer,
 		&mcp.StreamableHTTPOptions{Stateless: false, JSONResponse: true, SessionTimeout: time.Hour})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.ServeHTTP(w, r)
-		if r.Method == http.MethodDelete {
-			if sid := r.Header.Get("Mcp-Session-Id"); sid != "" {
-				(&s.leases).releaseOwner("mcp:" + sid)
-			}
+		rec := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		h.ServeHTTP(rec, r)
+		if sid := r.Header.Get("Mcp-Session-Id"); sid != "" && (r.Method == http.MethodDelete || rec.code == http.StatusNotFound) {
+			(&s.leases).releaseOwner("mcp:" + sid)
 		}
 	})
 }
@@ -514,6 +516,9 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 	if wantManage && s.App != nil && s.AgentManage {
 		ins.WriteString(appInstructions)
 	}
+	if s.Media != nil {
+		ins.WriteString(mediaInstructions)
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "anyprofile", Title: "AnyProfile", Version: update.Current},
 		&mcp.ServerOptions{Instructions: strings.TrimSpace(ins.String())})
 	if wantMob && s.Mobile != nil {
@@ -536,6 +541,9 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 		s.addAppTools(srv)
 	}
 	s.addFlowTools(srv)
+	if s.Media != nil {
+		s.addMediaTools(srv, allowedOrigins)
+	}
 	if !wantWeb {
 		s.addUploadTools(srv, "The uploads folder is empty.")
 		return srv
@@ -671,7 +679,7 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 				return nil, err
 			}
 			if owner != "" {
-				if _, err := s.assignSessionTab(ctx, p, b, owner, true); err != nil {
+				if _, err := s.assignSessionTab(ctx, p, b, owner, true, time.Hour); err != nil {
 					releaseIfNew()
 					return nil, err
 				}
@@ -1414,7 +1422,7 @@ func (s *Server) profileOpenLock(id string) *sync.Mutex {
 	return mu
 }
 
-func (s *Server) assignSessionTab(ctx context.Context, p Profile, b *agent.Browser, owner string, createIfBusy bool) (string, error) {
+func (s *Server) assignSessionTab(ctx context.Context, p Profile, b *agent.Browser, owner string, createIfBusy bool, ttl time.Duration) (string, error) {
 	ts, err := b.Tabs(ctx)
 	if err != nil {
 		return "", err
@@ -1427,7 +1435,7 @@ func (s *Server) assignSessionTab(ctx context.Context, p Profile, b *agent.Brows
 			preferred = t.ID
 		}
 	}
-	tabID, err := (&s.leases).assignTab(p.ID, owner, live, preferred, time.Hour)
+	tabID, err := (&s.leases).assignTab(p.ID, owner, live, preferred, ttl)
 	if err != nil {
 		return "", err
 	}
@@ -1444,7 +1452,7 @@ func (s *Server) assignSessionTab(ctx context.Context, p Profile, b *agent.Brows
 	if err != nil {
 		return "", err
 	}
-	if err := (&s.leases).claimTab(p.ID, nt.ID, owner, time.Hour); err != nil {
+	if err := (&s.leases).claimTab(p.ID, nt.ID, owner, ttl); err != nil {
 		return "", err
 	}
 	return nt.ID, nil
@@ -1474,7 +1482,7 @@ func (s *Server) sessionTab(ctx context.Context, profileRef, requestedTab string
 		}
 		return p, b, tabID, nil
 	}
-	tabID, err := s.assignSessionTab(ctx, p, b, owner, false)
+	tabID, err := s.assignSessionTab(ctx, p, b, owner, false, time.Hour)
 	if err != nil {
 		return Profile{}, nil, "", err
 	}

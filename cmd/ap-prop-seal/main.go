@@ -17,7 +17,7 @@ var sealTargets = map[string]string{
 	"ro.boot.verifiedbootstate":   "green",
 	"ro.boot.vbmeta.device_state": "locked",
 	// Do not seal ro.debuggable=0: adbd forces interactive RSA auth prompts when ro.debuggable=0.
-	"ro.oem_unlock_supported":     "0",
+	"ro.oem_unlock_supported": "0",
 }
 
 func main() {

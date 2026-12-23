@@ -518,6 +518,39 @@ func (s *Service) VerifyMobilePlayProtect(ctx context.Context, id string) (vm.Pl
 	return vm.PlayProtectInfo{}, apperr.New("mobile_play_protect_pending", "no new Play Protect result yet; try again later")
 }
 
+// MobileCompatibilityStatus reports GMS availability, Play Protect certification,
+// Play Integrity verdicts, and runtime SELinux/AVB/KeyMint state separately.
+func (s *Service) MobileCompatibilityStatus(ctx context.Context, id string, env string, integrity vm.IntegritySnapshot) (vm.CompatibilitySnapshot, error) {
+	if _, err := s.liveMobile(id); err != nil {
+		return vm.CompatibilitySnapshot{}, err
+	}
+	c, err := s.MobileControl(id)
+	if err != nil {
+		return vm.CompatibilitySnapshot{}, err
+	}
+	out, err := c.ADB.Shell(ctx, vm.GuestSecurityProbeCommand)
+	if err != nil {
+		return vm.CompatibilitySnapshot{}, err
+	}
+	sec := vm.ParseGuestSecurity(out)
+	snap := vm.CompatibilitySnapshot{
+		Environment:      env,
+		BuildFingerprint: sec.BuildFingerprint,
+		GMSAvailable:     sec.GMSInstalled,
+		AppScanStatus:    "unmeasured",
+		Integrity:        integrity,
+		Security:         sec,
+	}
+	if sec.GMSInstalled {
+		if info, ppErr := s.MobilePlayProtectInfo(ctx, id); ppErr == nil {
+			snap.Certification = info
+			snap.CertSource = "gms_compliance_cache"
+			snap.CertBuild = sec.BuildFingerprint
+		}
+	}
+	return vm.EvaluateCompatibility(snap, s.now().Unix(), sec.BuildFingerprint), nil
+}
+
 func (s *Service) CloneMobileDevice(ctx context.Context, sourceID, baseName string, count int, resetGoogleIDs bool) ([]store.MobileDevice, error) {
 	if err := s.mobileReady(); err != nil {
 		return nil, err

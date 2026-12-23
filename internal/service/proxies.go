@@ -82,18 +82,26 @@ func (s *Service) ListProxies() ([]ProxyRow, error) {
 	return out, nil
 }
 
-func (s *Service) AddProxy(ctx context.Context, in ProxyInput) (AddProxyResult, error) {
-	scheme, ok := netproxy.NormalizeScheme(in.Scheme)
+func normalizeProxyEndpoint(rawScheme, rawHost string, port int) (scheme, host string, err error) {
+	scheme, ok := netproxy.NormalizeScheme(rawScheme)
 	if !ok {
-		return AddProxyResult{}, apperr.New("proxy_scheme", "only http, https or socks5")
+		return "", "", apperr.New("proxy_scheme", "only http, https or socks5")
 	}
-	host := strings.TrimSpace(in.Host)
+	host = strings.TrimSpace(rawHost)
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	if host == "" || strings.ContainsAny(host, " \t\r\n/@") {
-		return AddProxyResult{}, apperr.New("proxy_host", "type a valid proxy host")
+		return "", "", apperr.New("proxy_host", "type a valid proxy host")
 	}
-	if in.Port < 1 || in.Port > 65535 {
-		return AddProxyResult{}, apperr.New("proxy_port", "port must be between 1 and 65535")
+	if port < 1 || port > 65535 {
+		return "", "", apperr.New("proxy_port", "port must be between 1 and 65535")
+	}
+	return scheme, host, nil
+}
+
+func (s *Service) AddProxy(ctx context.Context, in ProxyInput) (AddProxyResult, error) {
+	scheme, host, err := normalizeProxyEndpoint(in.Scheme, in.Host, in.Port)
+	if err != nil {
+		return AddProxyResult{}, err
 	}
 	if len([]rune(in.Note)) > 500 {
 		return AddProxyResult{}, apperr.New("note_too_long", "at most 500 characters")
@@ -242,6 +250,11 @@ type ProxyMeta struct {
 	Label     string `json:"label"`
 	Note      string `json:"note"`
 	ExpiresOn string `json:"expiresOn"`
+	Scheme    string `json:"scheme,omitempty"`
+	Host      string `json:"host,omitempty"`
+	Port      int    `json:"port,omitempty"`
+	Username  string `json:"username,omitempty"`
+	Password  string `json:"password,omitempty"`
 }
 
 func expiry(expiresOn string, now time.Time) string {
@@ -283,10 +296,47 @@ func (s *Service) UpdateProxy(id string, m ProxyMeta) error {
 	if err := checkDate(m.ExpiresOn); err != nil {
 		return err
 	}
-	if err := s.Store.UpdateProxyMeta(id, m.Label, m.Note, m.ExpiresOn); err != nil {
+	editConn := m.Scheme != "" || m.Host != "" || m.Port != 0 || m.Username != "" || m.Password != ""
+	if !editConn {
+		if err := s.Store.UpdateProxyMeta(id, m.Label, m.Note, m.ExpiresOn); err != nil {
+			return err
+		}
+		s.notify("proxies")
+		return nil
+	}
+	cur, err := s.Store.GetProxy(id)
+	if err != nil {
+		return err
+	}
+	scheme, host, err := normalizeProxyEndpoint(m.Scheme, m.Host, m.Port)
+	if err != nil {
+		return err
+	}
+	username := strings.TrimSpace(m.Username)
+	changed := scheme != cur.Scheme || host != cur.Host || m.Port != cur.Port || username != cur.Username || m.Password != ""
+	if m.Password != "" {
+		if err := s.Secrets.Set(secrets.ServiceProxy, id, []byte(m.Password)); err != nil {
+			return err
+		}
+	}
+	updated := store.Proxy{
+		ID:        id,
+		Label:     m.Label,
+		Scheme:    scheme,
+		Host:      host,
+		Port:      m.Port,
+		Username:  username,
+		Note:      m.Note,
+		ExpiresOn: m.ExpiresOn,
+	}
+	if err := s.Store.UpdateProxyConnection(updated, changed); err != nil {
 		return err
 	}
 	s.notify("proxies")
+	if changed {
+		s.notify("profiles")
+		s.notify("mobile")
+	}
 	return nil
 }
 

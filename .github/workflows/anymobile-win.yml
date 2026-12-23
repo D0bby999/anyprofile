@@ -8,31 +8,32 @@ on:
         type: boolean
         default: false
   push:
-    branches: [main]
+    branches: [master]
     paths:
-      - "pro/anyvmm/hvf/whpx-sys/**"
-      - "pro/anyvmm/hvf/whpx/**"
-      - "pro/anyvmm/hvf/vmm/src/x86_64/**"
-      - "pro/anyvmm/hvf/vmm/src/os.rs"
       - "tools/anyprofile-view-win/**"
       - "internal/mobile/**"
       - "mobile_windows.go"
       - ".github/workflows/anymobile-win.yml"
   pull_request:
     paths:
-      - "pro/anyvmm/hvf/whpx-sys/**"
-      - "pro/anyvmm/hvf/whpx/**"
-      - "pro/anyvmm/hvf/vmm/src/x86_64/**"
-      - "pro/anyvmm/hvf/vmm/src/os.rs"
       - "tools/anyprofile-view-win/**"
       - "internal/mobile/**"
       - "mobile_windows.go"
+      - ".github/workflows/anymobile-win.yml"
 
 jobs:
   windows-whpx:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Checkout private Pro VMM (when PRO_REPO_TOKEN is configured)
+        if: ${{ secrets.PRO_REPO_TOKEN != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: D0bby999/anyprofile-pro
+          token: ${{ secrets.PRO_REPO_TOKEN }}
+          path: pro
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -44,8 +45,14 @@ jobs:
 
       - name: Test whpx-sys and whpx crates (MSVC)
         shell: pwsh
-        working-directory: pro/anyvmm/hvf
-        run: cargo test -p whpx-sys -p whpx
+        run: |
+          if (Test-Path "pro/anyvmm/hvf/Cargo.toml") {
+            Push-Location pro/anyvmm/hvf
+            cargo test -p whpx-sys -p whpx
+            Pop-Location
+          } else {
+            Write-Host "Skipping private pro/anyvmm/hvf crate tests (PRO_REPO_TOKEN not set)"
+          }
 
       - name: Build and test native Windows viewport (anyprofile-view.exe)
         shell: pwsh

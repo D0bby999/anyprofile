@@ -431,6 +431,26 @@ func TestProxyMeta(t *testing.T) {
 	if err := s.UpdateProxy(id, ProxyMeta{Label: "x", Note: strings.Repeat("a", 501)}); err == nil || !strings.Contains(err.Error(), "note_too_long") {
 		t.Fatalf("long note err = %v", err)
 	}
+	// Editing endpoint resets cached exit metadata and updates vault password only when non-empty.
+	if err := s.UpdateProxy(id, ProxyMeta{Label: "us", Note: "renew soon", ExpiresOn: "2026-10-15", Scheme: "socks5", Host: " [entry.example] ", Port: 1080, Username: "u2"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, _ = s.ListProxies()
+	if rows[0].Scheme != "socks5" || rows[0].Host != "entry.example" || rows[0].Port != 1080 || rows[0].Username != "u2" || rows[0].ExitIP != "" || rows[0].CheckedAt != "" {
+		t.Fatalf("after endpoint update = %+v", rows[0])
+	}
+	if up, err := s.proxyUpstream(id); err != nil || up.Password != "pw" {
+		t.Fatalf("password should be preserved when blank, got %q, err=%v", up.Password, err)
+	}
+	if err := s.UpdateProxy(id, ProxyMeta{Label: "us", Scheme: "socks5", Host: "entry.example", Port: 1080, Username: "u2", Password: "pw2"}); err != nil {
+		t.Fatal(err)
+	}
+	if up, err := s.proxyUpstream(id); err != nil || up.Password != "pw2" {
+		t.Fatalf("password should update, got %q, err=%v", up.Password, err)
+	}
+	if err := s.UpdateProxy(id, ProxyMeta{Label: "us", Scheme: "http", Host: "entry.example", Port: 70000}); err == nil || !strings.Contains(err.Error(), "proxy_port") {
+		t.Fatalf("bad port err = %v", err)
+	}
 }
 
 func TestAddProxy(t *testing.T) {

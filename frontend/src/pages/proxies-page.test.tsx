@@ -11,6 +11,7 @@ const proxy = (id: string, extra = {}) => ({ id, label: `gw.example:${id}`, sche
   country: 'US', exitIp: '', timezone: '', status: 'unchecked', checkedAt: '', expiresAt: '', rotating: false, usedBy: [], ...extra })
 const openExternal = vi.fn()
 const addProxy = vi.fn()
+const updateProxy = vi.fn().mockResolvedValue(undefined)
 const importProxies = vi.fn().mockImplementation(() => Promise.resolve({
   added: 0,
   failed: [{ line: 1, err: 'expected host:port or host:port:user:pass', code: 'format', display: '' }],
@@ -26,12 +27,13 @@ vi.mock('../api', async (orig) => ({
     proxy('4', { exitIp: '9.9.9.9', timezone: 'Europe/Paris', checkedAt: '2026-10-24T08:00:00Z', failedAt: '2026-10-24T08:00:00Z' }),
     proxy('5', { checkedAt: '2026-10-24T08:00:00Z', failedAt: '2026-10-24T08:00:00Z' })]),
     AddProxy: (inArg: unknown) => addProxy(inArg),
+    UpdateProxy: (id: string, meta: unknown) => updateProxy(id, meta),
     CheckAllProxies: () => Promise.resolve(2),
     ImportProxies: (text: string, exp: string) => importProxies(text, exp) },
 }))
 const { ProxiesPage } = await import('./proxies-page')
 
-afterEach(() => { cleanup(); addProxy.mockReset(); importProxies.mockClear() })
+afterEach(() => { cleanup(); addProxy.mockReset(); updateProxy.mockClear(); importProxies.mockClear() })
 
 describe('ProxiesPage', () => {
   it('shows the exit IP with its timezone in one column', async () => {
@@ -227,5 +229,31 @@ describe('ProxiesPage', () => {
     fireEvent.click(within(drawer).getByRole('tab', { name: new RegExp(t.proxies.tabUsedBy) }))
     expect(within(drawer).getByText('Kênh A')).toBeTruthy()
     expect(within(drawer).getByText('Kênh E')).toBeTruthy()
+  })
+
+  it('edits proxy scheme, host, port, username and password from the drawer', async () => {
+    render(<ConfirmProvider><ToastProvider><ProxiesPage onChanged={vi.fn()} /></ToastProvider></ConfirmProvider>)
+    const ip = await screen.findByText('1.2.3.4')
+    fireEvent.click(ip.closest('tr')!)
+
+    const drawer = await screen.findByRole('complementary', { name: t.proxies.drawerLabel('gw.example:1') })
+    fireEvent.click(within(drawer).getByRole('button', { name: t.proxies.editConnection }))
+
+    fireEvent.change(within(drawer).getByLabelText(t.proxies.scheme), { target: { value: 'socks5' } })
+    fireEvent.change(within(drawer).getByLabelText(t.proxies.host), { target: { value: 'new-entry.example' } })
+    fireEvent.change(within(drawer).getByLabelText(t.proxies.port), { target: { value: '20005' } })
+    fireEvent.change(within(drawer).getByLabelText(t.proxies.username), { target: { value: 'newuser' } })
+    fireEvent.change(within(drawer).getByLabelText(t.proxies.password), { target: { value: 'newpass' } })
+    fireEvent.click(within(drawer).getByRole('button', { name: t.proxies.saveConnection }))
+
+    expect(await screen.findByText(t.proxies.connectionSaved)).toBeTruthy()
+    expect(updateProxy).toHaveBeenCalledWith('1', expect.objectContaining({
+      label: 'gw.example:1',
+      scheme: 'socks5',
+      host: 'new-entry.example',
+      port: 20005,
+      username: 'newuser',
+      password: 'newpass',
+    }))
   })
 })

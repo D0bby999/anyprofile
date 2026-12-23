@@ -215,22 +215,19 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   }
 
   const deleteAccount = async (acc: service.APKAccountRow) => {
-    const ok = await confirm({
-      title: t.apk.multiAccDeleteTitle(acc.name),
-      body: t.apk.multiAccDeleteBody,
-      confirm: t.common.delete,
-      danger: true,
-    })
-    if (!ok) return
-    setBusyAccId(acc.id)
+    setAccounts((cur) => cur.filter((x) => x.id !== acc.id))
     try {
-      await Api.DeleteAPKAccount(acc.id)
-      toast.success(t.apk.multiAccDeleted(acc.name))
+      await Api.TrashAPKAccount(acc.id)
+      toast.success(t.apk.multiAccTrashed(acc.name), {
+        label: t.common.undo,
+        run: () => {
+          Api.RestoreAPKAccount(acc.id).then(reloadAccounts).catch((e) => toast.error(errorText(e)))
+        },
+      })
       reloadAccounts()
     } catch (e) {
       toast.error(errorText(e))
-    } finally {
-      setBusyAccId('')
+      reloadAccounts()
     }
   }
 
@@ -501,12 +498,12 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   }
 
   const remove = async (app: store.MobileAPK) => {
-    setBusyPkg(app.package)
+    setApps((cur) => cur.filter((x) => x.package !== app.package))
+    setDetected((cur) => cur.filter((x) => x.package !== app.package))
+    if (activePkg === app.package) setActivePkg(null)
     try {
       await Api.TrashAPK(app.package)
       storeBaselineRef.current.add(app.package)
-      setDetected((cur) => cur.filter((x) => x.package !== app.package))
-      if (activePkg === app.package) setActivePkg(null)
       toast.success(t.apk.trashed(app.label), {
         label: t.common.undo,
         run: () => {
@@ -516,8 +513,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
       reload()
     } catch (e) {
       toast.error(errorText(e))
-    } finally {
-      setBusyPkg('')
+      reload()
     }
   }
 

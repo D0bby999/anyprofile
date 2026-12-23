@@ -26,6 +26,7 @@ type viewEvent struct {
 	Ev        string  `json:"ev"`
 	Muted     bool    `json:"muted,omitempty"`
 	Landscape bool    `json:"landscape,omitempty"`
+	Rotation  int     `json:"rotation,omitempty"`
 	W         int     `json:"w,omitempty"`
 	H         int     `json:"h,omitempty"`
 	Phase     string  `json:"phase,omitempty"`
@@ -307,7 +308,12 @@ func (d *Driver) SetDisplayOrientation(ctx context.Context, dev mobile.Device, l
 	if d.orientModes == nil {
 		d.orientModes = make(map[string]string)
 	}
-	d.orientations[dev.ID] = viewOrientation{W: newW, H: newH, Landscape: landscape}
+	baseW, baseH, _ := screenOf(dev)
+	rotation := 0
+	if (baseW > baseH) != landscape {
+		rotation = 1
+	}
+	d.orientations[dev.ID] = viewOrientation{W: newW, H: newH, Rotation: rotation}
 	if landscape {
 		d.orientModes[dev.ID] = "landscape"
 	} else {
@@ -322,13 +328,9 @@ func (d *Driver) SetDisplayOrientation(ctx context.Context, dev mobile.Device, l
 	if newW != curW || newH != curH {
 		_, _ = sendControl(ctx, p.ctrlSock, fmt.Sprintf("display 0 %d %d", newW, newH))
 	}
-	rot := "0"
-	if landscape {
-		rot = "1"
-	}
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	_, err := p.adb.Shell(c, "settings put system accelerometer_rotation 0; settings put system user_rotation "+rot)
+	_, err := p.adb.Shell(c, "settings put system accelerometer_rotation 0; settings put system user_rotation "+fmt.Sprint(rotation))
 	return err
 }
 
@@ -495,8 +497,8 @@ func (d *Driver) handleViewEvent(devID string, ev viewEvent) {
 		if d.orientations == nil {
 			d.orientations = make(map[string]viewOrientation)
 		}
-		if ev.W > 0 && ev.H > 0 {
-			d.orientations[devID] = viewOrientation{W: ev.W, H: ev.H, Landscape: ev.Landscape}
+		if ev.W > 0 && ev.H > 0 && ev.Rotation >= 0 && ev.Rotation <= 3 {
+			d.orientations[devID] = viewOrientation{W: ev.W, H: ev.H, Rotation: ev.Rotation}
 		}
 		fn := d.onViewState
 		d.mu.Unlock()

@@ -34,6 +34,15 @@ func (s *Server) runSavedFlow(ctx context.Context, f *automation.SavedFlow, prof
 	if res.Target == "" {
 		res.Target = device
 	}
+	flowOwner := ""
+	flowPID := ""
+	if profile != "" {
+		if p, err := s.profile(profile); err == nil {
+			flowOwner = ephemeralOwner("flow")
+			flowPID = p.ID
+			defer (&s.leases).releaseProfileFor(flowPID, flowOwner)
+		}
+	}
 	dirty := false
 	for i, raw := range f.Steps {
 		var step actRequest
@@ -47,13 +56,13 @@ func (s *Server) runSavedFlow(ctx context.Context, f *automation.SavedFlow, prof
 		} else if device != "" {
 			step.Device, step.Profile = device, ""
 		}
-		_, err := s.doAct(ctx, step)
+		_, err := s.doAct(ctx, step, flowOwner, 10*time.Minute)
 		if err != nil && selfHeal && step.Target != nil && !step.Target.Empty() {
-			if healedRef, healedName, ok := s.tryHealStep(ctx, step); ok {
+			if healedRef, healedName, ok := s.tryHealStep(ctx, step, flowOwner, flowPID); ok {
 				healed := step
 				healed.Ref = healedRef
 				healed.Target = nil
-				if _, herr := s.doAct(ctx, healed); herr == nil {
+				if _, herr := s.doAct(ctx, healed, flowOwner, 10*time.Minute); herr == nil {
 					err = nil
 					res.Healed++
 					f.Heals++
@@ -82,14 +91,18 @@ func (s *Server) runSavedFlow(ctx context.Context, f *automation.SavedFlow, prof
 	return res
 }
 
-func (s *Server) tryHealStep(ctx context.Context, step actRequest) (ref, name string, ok bool) {
+func (s *Server) tryHealStep(ctx context.Context, step actRequest, owner, pid string) (ref, name string, ok bool) {
 	if step.Target == nil {
 		return "", "", false
 	}
 	var outline string
 	if step.Profile != "" && s.Agent != nil {
 		if _, b, err := s.browser(step.Profile); err == nil {
-			outline, _ = b.SnapshotMode(ctx, step.Tab, "", "interactive")
+			tab := step.Tab
+			if tab == "" && owner != "" && pid != "" {
+				tab = (&s.leases).currentTab(owner, pid)
+			}
+			outline, _ = b.SnapshotMode(ctx, tab, "", "interactive")
 		}
 	} else if step.Device != "" && s.Mobile != nil {
 		if d, err := s.device(step.Device); err == nil {

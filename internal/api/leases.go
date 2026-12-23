@@ -105,11 +105,62 @@ func (l *leaseStore) acquireFor(key, owner string, ttl time.Duration) (*lease, e
 func (l *leaseStore) touch(id string) (*lease, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	now := time.Now()
+	l.sweep(now)
 	x := l.byID[id]
-	if x == nil || time.Now().After(x.expires) {
+	if x == nil || now.After(x.expires) {
 		return nil, apperr.Newf("session_not_found", "no live session %q", id)
 	}
-	x.expires = time.Now().Add(60 * time.Second)
+	if next := now.Add(60 * time.Second); next.After(x.expires) {
+		x.expires = next
+	}
+	if pid, ok := strings.CutPrefix(x.key, "profile:"); ok && x.owner != "" {
+		if l.profileHolds == nil {
+			l.profileHolds = map[string]map[string]time.Time{}
+		}
+		if l.profileHolds[pid] == nil {
+			l.profileHolds[pid] = map[string]time.Time{}
+		}
+		l.profileHolds[pid][x.owner] = x.expires
+		prefix := "tab:" + pid + ":"
+		for _, tl := range l.byID {
+			if tl.owner == x.owner && strings.HasPrefix(tl.key, prefix) {
+				tl.expires = x.expires
+			}
+		}
+	}
+	return x, nil
+}
+
+func (l *leaseStore) acquireProfileSession(profileID string, ttl time.Duration) (*lease, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.byID == nil {
+		l.byID = map[string]*lease{}
+		l.byKey = map[string]*lease{}
+	}
+	now := time.Now()
+	l.sweep(now)
+	key := "profile:" + profileID
+	if x := l.byKey[key]; x != nil {
+		return nil, apperr.Newf("profile_busy", "held by %s for %s", x.id, x.expires.Sub(now).Round(time.Second)).Safe()
+	}
+	b := make([]byte, 6)
+	if _, err := rand.Read(b); err != nil {
+		return nil, err
+	}
+	id := "s_" + hex.EncodeToString(b)
+	owner := "http:" + id
+	exp := now.Add(ttl)
+	x := &lease{id: id, key: key, owner: owner, expires: exp}
+	l.byID[id] = x
+	if l.profileHolds == nil {
+		l.profileHolds = map[string]map[string]time.Time{}
+	}
+	if l.profileHolds[profileID] == nil {
+		l.profileHolds[profileID] = map[string]time.Time{}
+	}
+	l.profileHolds[profileID][owner] = exp
 	return x, nil
 }
 
@@ -170,9 +221,7 @@ func (l *leaseStore) profileHoldStatus(profileID, owner string) (isHolder bool, 
 	return isHolder, others
 }
 
-func (l *leaseStore) releaseProfileFor(profileID, owner string) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (l *leaseStore) releaseProfileForLocked(profileID, owner string) {
 	if holds := l.profileHolds[profileID]; holds != nil {
 		delete(holds, owner)
 		if len(holds) == 0 {
@@ -194,6 +243,12 @@ func (l *leaseStore) releaseProfileFor(profileID, owner string) {
 			}
 		}
 	}
+}
+
+func (l *leaseStore) releaseProfileFor(profileID, owner string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.releaseProfileForLocked(profileID, owner)
 }
 
 func (l *leaseStore) releaseProfileMCP(profileID string) {
@@ -328,6 +383,26 @@ func (l *leaseStore) assignTab(profileID, owner string, liveOrder []string, pref
 	return "", nil
 }
 
+func (l *leaseStore) unheldTab(profileID string, liveOrder []string, preferred string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sweep(time.Now())
+	live := make(map[string]bool, len(liveOrder))
+	for _, tid := range liveOrder {
+		live[tid] = true
+	}
+	l.pruneProfileTabsLocked(profileID, live)
+	if preferred != "" && live[preferred] && l.byKey[tabLeaseKey(profileID, preferred)] == nil {
+		return preferred
+	}
+	for _, tid := range liveOrder {
+		if l.byKey[tabLeaseKey(profileID, tid)] == nil {
+			return tid
+		}
+	}
+	return ""
+}
+
 func (l *leaseStore) releaseTab(profileID, tabID, owner string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -457,12 +532,22 @@ func (l *leaseStore) release(id string) bool {
 	if l.byKey[x.key] == x {
 		delete(l.byKey, x.key)
 	}
+	if pid, ok := strings.CutPrefix(x.key, "profile:"); ok && x.owner != "" {
+		l.releaseProfileForLocked(pid, x.owner)
+	}
 	return true
+}
+
+func ephemeralOwner(prefix string) string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b)
+	return "http:" + prefix + "_" + hex.EncodeToString(b)
 }
 
 type sessionIn struct {
 	Profile    string `json:"profile,omitempty"`
 	Device     string `json:"device,omitempty"`
+	Tab        string `json:"tab,omitempty"`
 	TTLSeconds int    `json:"ttlSeconds,omitempty"`
 	Record     bool   `json:"record,omitempty"`
 }
@@ -503,10 +588,34 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, actStatus(err), err)
 		return
 	}
-	x, err := (&s.leases).acquire(key, ttl)
-	if err != nil {
-		writeErr(w, http.StatusConflict, err)
-		return
+	var x *lease
+	var tabID string
+	if pid, ok := strings.CutPrefix(key, "profile:"); ok {
+		x, err = (&s.leases).acquireProfileSession(pid, ttl)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		if s.Agent != nil {
+			if p, b, berr := s.browser(pid); berr == nil {
+				if in.Tab != "" {
+					tabID, err = s.resolveHTTPTab(r.Context(), p, b, x.owner, in.Tab, false, ttl)
+				} else {
+					tabID, err = s.assignSessionTab(r.Context(), p, b, x.owner, true, ttl)
+				}
+				if err != nil {
+					(&s.leases).release(x.id)
+					writeErr(w, actStatus(err), err)
+					return
+				}
+			}
+		}
+	} else {
+		x, err = (&s.leases).acquire(key, ttl)
+		if err != nil {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 	}
 	if in.Record {
 		surface := in.Profile
@@ -515,7 +624,11 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 		(&s.leases).setRecord(x.id, surface)
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"id": x.id, "key": key, "expiresAt": x.expires.UTC().Format(time.RFC3339)})
+	reply := map[string]any{"id": x.id, "key": key, "expiresAt": x.expires.UTC().Format(time.RFC3339)}
+	if tabID != "" {
+		reply["tab"] = tabID
+	}
+	writeJSON(w, http.StatusCreated, reply)
 }
 
 func (l *leaseStore) setRecord(id, surface string) {
@@ -651,23 +764,33 @@ func (s *Server) releaseSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"released": id})
 }
 
-func (s *Server) checkSession(id string, in actRequest) error {
+func (s *Server) checkSession(id string, in actRequest) (string, time.Duration, error) {
 	key, err := s.sessionKey(sessionIn{Profile: in.Profile, Device: in.Device})
 	if err != nil {
-		return err
+		return "", 0, err
 	}
 	if id == "" {
-		if o := (&s.leases).ownerOf(key); o != "" {
-			return apperr.Newf("profile_busy", "held by another session; pass its session id or close it").Safe()
+		if pid, ok := strings.CutPrefix(key, "profile:"); ok {
+			if (&s.leases).hasExclusiveProfileLease(pid) {
+				return "", 0, apperr.Newf("profile_busy", "held by another session; pass its session id or close it").Safe()
+			}
+			return "", 0, nil
 		}
-		return nil
+		if o := (&s.leases).ownerOf(key); o != "" {
+			return "", 0, apperr.Newf("device_busy", "held by another session; pass its session id or close it").Safe()
+		}
+		return "", 0, nil
 	}
 	x, err := (&s.leases).touch(id)
 	if err != nil {
-		return err
+		return "", 0, err
 	}
 	if x.key != key {
-		return apperr.Newf("session_surface", "session %s is for %s, not %s", id, x.key, key)
+		return "", 0, apperr.Newf("session_surface", "session %s is for %s, not %s", id, x.key, key)
 	}
-	return nil
+	ttl := time.Until(x.expires)
+	if ttl < time.Second {
+		ttl = 60 * time.Second
+	}
+	return x.owner, ttl, nil
 }

@@ -63,10 +63,11 @@ type proc struct {
 // Driver implements mobile.Driver on macOS using avo-vmm + gfxstream (Metal)
 // and AOSP Cuttlefish arm64 images.
 type Driver struct {
-	avoRoot     string
-	qemuRuntime string
-	devices     string
-	log         *slog.Logger
+	avoRoot      string
+	qemuRuntime  string
+	devices      string
+	log          *slog.Logger
+	labEnforcing bool
 
 	gmsMu   sync.Mutex
 	superMu sync.Mutex
@@ -91,9 +92,8 @@ type Driver struct {
 }
 
 type viewOrientation struct {
-	W         int
-	H         int
-	Landscape bool
+	W, H     int
+	Rotation int
 }
 
 // New creates an Avo Metal mobile driver rooted at avoRoot (or RootFor(qemuRuntime)).
@@ -273,6 +273,13 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 
 	phase("setup")
 	d.applyPostBoot(ctx, dev, o, p, inst)
+	if dev.APKPackage != "" {
+		if err := applyAutoInstallAPK(ctx, p.adb, inst, dev.APKPackage); err != nil {
+			stopCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			return mobile.Run{}, errors.Join(err, d.Stop(stopCtx, dev))
+		}
+	}
 
 	if !o.Headless && p.view == nil {
 		phase("window")
@@ -311,12 +318,20 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 		if !layersReady {
 			ensureGPULayers(bgCtx, p.rt, p.adb, instDir, d.log)
 		}
-		if !homeLayoutReady(instDir) {
+		if dev.APKPackage == "" && !homeLayoutReady(instDir) {
 			configureLauncherHome(bgCtx, p.adb, instDir, d.log)
 		}
 		applyCloneReinit(bgCtx, p.adb, instDir, d.log)
-		applyAutoInstallAPK(bgCtx, p.adb, instDir, d.log)
-		startHomePinWatcher(bgCtx, p.adb, d.log)
+		if dev.APKPackage == "" {
+			if exists(filepath.Join(instDir, ".auto_install_apk")) {
+				go func() {
+					if err := applyAutoInstallAPK(bgCtx, p.adb, instDir, ""); err != nil {
+						d.log.Warn("auto install apk", "err", err)
+					}
+				}()
+			}
+			startHomePinWatcher(bgCtx, p.adb, d.log)
+		}
 		c, cancel := context.WithTimeout(bgCtx, 12*time.Second)
 		_, _ = p.adb.Shell(c, virtWifiScript)
 		cancel()
@@ -401,35 +416,35 @@ func parseAutoInstallMarker(raw []byte) autoInstallSpec {
 // applyAutoInstallAPK installs a queued APK or split bundle (.apk/.xapk/.apks/.apkm,
 // written by CloneAPKToMobile) once on the device's first boot, removes the marker
 // only after installation succeeds, and optionally launches the app.
-func applyAutoInstallAPK(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
-	if instDir == "" {
-		return
-	}
+func applyAutoInstallAPK(ctx context.Context, a adb.Client, instDir, accountPackage string) error {
 	marker := filepath.Join(instDir, ".auto_install_apk")
 	b, err := os.ReadFile(marker)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return
+		return err
 	}
 	spec := parseAutoInstallMarker(b)
-	if spec.Path == "" || !exists(spec.Path) {
-		_ = os.Remove(marker)
-		return
+	if accountPackage != "" && spec.Package != accountPackage {
+		return errors.New("queued installer does not match the APK account")
 	}
-	go func() {
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	if spec.Path == "" || !exists(spec.Path) {
+		return errors.New("queued APK installer is missing")
+	}
+	dev := &control.Device{ADB: a}
+	if err := dev.Install(ctx, spec.Path); err != nil {
+		return err
+	}
+	if err := os.Remove(marker); err != nil {
+		return err
+	}
+	if accountPackage == "" && spec.AutoLaunch && mobile.ValidPackage(spec.Package) {
+		lctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		dev := &control.Device{ADB: a}
-		if err := dev.Install(c, spec.Path); err != nil {
-			log.Warn("auto install apk", "path", spec.Path, "err", err)
-			return
-		}
-		_ = os.Remove(marker)
-		if spec.AutoLaunch && mobile.ValidPackage(spec.Package) {
-			lctx, lcancel := context.WithTimeout(context.Background(), 15*time.Second)
-			_ = dev.Launch(lctx, spec.Package)
-			lcancel()
-		}
-	}()
+		return dev.Launch(lctx, spec.Package)
+	}
+	return nil
 }
 
 func (d *Driver) applySIM(ctx context.Context, dev mobile.Device, o mobile.StartOptions, p *proc) {
@@ -575,12 +590,18 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 		"--mem", strconv.Itoa(mem),
 		"--display", fmt.Sprintf("%dx%d", w, h),
 		"--density", strconv.Itoa(dpi),
-		"--gpu", "gfxstream",
-		"--gfxstream-dir", rt.GfxstreamDir,
 		"--net-unix", netSock,
 		"--net-mac", mac,
 		"--cameras", "back,front",
 		"--no-microphone",
+	}
+	switch strings.TrimSpace(os.Getenv("ANYPROFILE_AVO_GPU_MODE")) {
+	case "2d":
+		args = append(args, "--gpu", "2d")
+	case "gfxstream-gles":
+		args = append(args, "--gpu", "gfxstream-gles", "--gfxstream-dir", rt.GfxstreamDir)
+	default:
+		args = append(args, "--gpu", "gfxstream", "--gfxstream-dir", rt.GfxstreamDir)
 	}
 	if useSharedSuper {
 		args = append(args, "--super", superPath)
@@ -590,7 +611,9 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 	}
 
 	spec := BuildLaunchSpec(rt, dev, exists(filepath.Join(instDir, ".gpu_layers_ready")))
-	if spec.PropertiesText != "" {
+	if d.labEnforcing {
+		args = append(args, "--selinux", "enforcing")
+	} else if spec.PropertiesText != "" {
 		propFile := filepath.Join(instDir, "identity.prop")
 		if err := os.WriteFile(propFile, []byte(spec.PropertiesText), 0o600); err == nil {
 			args = append(args, "--properties", propFile)
@@ -868,8 +891,26 @@ func (d *Driver) Delete(ctx context.Context, dev mobile.Device) error {
 	if d.proc(dev.ID) != nil {
 		_ = d.Stop(ctx, dev)
 	}
-	_ = os.RemoveAll(runtimeDirFor(dev.ID))
-	return os.RemoveAll(d.dir(dev))
+	rtDir := runtimeDirFor(dev.ID)
+	go func() { _ = os.RemoveAll(rtDir) }()
+	dir := d.dir(dev)
+	if _, err := os.Lstat(dir); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	stageDir := filepath.Join(filepath.Dir(d.devices), ".purging")
+	if err := os.MkdirAll(stageDir, 0o700); err == nil {
+		dst := filepath.Join(stageDir, fmt.Sprintf("%s-%d", dev.ID, time.Now().UnixNano()))
+		if err := os.Rename(dir, dst); err == nil {
+			go func() { _ = os.RemoveAll(dst) }()
+			return nil
+		} else if os.IsNotExist(err) {
+			return nil
+		}
+	}
+	return os.RemoveAll(dir)
 }
 
 func (d *Driver) Backup(ctx context.Context, dev mobile.Device, dir string) error {

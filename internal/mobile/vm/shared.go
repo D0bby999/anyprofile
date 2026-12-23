@@ -11,7 +11,10 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
+	"path"
+	"strings"
 
 	"github.com/D0bby999/anyprofile/internal/mobile/adb"
 	"github.com/D0bby999/anyprofile/internal/mobile/vm/vnet"
@@ -83,5 +86,20 @@ func ApplyLocale(ctx context.Context, a adb.Client, tz, locale string) error {
 func ValidPropValue(v string) bool { return validPropValue(v) }
 
 func FetchMindTheGapps(ctx context.Context, cacheDir string) (string, error) {
+	if rawURL := strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_GAPPS_URL")); rawURL != "" {
+		u, err := url.Parse(rawURL)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+			return "", errors.New("ANYPROFILE_MOBILE_GAPPS_URL must be an http(s) URL")
+		}
+		sha := strings.ToLower(strings.TrimSpace(os.Getenv("ANYPROFILE_MOBILE_GAPPS_SHA256")))
+		if len(sha) != 64 {
+			return "", errors.New("ANYPROFILE_MOBILE_GAPPS_SHA256 must be a 64-char hex SHA-256")
+		}
+		name := path.Base(u.Path)
+		if name == "" || name == "." || name == "/" {
+			name = "mindthegapps-custom.zip"
+		}
+		return adb.FetchAPK(ctx, cacheDir, name, rawURL, sha)
+	}
 	return adb.FetchAPK(ctx, cacheDir, mindTheGappsName, mindTheGappsURL, mindTheGappsSHA)
 }

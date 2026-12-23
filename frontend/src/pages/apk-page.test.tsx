@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { t } from '../i18n'
 import { ConfirmProvider } from '../components/confirm'
 import { ToastProvider } from '../components/toast'
@@ -10,6 +10,8 @@ import { ApkPage } from './apk-page'
 const mockApi = vi.hoisted(() => ({
   ListAPKs: vi.fn(),
   ListAPKAccounts: vi.fn().mockResolvedValue([]),
+  TrashAPKAccount: vi.fn().mockResolvedValue(undefined),
+  RestoreAPKAccount: vi.fn().mockResolvedValue(undefined),
   DeleteAPKAccount: vi.fn().mockResolvedValue(undefined),
   CloneAPKToMobile: vi.fn().mockResolvedValue([]),
   StartMobileDevice: vi.fn().mockResolvedValue({ warning: '' }),
@@ -161,7 +163,7 @@ describe('ApkPage', () => {
       minSdk: 21,
       targetSdk: 33,
       launchActivity: '',
-      orientation: 'auto',
+      orientation: 'landscape',
       abis: ['x86_64'],
       isSplitBundle: false,
       iconData: '',
@@ -223,6 +225,8 @@ describe('ApkPage', () => {
     fireEvent.click(screen.getByRole('button', { name: new RegExp(t.apk.chooseFileBtn) }))
     expect(await screen.findByText(/incompatible ABI/i)).toBeTruthy()
     const installBtn = screen.getByRole('button', { name: t.apk.installBtn }) as HTMLButtonElement
+    const dialog = within(installBtn.closest('form')!)
+    expect(dialog.getByRole('button', { name: t.apk.oriAuto, pressed: true })).toBeTruthy()
     expect(installBtn.disabled).toBe(true)
   })
 
@@ -371,5 +375,9 @@ describe('ApkPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: `${t.apk.closeApp} Farm #2` }))
     await waitFor(() => expect(mockApi.StopMobileDevice).toHaveBeenCalledWith('acc-2'))
+
+    fireEvent.click(screen.getByRole('button', { name: `${t.common.delete} Farm #1` }))
+    await waitFor(() => expect(mockApi.TrashAPKAccount).toHaveBeenCalledWith('acc-1'))
+    expect(mockApi.DeleteAPKAccount).not.toHaveBeenCalled()
   })
 })

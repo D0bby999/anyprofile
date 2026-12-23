@@ -49,6 +49,7 @@ type Device struct {
 	WithGMS      bool
 	IdentityJSON string
 	AppMode      bool
+	APKPackage   string
 	KeepRunning  bool
 	NoFocus      bool
 }

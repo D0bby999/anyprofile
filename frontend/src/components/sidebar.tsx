@@ -9,7 +9,7 @@ import { SiteGlyph } from './site-glyph'
 import { Icon, LogoMark, type IconName } from './icons'
 import { BuyProxiesButton } from './partner-grid'
 
-export type Page = 'profiles' | 'mobile' | 'apk' | 'proxies' | 'trash' | 'settings'
+export type Page = 'profiles' | 'mobile' | 'apk' | 'proxies' | 'media' | 'trash' | 'settings'
 export type View = 'all' | 'running' | 'attention' | `site:${string}` | `tag:${string}`
 
 const SITES_SHOWN = 8
@@ -100,6 +100,7 @@ export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCoun
           {item(t.nav.mobile, 'mobile', page === 'mobile', () => onNavigate('mobile'), mobileCount)}
           {item(t.nav.apk, 'apk', page === 'apk', () => onNavigate('apk'), apkCount)}
           {item(t.nav.proxies, 'proxy', page === 'proxies', () => onNavigate('proxies'), proxyCount)}
+          {item(t.nav.media, 'download', page === 'media', () => onNavigate('media'))}
           {item(t.nav.trash, 'trash', page === 'trash', () => onNavigate('trash'))}
         </div>
 

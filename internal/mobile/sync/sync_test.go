@@ -17,8 +17,8 @@ type fakeTarget struct {
 	keys []string
 }
 
-func (f *fakeTarget) ID() string              { return f.id }
-func (f *fakeTarget) ScreenSize() (int, int)  { return f.w, f.h }
+func (f *fakeTarget) ID() string             { return f.id }
+func (f *fakeTarget) ScreenSize() (int, int) { return f.w, f.h }
 func (f *fakeTarget) Tap(_ context.Context, x, y int) error {
 	f.mu.Lock()
 	f.taps = append(f.taps, [2]int{x, y})

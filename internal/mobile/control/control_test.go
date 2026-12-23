@@ -296,6 +296,22 @@ func TestCheckAPKABI(t *testing.T) {
 	}
 }
 
+func TestScreenFollowsDisplayRotation(t *testing.T) {
+	for _, tc := range []struct {
+		out  string
+		w, h int
+	}{
+		{"Physical size: 780x1688\n---ROT---\n1", 1688, 780},
+		{"Physical size: 1280x720\n---ROT---\n3", 720, 1280},
+		{"Physical size: 780x1688\nOverride size: 720x1280\n---ROT---\n2", 720, 1280},
+		{"Physical size: 780x1688", 780, 1688},
+	} {
+		if w, h, err := parseScreenSize(tc.out); err != nil || w != tc.w || h != tc.h {
+			t.Errorf("%q: %dx%d, %v", tc.out, w, h, err)
+		}
+	}
+}
+
 func TestParseFocusApp(t *testing.T) {
 	dump := "  mCurrentFocus=Window{12ab34 u0 com.zhiliaoapp.musically/com.ss.android.ugc.aweme.splash.SplashActivity}\n"
 	st := parseFocusApp(dump)

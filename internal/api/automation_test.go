@@ -64,4 +64,26 @@ func TestHTTPAutomationFindAndRun(t *testing.T) {
 	if code != 400 {
 		t.Fatalf("bad action status = %d, want 400", code)
 	}
+
+	var opened struct {
+		OK     bool `json:"ok"`
+		Result struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if code := do("/v1/act", map[string]any{"profile": "Kênh", "action": "open_tab", "url": "https://example.com"}, &opened); code != 200 || !opened.OK || opened.Result.ID == "" {
+		t.Fatalf("open_tab = %d %+v", code, opened)
+	}
+	var listed struct {
+		OK     bool `json:"ok"`
+		Result []struct {
+			ID string `json:"id"`
+		} `json:"result"`
+	}
+	if code := do("/v1/act", map[string]any{"profile": "Kênh", "action": "list_tabs"}, &listed); code != 200 || !listed.OK || len(listed.Result) < 2 {
+		t.Fatalf("list_tabs = %d %+v", code, listed)
+	}
+	if code := do("/v1/act", map[string]any{"profile": "Kênh", "action": "close_tab", "tab": opened.Result.ID}, nil); code != 200 {
+		t.Fatalf("close_tab = %d, want 200", code)
+	}
 }

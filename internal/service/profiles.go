@@ -391,7 +391,7 @@ func (s *Service) Purge(id string) error {
 	if err := s.Launcher.Stop(id); err != nil {
 		return err
 	}
-	if err := os.RemoveAll(s.Dirs.Profile(id)); err != nil {
+	if err := s.removeDirAsync(s.Dirs.Profile(id)); err != nil {
 		return err
 	}
 	os.Remove(filepath.Join(s.Dirs.Logs(), "browser-"+id+".log"))
@@ -402,7 +402,7 @@ func (s *Service) Purge(id string) error {
 			os.Remove(m)
 		}
 	}
-	if err := os.RemoveAll(s.Dirs.ProfileSnapshots(id)); err != nil {
+	if err := s.removeDirAsync(s.Dirs.ProfileSnapshots(id)); err != nil {
 		return err
 	}
 	if err := s.Secrets.Delete(secrets.ServiceCookieKey, id); err != nil {
