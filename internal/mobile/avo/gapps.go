@@ -29,7 +29,7 @@ import (
 )
 
 const (
-	gappsReadyStamp   = "cuttlefish-mtg-16.0-v9\n"
+	gappsReadyStamp   = "cuttlefish-mtg-16.0-v10\n"
 	cleanReadyStamp   = "cuttlefish-clean-16.0-v4\n"
 	bakedGMSMarker    = ".baked_gms"
 	metalVulkanMarker = ".metal_vulkan"
@@ -713,7 +713,7 @@ func (d *Driver) PrepareCleanBase(ctx context.Context, rt Runtime) (string, erro
 
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
 	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
-	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; cmd wifi set-wifi-enabled enabled; sync")
+	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; settings put secure immersive_mode_confirmations confirmed; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)
 	tcancel()
@@ -881,9 +881,15 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 	if _, err := p.adb.Shell(ctx, "test -f /product/priv-app/Phonesky/Phonesky.apk"); err != nil {
 		return "", errors.New("Phonesky.apk missing after booting super-gms.img")
 	}
+	for _, pkg := range []string{"com.android.vending", "com.google.android.gms", "com.google.android.gsf"} {
+		out, err := p.adb.Shell(ctx, "pm path "+pkg)
+		if err != nil || !strings.Contains(out, "package:") {
+			return "", fmt.Errorf("GMS package %s failed to load on super-gms.img (MindTheGapps SDK mismatch): %w", pkg, err)
+		}
+	}
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
 	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
-	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; cmd wifi set-wifi-enabled enabled; sync")
+	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; settings put secure immersive_mode_confirmations confirmed; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)
 	tcancel()

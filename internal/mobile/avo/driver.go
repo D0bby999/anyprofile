@@ -537,6 +537,7 @@ func activateGPULayerProps(ctx context.Context, a adb.Client) {
 }
 
 const virtWifiScript = `settings put global captive_portal_mode 0
+settings put secure immersive_mode_confirmations confirmed
 cmd wifi set-wifi-enabled enabled
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   cmd wifi status 2>/dev/null | grep -q "Wifi is connected" && break
