@@ -68,7 +68,7 @@ print(s.find(Target(text="Chờ lấy hàng")))
 
 | Nhóm | Hành động |
 |---|---|
-| Browser | `navigate`/`goto`, `find`, `click`, `type`, `read`, `press`, `scroll`, `wait`, `screenshot`, `upload`, `network`, `body`, `hover`, `double_click`, `right_click`, `drag` |
+| Browser | `list_tabs`/`tabs`, `open_tab`, `close_tab`, `navigate`/`goto`, `find`, `click`, `type`, `read`, `press`, `scroll`, `wait`, `screenshot`, `upload`, `network`, `body`, `hover`, `double_click`, `right_click`, `drag` |
 | Mobile | `find`, `tap`, `tap_text`, `type`, `key`, `swipe`, `long_press`, `drag`, `launch`, `open_url`, `screenshot`, `pull` |
 
 Mọi hành động nhận `target` (xem `docs/mcp.md`); `click`/`tap`/`type` cũng nhận `ref`.
@@ -84,19 +84,22 @@ Không cần `sleep`: target được chờ tới 5 giây, phải ổn định v
 {"error":{"code":"target_not_found","message":"no element matches text \"Lưu\" after 5s"}}
 ```
 
-## Session (khoá profile/device)
+## Session (tách tab trên profile / khoá device)
 
 ```sh
-curl -s -H "$AUTH" -H 'Content-Type: application/json'   -d '{"profile":"Shop VN 01","ttlSeconds":60}' $API/v1/sessions
-# {"id":"s_…","key":"profile:…","expiresAt":"…"}
+curl -s -H "$AUTH" -H 'Content-Type: application/json' -d '{"profile":"Shop VN 01","ttlSeconds":60}' $API/v1/sessions
+# {"id":"s_…","key":"profile:…","tab":"T1234567","expiresAt":"…"}
 
 curl -s -X POST -H "$AUTH" $API/v1/sessions/s_…/heartbeat
 curl -s -X DELETE -H "$AUTH" $API/v1/sessions/s_…
 ```
 
-Gửi `"session":"s_…"` trong `/v1/act` hoặc `/v1/run` để giữ khoá. Session thứ hai cho cùng profile nhận
-`409 profile_busy` kèm id đang giữ. Không gửi `session` thì API vẫn chạy như trước (tương thích ngược), nhưng
-hai script có thể giành tab — nên dùng session khi chạy song song.
+- **Profile trình duyệt:** nhiều session HTTP và MCP có thể cùng mở chung một profile trên **các tab tách biệt**.
+  `POST /v1/sessions` cấp riêng một tab chưa có ai giữ (hoặc mở tab trống mới nếu các tab cũ đều đang bận) và trả
+  `"tab"` khi trình duyệt đang mở. Gửi `"session":"s_…"` trong `/v1/act` hoặc `/v1/run` để luôn chạy trên tab riêng
+  của session đó; đụng vào tab của session khác trả `409 tab_busy`. Gọi `/v1/act` không kèm `session` vẫn dùng được
+  trên tab chưa bị giữ (riêng `navigate`/`goto` tự mở tab mới nếu mọi tab hiện tại đều đang có session giữ).
+- **Thiết bị mobile (`device`):** vẫn khoá độc quyền toàn thiết bị; session thứ hai nhận `409 device_busy`.
 
 ## Ghi lại thành flow
 

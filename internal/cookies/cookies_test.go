@@ -99,3 +99,36 @@ func TestTopDomains(t *testing.T) {
 		t.Fatalf("top = %v", got)
 	}
 }
+
+func TestExportNetscapeRoundTrip(t *testing.T) {
+	cs := []Cookie{
+		{Name: "SID", Value: "abc123", Domain: ".youtube.com", Path: "/", Secure: true, HTTPOnly: true, Expires: 4102444800},
+		{Name: "PREF", Value: "tz=Asia.Ho_Chi_Minh", Domain: "www.youtube.com", Path: "", Secure: false, HTTPOnly: false, Expires: 0},
+		{Name: "bad\tname", Value: "x", Domain: ".youtube.com", Path: "/"},
+		{Name: "badval", Value: "a\nb", Domain: ".youtube.com", Path: "/"},
+	}
+	raw := ExportNetscape(cs)
+	text := string(raw)
+	if !strings.HasPrefix(text, "# Netscape HTTP Cookie File\n") {
+		t.Fatalf("missing header: %q", text)
+	}
+	if !strings.Contains(text, "#HttpOnly_.youtube.com\tTRUE\t/\tTRUE\t4102444800\tSID\tabc123\n") {
+		t.Fatalf("unexpected HttpOnly line: %s", text)
+	}
+	if !strings.Contains(text, "www.youtube.com\tFALSE\t/\tFALSE\t0\tPREF\ttz=Asia.Ho_Chi_Minh\n") {
+		t.Fatalf("unexpected session line: %s", text)
+	}
+	if strings.Contains(text, "bad") {
+		t.Fatalf("control-char cookies should be skipped: %s", text)
+	}
+	again, skipped, err := Parse(raw)
+	if err != nil || skipped != 0 || len(again) != 2 {
+		t.Fatalf("re-parse = %d %d %v", len(again), skipped, err)
+	}
+	if again[0].Name != "SID" || !again[0].HTTPOnly || !again[0].Secure || again[0].Domain != ".youtube.com" {
+		t.Fatalf("again[0] = %+v", again[0])
+	}
+	if again[1].Name != "PREF" || again[1].HTTPOnly || again[1].Expires != 0 || again[1].Path != "/" {
+		t.Fatalf("again[1] = %+v", again[1])
+	}
+}

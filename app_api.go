@@ -124,6 +124,28 @@ func (b apiBackend) Show(id string) error {
 	return nil
 }
 
+func (b apiBackend) DownloadMedia(ctx context.Context, in api.MediaDownloadIn) (api.MediaDownloadOut, error) {
+	res, err := b.svc.DownloadMedia(ctx, service.MediaDownloadRequest{
+		URL:      in.URL,
+		Profile:  in.Profile,
+		OutDir:   in.OutDir,
+		Format:   in.Format,
+		Playlist: in.Playlist,
+	})
+	if err != nil {
+		return api.MediaDownloadOut{}, err
+	}
+	return api.MediaDownloadOut{
+		Files:       res.Files,
+		OutDir:      res.OutDir,
+		Title:       res.Title,
+		Extractor:   res.Extractor,
+		UsedProfile: res.UsedProfile,
+		UsedCookies: res.UsedCookies,
+		UsedProxy:   res.UsedProxy,
+	}, nil
+}
+
 type apiMobile struct{ svc *service.Service }
 
 func (m apiMobile) MobileDevices() ([]api.MobileDevice, error) {
@@ -595,6 +617,7 @@ func (a *App) restartAPI() {
 	srv := api.New(apiBackend{a.svc}, a.svc.Log, set.Port, tok)
 	srv.Agent = a.agent
 	srv.App = apiBackend{a.svc}
+	srv.Media = apiBackend{a.svc}
 	srv.AgentManage = set.AgentManage
 	srv.Uploads, srv.Recipes = a.svc.Dirs.Uploads(), a.svc.Dirs.Recipes()
 	srv.ProRecipes = pro.Recipes(a.svc.Dirs.Pro())
@@ -753,4 +776,12 @@ func revealFolder(dir string) error {
 		return nil
 	}
 	return exec.Command("open", dir).Run()
+}
+
+func revealFile(path string) error {
+	if goruntime.GOOS == "windows" {
+		exec.Command("explorer", "/select,"+path).Run()
+		return nil
+	}
+	return exec.Command("open", "-R", path).Run()
 }

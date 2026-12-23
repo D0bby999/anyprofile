@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 
 	"github.com/D0bby999/anyprofile/internal/apperr"
@@ -783,4 +784,45 @@ func (a *App) InstallUpdate() error {
 
 func (a *App) CopyDiagnostics() error {
 	return a.must(func() error { return runtime.ClipboardSetText(a.ctx, a.svc.Diagnostics(a.ctx)) })
+}
+
+func (a *App) MediaToolStatus() (service.MediaToolStatus, error) {
+	if err := a.ready(); err != nil {
+		return service.MediaToolStatus{}, err
+	}
+	return a.svc.MediaToolStatus(), nil
+}
+
+func (a *App) InstallMediaTool() (service.MediaToolStatus, error) {
+	if err := a.ready(); err != nil {
+		return service.MediaToolStatus{}, err
+	}
+	return a.svc.InstallMediaTool(a.ctx)
+}
+
+func (a *App) DownloadMedia(req service.MediaDownloadRequest) (service.MediaDownloadResult, error) {
+	if err := a.ready(); err != nil {
+		return service.MediaDownloadResult{}, err
+	}
+	return a.svc.DownloadMedia(a.ctx, req)
+}
+
+func (a *App) ChooseMediaDir() (string, error) {
+	if err := a.ready(); err != nil {
+		return "", err
+	}
+	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "Choose download folder"})
+}
+
+func (a *App) RevealPath(path string) error {
+	return a.must(func() error {
+		st, err := os.Stat(path)
+		if err != nil {
+			return err
+		}
+		if st.IsDir() {
+			return revealFolder(path)
+		}
+		return revealFile(path)
+	})
 }

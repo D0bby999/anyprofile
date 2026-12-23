@@ -202,6 +202,41 @@ func Export(cs []Cookie) ([]byte, error) {
 	return json.MarshalIndent(out, "", "  ")
 }
 
+func ExportNetscape(cs []Cookie) []byte {
+	var sb strings.Builder
+	sb.WriteString("# Netscape HTTP Cookie File\n")
+	for _, c := range cs {
+		if c.Name == "" || c.Domain == "" {
+			continue
+		}
+		path := c.Path
+		if path == "" {
+			path = "/"
+		}
+		if strings.ContainsAny(c.Domain+path+c.Name+c.Value, "\r\n\t") {
+			continue
+		}
+		prefix := ""
+		if c.HTTPOnly {
+			prefix = "#HttpOnly_"
+		}
+		sub := "FALSE"
+		if strings.HasPrefix(c.Domain, ".") {
+			sub = "TRUE"
+		}
+		sec := "FALSE"
+		if c.Secure {
+			sec = "TRUE"
+		}
+		var exp int64
+		if c.Expires > 0 && !math.IsNaN(c.Expires) && !math.IsInf(c.Expires, 0) {
+			exp = int64(c.Expires)
+		}
+		fmt.Fprintf(&sb, "%s%s\t%s\t%s\t%s\t%d\t%s\t%s\n", prefix, c.Domain, sub, path, sec, exp, c.Name, c.Value)
+	}
+	return []byte(sb.String())
+}
+
 func TopDomains(cs []Cookie, n int) []string {
 	count := map[string]int{}
 	for _, c := range cs {

@@ -223,6 +223,7 @@ Commands:
   type <target> <ref> <text> [--clear] [--submit] [--diff]
   extract <profile> <css> [--attrs href,src]
   shot <target> [--annotate] [-o out.jpg]
+  download <url> [--profile <p>] [--out <dir>] [--format best|mp4|audio|<sel>] [--playlist]
   rotate <dev:id|apk:name> [landscape|portrait|toggle]
   afk <dev:id> [--hide] [--mode normal|eco|afk]
   flow list | run <name> --on <t1,t2> | delete <name>
@@ -403,6 +404,32 @@ func dispatch(c *client, cmd string, args []string) error {
 		default:
 			return c.callTool("screenshot", map[string]any{"profile": id, "annotate": ann}, out)
 		}
+	case "download":
+		if len(args) < 1 {
+			return errors.New("usage: download <url> [--profile <p>] [--out <dir>] [--format best|mp4|audio|<sel>] [--playlist]")
+		}
+		m := map[string]any{"url": args[0]}
+		rest := args[1:]
+		if p := flagValue(rest, "--profile"); p != "" {
+			m["profile"] = p
+		} else if p := flagValue(rest, "-p"); p != "" {
+			m["profile"] = p
+		}
+		if o := flagValue(rest, "--out"); o != "" {
+			m["out_dir"] = o
+		} else if o := flagValue(rest, "-o"); o != "" {
+			m["out_dir"] = o
+		}
+		if f := flagValue(rest, "--format"); f != "" {
+			m["format"] = f
+		} else if f := flagValue(rest, "-f"); f != "" {
+			m["format"] = f
+		}
+		if hasFlag(rest, "--playlist") {
+			m["playlist"] = true
+		}
+		c.http.Timeout = 10 * time.Minute
+		return c.callTool("download_media", m, "")
 	case "rotate":
 		if len(args) < 1 {
 			return errors.New("usage: rotate <dev:id|apk:name> [landscape|portrait|toggle]")
