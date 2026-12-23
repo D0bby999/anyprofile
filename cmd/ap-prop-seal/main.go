@@ -17,9 +17,18 @@ var sealTargets = map[string]string{
 	"ro.boot.verifiedbootstate":   "green",
 	"ro.boot.vbmeta.device_state": "locked",
 	"ro.boot.flash.locked":        "1",
+	"ro.boot.veritymode":          "enforcing",
+	"ro.boot.selinux":             "enforcing",
+	"ro.boot.warranty_bit":        "0",
+	"ro.warranty_bit":             "0",
+	"ro.oem_unlock_supported":     "0",
+	"sys.oem_unlock_allowed":      "0",
 	"ro.boot.serialconsole":       "0",
-	// Do not seal ro.debuggable=0: adbd forces interactive RSA auth prompts when ro.debuggable=0.
-	"ro.oem_unlock_supported": "0",
+	"init.svc.console":            "stopped",
+	"ro.build.tags":               "release-keys",
+	"ro.boot.qemu":                "0",
+	"ro.kernel.qemu":              "0",
+	// Do not seal ro.debuggable/ro.adb.secure (breaks keyless adbd) or ro.hardware/ro.product.board (breaks A12 init/RanchuHwc).
 }
 
 func main() {

@@ -58,6 +58,11 @@ type proc struct {
 	ipc            *viewIPC
 	paused         bool
 	exited         chan struct{}
+	sharedDir      string
+	sharedMounted  bool
+	clip           *clipboardSync
+	camFeeds       map[uint32]*cameraFeeder
+	gpsRoute       *gpsRouteRunner
 }
 
 // Driver implements mobile.Driver on macOS using avo-vmm + gfxstream (Metal)
@@ -85,10 +90,12 @@ type Driver struct {
 	orientations  map[string]viewOrientation
 	orientModes   map[string]string // "auto" (default), "portrait", "landscape"
 	windowsHidden bool
-	badges        map[string]ViewBadge
-	syncRoles     map[string]syncRoleState
-	onMasterInput func(deviceID string, ev ViewInputEvent)
-	onViewState   func(deviceID, ev string, landscape bool)
+	badges           map[string]ViewBadge
+	syncRoles        map[string]syncRoleState
+	onMasterInput    func(deviceID string, ev ViewInputEvent)
+	onViewState      func(deviceID, ev string, landscape bool)
+	onGuestClipboard func(deviceID, text string)
+	clipSyncHost     bool
 }
 
 type viewOrientation struct {
@@ -110,6 +117,7 @@ func New(qemuRuntime, devicesDir string, log *slog.Logger) *Driver {
 		views:        make(map[string]vm.WindowState),
 		metrics:      make(map[string]mobile.Metrics),
 		focusAudio:   true,
+		clipSyncHost: true,
 		perfMode:     "normal",
 		userMuted:    make(map[string]bool),
 		keepRunning:  make(map[string]bool),
@@ -146,6 +154,10 @@ func (d *Driver) dir(dev mobile.Device) string {
 
 func (d *Driver) instDir(dev mobile.Device) string {
 	return filepath.Join(d.dir(dev), "inst")
+}
+
+func (d *Driver) sharedDir(dev mobile.Device) string {
+	return filepath.Join(d.dir(dev), "shared")
 }
 
 func runtimeDirFor(id string) string {
@@ -335,6 +347,8 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 		c, cancel := context.WithTimeout(bgCtx, 12*time.Second)
 		_, _ = p.adb.Shell(c, virtWifiScript)
 		cancel()
+		d.mountSharedDir(bgCtx, dev.ID, p)
+		d.startClipboardSync(dev.ID, p)
 		if o.Lat != nil && o.Lon != nil && vm.ValidCoords(*o.Lat, *o.Lon) {
 			jLat, jLon := vm.JitterCoords(dev.ID, *o.Lat, *o.Lon)
 			_, _ = sendControl(bgCtx, p.ctrlSock, fmt.Sprintf("location %.6f %.6f", jLat, jLon))
@@ -582,6 +596,12 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 	if mem <= 0 {
 		mem = 4096
 	}
+	sharedDir, err := ensureSharedDir(d.dir(dev), d.sharedDir(dev))
+	if err != nil {
+		netw.Close()
+		_ = os.RemoveAll(rtDir)
+		return nil, fmt.Errorf("prepare shared dir: %w", err)
+	}
 	args := []string{
 		"cuttlefish", rt.ImageDir,
 		"--instance", instDir,
@@ -594,6 +614,13 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 		"--net-mac", mac,
 		"--cameras", "back,front",
 		"--no-microphone",
+	}
+	if os.Getenv("ANYPROFILE_AVO_DISABLE_SHARED_DIR") != "1" &&
+		vmmSupportsSharedDir(rt.VMM) {
+		args = append(args, "--shared-dir", sharedDir)
+	}
+	if os.Getenv("ANYPROFILE_AVO_DISABLE_HW_CODEC") != "1" && vmmSupportsHWCodec(rt.VMM) {
+		args = append(args, "--hw-codec")
 	}
 	switch strings.TrimSpace(os.Getenv("ANYPROFILE_AVO_GPU_MODE")) {
 	case "2d":
@@ -674,6 +701,8 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 		skipAutoTrim:   true,
 		ctrlSock:       ctrlSock,
 		exited:         exited,
+		sharedDir:      sharedDir,
+		camFeeds:       make(map[uint32]*cameraFeeder),
 	}
 
 	wctx, cancel := context.WithTimeout(ctx, timeout)
@@ -778,6 +807,7 @@ func (d *Driver) Stop(ctx context.Context, dev mobile.Device) error {
 }
 
 func (d *Driver) shutdownProc(ctx context.Context, p *proc) error {
+	d.stopAuxServices(p)
 	if !p.skipAutoTrim && p.instDir != "" && ctx.Err() == nil &&
 		(time.Since(p.startedAt) >= autoTrimMinAge || instDiskBytes(p.instDir)-p.startDiskBytes >= autoTrimMinGrowth) {
 		tctx, tcancel := context.WithTimeout(ctx, 20*time.Second)
@@ -826,7 +856,14 @@ func (d *Driver) Pause(id string) error {
 	}
 	d.mu.Lock()
 	p.paused = true
+	clip, route := p.clip, p.gpsRoute
 	d.mu.Unlock()
+	if clip != nil {
+		clip.SetPaused(true)
+	}
+	if route != nil {
+		route.SetPaused(true)
+	}
 	return nil
 }
 
@@ -841,8 +878,15 @@ func (d *Driver) Resume(id string) error {
 	}
 	d.mu.Lock()
 	p.paused = false
+	clip, route := p.clip, p.gpsRoute
 	d.mu.Unlock()
 	p.adb.Connect(context.Background())
+	if clip != nil {
+		clip.SetPaused(false)
+	}
+	if route != nil {
+		route.SetPaused(false)
+	}
 	return nil
 }
 
@@ -1025,6 +1069,7 @@ func (d *Driver) Adopt(ctx context.Context, dev mobile.Device, l mobile.Launch, 
 		close(exited)
 	}()
 	instDir := d.instDir(dev)
+	sharedDir, _ := ensureSharedDir(d.dir(dev), d.sharedDir(dev))
 	p := &proc{
 		pid:            l.PID,
 		started:        l.PIDStartTime,
@@ -1038,11 +1083,17 @@ func (d *Driver) Adopt(ctx context.Context, dev mobile.Device, l mobile.Launch, 
 		startDiskBytes: instDiskBytes(instDir),
 		ctrlSock:       ctrlSock,
 		exited:         exited,
+		sharedDir:      sharedDir,
+		camFeeds:       make(map[uint32]*cameraFeeder),
 	}
 	p.adb.Connect(ctx)
 	d.mu.Lock()
 	d.procs[dev.ID] = p
 	d.mu.Unlock()
+	go func() {
+		d.mountSharedDir(context.Background(), dev.ID, p)
+		d.startClipboardSync(dev.ID, p)
+	}()
 	return mobile.Run{
 		Launch: mobile.Launch{PID: l.PID, PIDStartTime: l.PIDStartTime, ADBPort: bridge.Port},
 		Done:   exited,
