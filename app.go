@@ -39,6 +39,7 @@ type App struct {
 	fury            *fury.Fury
 	startErr        error
 	api             apiState
+	quitting        atomic.Bool
 	shutdownOnce    sync.Once
 	agent           *agent.Hub
 	backupMu        sync.Mutex
@@ -277,16 +278,25 @@ var quitText = map[string]struct{ Title, Message, Confirm, Cancel string }{
 }
 
 func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	if !a.quitting.CompareAndSwap(false, true) {
+		return true
+	}
 	defer func() {
-		if !prevent {
-			launcher.PassFocus()
-			if goruntime.GOOS == "darwin" {
-				stopTray()
-				if a.ctx != nil {
-					runtime.Hide(a.ctx)
-				}
-				time.AfterFunc(40*time.Millisecond, wakeTrayRunLoop)
-				time.AfterFunc(200*time.Millisecond, wakeTrayRunLoop)
+		if prevent {
+			a.quitting.Store(false)
+			return
+		}
+		launcher.PassFocus()
+		a.shutdown(ctx)
+		if goruntime.GOOS == "darwin" {
+			if a.ctx != nil {
+				runtime.Hide(a.ctx)
+			}
+			time.AfterFunc(40*time.Millisecond, wakeTrayRunLoop)
+			time.AfterFunc(200*time.Millisecond, wakeTrayRunLoop)
+			if !a.smokeMode {
+				// Failsafe if AppKit swallows [NSApp stop:] while unwinding a menu/modal/Dock quit.
+				time.AfterFunc(800*time.Millisecond, func() { os.Exit(0) })
 			}
 		}
 	}()
@@ -316,11 +326,6 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	if err != nil || choice != q.Confirm {
 		return true
 	}
-	if a.svc.Launcher != nil {
-		a.svc.Launcher.StopAll()
-	}
-	a.svc.ShutdownMobileRuntimeHooks()
-	a.svc.StopAllMobile(ctx)
 	return false
 }
 

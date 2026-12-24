@@ -24,7 +24,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/engine"
 )
 
-var Current = "2.0.0"
+var Current = "2.0.1"
 
 var ManifestURL = "https://github.com/D0bby999/anyprofile/releases/latest/download/latest.json"
 

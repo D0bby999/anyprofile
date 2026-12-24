@@ -265,6 +265,11 @@ func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 					s.cancelAPKIdleStop()
 				}
 			case "window-closed":
+				go func(id string) {
+					syncCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					defer cancel()
+					s.autoSyncAPKFromDevice(syncCtx, id)
+				}(devID)
 				if hostID, ok := s.apkHostID(""); ok && hostID == devID {
 					if cfg := s.APKHostConfig(); !cfg.KeepRunning && s.MobilePerfMode() != "afk" {
 						s.scheduleAPKIdleStop(devID)
@@ -277,6 +282,9 @@ func (s *Service) InitMobileRuntimeHooks(ctx context.Context) {
 				s.SetMobileKeepAlive(devID, false)
 				s.setMobileAFKBackground(devID, false)
 				go func() {
+					syncCtx, syncCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+					s.autoSyncAPKFromDevice(syncCtx, devID)
+					syncCancel()
 					stopCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 					defer cancel()
 					if err := s.StopMobileDevice(stopCtx, devID); err == mobile.ErrBusy {

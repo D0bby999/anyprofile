@@ -3,6 +3,14 @@
 The notes of each release tag are shown in the app's update prompt; this file
 keeps them together.
 
+## 2.0.1 (2026-12-24)
+
+- Added **AnyHome** (`com.anyprofile.home`), a lightweight 20 KB Android 12 home launcher embedded in AnyMobile: removes the AOSP Search bar, surfaces Google Play Store and Aurora Store first, automatically shows newly installed apps on the main home screen, and routes Play Store directly to Google Sign-In when signed out (skipping the first-launch "Cancel updates" screen) while keeping Launcher3 enabled for Android 12 Gestures and Recents.
+- Eliminated AnyMobile first-boot home flash and window size jump by baking home layout state into shared base disks, holding the viewport until first-time home setup completes, and aligning initial Expose slot height with the Metal viewer cap.
+- Fixed foreground apps (TikTok, Play Store, games) exiting unexpectedly to the Home screen (`ChimeraModuleLdr` SIGKILL): `PrepareGMSBase` now warms `GmsCore`/`Phonesky` and `app_chimera/current_config.fb` online over `VirtWifi` before scrubbing device identity, and `applyCloneReinit` preserves `app_chimera` instead of wiping GMS data.
+- Improved dynamic APK window sizing: a single open APK window now fills the centered work area instead of staying small, scales down into a clean grid only when 2+ windows are open, and automatically expands remaining windows when others close.
+- Improved APK update UX and multi-account performance: added one-click headless Store/in-app update flow with automatic Android Lite sync, extended bloat trimming to cloned APK accounts, and disabled guest blur/animations/bg-dexopt in automation and APK modes.
+
 ## 2.0.0 (2026-12-23)
 
 - Added built-in Media Downloader across the desktop app (**Media** tab), MCP (`download_media`), and CLI (`anyprofile-cli download <url>`) supporting YouTube, Shorts, TikTok, Instagram, X, Vimeo, and 1,000+ `yt-dlp` sites.

@@ -86,6 +86,17 @@ export function ApkDrawer({
     }
   }
 
+  const openInStore = async () => {
+    try {
+      await Api.OpenAPKStore(service.APKStoreRequest.createFrom({
+        query: app.package,
+        proxyId: app.proxyId || '',
+      }))
+    } catch (e) {
+      toast.error(errorText(e))
+    }
+  }
+
   const upgradeFromFile = async () => {
     const pkg = app.package
     const label = app.label
@@ -302,7 +313,11 @@ export function ApkDrawer({
                 onClick={() => { void upgrade('') }}
               >
                 <Icon name="refresh" className={upgrading ? 'icon sm spin' : 'icon sm'} />
-                {upgrading ? t.apk.updating : t.apk.updateNow(updateInfo.latestVersion || String(updateInfo.latestCode))}
+                {upgrading
+                  ? t.apk.updating
+                  : updateInfo.source === 'device'
+                    ? t.apk.syncFromDevice(updateInfo.latestVersion || String(updateInfo.latestCode))
+                    : t.apk.updateNow(updateInfo.latestVersion || String(updateInfo.latestCode))}
               </button>
             ) : updateInfo?.source === 'direct' ? (
               <button
@@ -337,6 +352,19 @@ export function ApkDrawer({
               {t.apk.updateFromFile}
             </button>
           </div>
+          {updateInfo?.updateAvailable && updateInfo.source === 'play' && updateInfo.latestVersion && (
+            <span className="dfacts">
+              {t.apk.playUpdateNote(updateInfo.latestVersion)}{' '}
+              <button
+                type="button"
+                className="btn xs ghost"
+                disabled={!canUse || working || upgrading}
+                onClick={() => { void openInStore() }}
+              >
+                {t.apk.openStoreBtn}
+              </button>
+            </span>
+          )}
           {updateInfo && !updateInfo.updateAvailable && updateInfo.source !== 'direct' && (
             <span className="dfacts">
               {updateInfo.source === 'unavailable'

@@ -264,6 +264,8 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 	}
 	phase("boot")
 	dev.NoFocus = o.NoFocus
+	// Hold opening the window until AnyHome is installed on first boot so users never see Launcher3/Search flash.
+	needsHomeSetup := dev.APKPackage == "" && !homeLayoutReady(inst)
 	onReady := func(p *proc) {
 		d.mu.Lock()
 		d.procs[dev.ID] = p
@@ -271,7 +273,7 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 		if dev.IdentityJSON != "" {
 			d.applySIM(ctx, dev, o, p)
 		}
-		if !o.Headless {
+		if !o.Headless && !needsHomeSetup {
 			// Open the Metal viewport immediately (~1s) so users see Android booting live like MuMu.
 			d.showOn(ctx, dev, p)
 		}
@@ -321,6 +323,9 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 
 func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.StartOptions, p *proc, instDir string) {
 	layersReady := p.rt.LayersDir != "" && instDir != "" && exists(filepath.Join(instDir, ".gpu_layers_ready"))
+	if dev.APKPackage == "" && !homeLayoutReady(instDir) {
+		configureLauncherHome(ctx, p.adb, instDir, d.log)
+	}
 	runSlow := func() {
 		select {
 		case <-p.exited:
@@ -331,9 +336,6 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 		if !layersReady {
 			ensureGPULayers(bgCtx, p.rt, p.adb, instDir, d.log)
 		}
-		if dev.APKPackage == "" && !homeLayoutReady(instDir) {
-			configureLauncherHome(bgCtx, p.adb, instDir, d.log)
-		}
 		applyCloneReinit(bgCtx, p.adb, instDir, d.log)
 		if dev.APKPackage == "" {
 			if exists(filepath.Join(instDir, ".auto_install_apk")) {
@@ -343,7 +345,10 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 					}
 				}()
 			}
-			startHomePinWatcher(bgCtx, p.adb, d.log)
+			// AnyHome listens to LauncherApps.Callback directly; only run the Launcher3 DB watcher as fallback.
+			if len(anyHomeAPK) == 0 || !homeLayoutReady(instDir) {
+				startHomePinWatcher(bgCtx, p.adb, d.log)
+			}
 		}
 		c, cancel := context.WithTimeout(bgCtx, 12*time.Second)
 		_, _ = p.adb.Shell(c, virtWifiScript)
@@ -374,6 +379,11 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 	fmt.Fprintf(&batch, "settings put global window_animation_scale %s\nsettings put global transition_animation_scale %s\nsettings put global animator_duration_scale %s\nsettings put system screen_off_timeout %s\nsvc power stayon %s\n", anim, anim, anim, timeout, stayon)
 	if dev.Preset == "afk" {
 		batch.WriteString("dumpsys deviceidle unforce >/dev/null 2>&1 || true\n")
+	}
+	if dev.Preset == "automation" || dev.Preset == "afk" || dev.APKPackage != "" {
+		batch.WriteString("setprop persist.sys.sf.disable_blurs 1 >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop persist.logd.size 64K >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop pm.dexopt.bg-dexopt skip >/dev/null 2>&1 || true\n")
 	}
 	if layersReady {
 		batch.WriteString(gpuLayerPropsScript)

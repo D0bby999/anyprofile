@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -105,6 +106,7 @@ func (s *Service) popularAppsForRegion(region string) []APKStoreApp {
 
 var (
 	apkPlaySearchURL      = "https://play.google.com/store/search"
+	apkPlayDetailsURL     = "https://play.google.com/store/apps/details"
 	aptoideMetaBaseURL    = "https://ws75.aptoide.com/api/7/app/getMeta"
 	fdroidAPIBaseURL      = "https://f-droid.org/api/v1/packages"
 	fdroidRepoBaseURL     = "https://f-droid.org/repo"
@@ -118,6 +120,14 @@ var (
 	apkSearchCache   = map[string]apkSearchCacheEntry{}
 	playDetailsIDRe  = regexp.MustCompile(`details\?id=([A-Za-z][A-Za-z0-9_.]+)`)
 	playDS4Re        = regexp.MustCompile(`AF_initDataCallback\(\{key:\s*'ds:4',\s*hash:\s*'[^']+',\s*data:([\s\S]*?),\s*sideChannel:`)
+	playDS5Re        = regexp.MustCompile(`AF_initDataCallback\(\{key:\s*'ds:5',\s*hash:\s*'[^']+',\s*data:([\s\S]*?),\s*sideChannel:`)
+	playVerNameRe    = regexp.MustCompile(`\[\[\["(\d+\.\d+(?:\.\d+)*[^"]*)"\]\]`)
+	dumpsysVerCodeRe = regexp.MustCompile(`versionCode=(\d+)`)
+	dumpsysVerNameRe = regexp.MustCompile(`versionName=([^\s]+)`)
+	uiNodeRe         = regexp.MustCompile(`<node\b[^>]*>`)
+	uiBoundsRe       = regexp.MustCompile(`bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"`)
+	uiTextRe         = regexp.MustCompile(`text="([^"]*)"`)
+	uiDescRe         = regexp.MustCompile(`content-desc="([^"]*)"`)
 )
 
 type apkSearchCacheEntry struct {
@@ -166,6 +176,7 @@ type APKImportInput struct {
 
 var ignoredStorePackages = map[string]bool{
 	auroraStorePkg:                    true,
+	"com.anyprofile.home":             true,
 	"com.android.vending":             true,
 	"com.google.android.gms":          true,
 	"com.google.android.gsf":          true,
@@ -812,6 +823,7 @@ type APKUpdateCheck struct {
 	LatestCode      int64  `json:"latestCode"`
 	UpdateAvailable bool   `json:"updateAvailable"`
 	Source          string `json:"source"`
+	SourceDeviceID  string `json:"sourceDeviceId,omitempty"`
 }
 
 func (s *Service) CheckAPKUpdate(ctx context.Context, pkg string) (APKUpdateCheck, error) {
@@ -826,12 +838,25 @@ func (s *Service) CheckAPKUpdate(ctx context.Context, pkg string) (APKUpdateChec
 	if err != nil {
 		return APKUpdateCheck{}, err
 	}
+	curCode := int64(rec.VersionCode)
 	out := APKUpdateCheck{
 		Package:        rec.Package,
 		CurrentVersion: rec.VersionName,
-		CurrentCode:    int64(rec.VersionCode),
+		CurrentCode:    curCode,
 		Source:         "unavailable",
 	}
+
+	// Direction 1: if the user already updated the app inside any running Android VM,
+	// surface it immediately so one click syncs it to Android Lite (APK host) + accounts.
+	if devID, verName, verCode, ok := s.findNewerInstalledDevice(ctx, rec); ok {
+		out.LatestVersion = verName
+		out.LatestCode = verCode
+		out.UpdateAvailable = true
+		out.Source = "device"
+		out.SourceDeviceID = devID
+		return out, nil
+	}
+
 	client, err := s.apkHTTPClient(rec.ProxyID, 15*time.Second)
 	if err != nil {
 		return out, err
@@ -847,11 +872,23 @@ func (s *Service) CheckAPKUpdate(ctx context.Context, pkg string) (APKUpdateChec
 	} else if direct, ok := directOfficialAPKURLs[pkg]; ok && isHTTPSURL(direct) {
 		out.Source = "direct"
 	}
-	curCode := int64(rec.VersionCode)
 	if out.LatestCode > 0 && out.LatestCode > curCode {
 		out.UpdateAvailable = true
-	} else if out.LatestVersion != "" && out.LatestVersion != rec.VersionName && (out.LatestCode == 0 || out.LatestCode >= curCode) {
+	} else if out.LatestVersion != "" && compareVersionNames(out.LatestVersion, rec.VersionName) > 0 && (out.LatestCode == 0 || out.LatestCode >= curCode) {
 		out.UpdateAvailable = true
+	}
+
+	// Cross-check Google Play when direct stores appear stale or missing: Aptoide often lags Play by days.
+	if !out.UpdateAvailable && out.Source != "direct" {
+		if playVer, ok := s.fetchGooglePlayAPKVersion(ctx, client, pkg); ok {
+			if compareVersionNames(playVer, rec.VersionName) > 0 &&
+				(out.LatestVersion == "" || compareVersionNames(playVer, out.LatestVersion) > 0) {
+				out.LatestVersion = playVer
+				out.LatestCode = 0
+				out.UpdateAvailable = true
+				out.Source = "play"
+			}
+		}
 	}
 	return out, nil
 }
@@ -870,7 +907,12 @@ func (s *Service) UpgradeAPK(ctx context.Context, pkg, filePath string) (store.M
 	}
 	if fp := strings.TrimSpace(filePath); fp != "" {
 		s.emitAPKProgress(pkg, "installing", 0, 0)
-		return s.installAPKUpgrade(ctx, existing, fp, true)
+		return s.installAPKUpgrade(ctx, existing, fp, true, "")
+	}
+
+	// If a running device already has a newer in-app update, sync it directly to Android Lite + all accounts.
+	if devID, _, _, ok := s.findNewerInstalledDevice(ctx, existing); ok {
+		return s.syncAPKFromDevice(ctx, existing, devID)
 	}
 
 	s.emitAPKProgress(pkg, "resolving", 0, 0)
@@ -878,9 +920,26 @@ func (s *Service) UpgradeAPK(ctx context.Context, pkg, filePath string) (store.M
 	if err != nil {
 		return store.MobileAPK{}, err
 	}
-	parts, err := s.resolveStoreAPKParts(ctx, metaClient, pkg)
-	if err != nil {
-		return store.MobileAPK{}, err
+	// Only download from direct mirrors (Aptoide/F-Droid) when they actually have a newer version;
+	// otherwise fall back to headless Aurora Store auto-update (which pulls directly from Google Play).
+	useDirect := false
+	if _, ok := directOfficialAPKURLs[pkg]; ok {
+		useDirect = true
+	} else if verName, verCode, ok := s.fetchAptoideAPKVersion(ctx, metaClient, pkg); ok {
+		if verCode > int64(existing.VersionCode) || (verName != "" && compareVersionNames(verName, existing.VersionName) > 0) {
+			useDirect = true
+		}
+	} else if verName, verCode, ok := s.fetchFDroidAPKVersion(ctx, metaClient, pkg); ok {
+		if verCode > int64(existing.VersionCode) || (verName != "" && compareVersionNames(verName, existing.VersionName) > 0) {
+			useDirect = true
+		}
+	}
+	var parts []storeAPKPart
+	if useDirect {
+		parts, err = s.resolveStoreAPKParts(ctx, metaClient, pkg)
+	}
+	if !useDirect || err != nil {
+		return s.upgradeAPKViaAuroraHeadless(ctx, existing)
 	}
 	dlClient, err := s.apkHTTPClient(existing.ProxyID, 10*time.Minute)
 	if err != nil {
@@ -943,10 +1002,10 @@ func (s *Service) UpgradeAPK(ctx context.Context, pkg, filePath string) (store.M
 			return store.MobileAPK{}, err
 		}
 	}
-	return s.installAPKUpgrade(ctx, existing, pkgPath, false)
+	return s.installAPKUpgrade(ctx, existing, pkgPath, false, "")
 }
 
-func (s *Service) installAPKUpgrade(ctx context.Context, existing store.MobileAPK, filePath string, cacheFile bool) (store.MobileAPK, error) {
+func (s *Service) installAPKUpgrade(ctx context.Context, existing store.MobileAPK, filePath string, cacheFile bool, skipDevID string) (store.MobileAPK, error) {
 	if !s.apkAccountMu.TryLock() {
 		return store.MobileAPK{}, mobile.ErrBusy
 	}
@@ -967,33 +1026,46 @@ func (s *Service) installAPKUpgrade(ctx context.Context, existing store.MobileAP
 	if err != nil {
 		return store.MobileAPK{}, err
 	}
-	if !s.mobileRunning(devID) {
-		if _, err := s.StartMobileDeviceHeadless(ctx, devID); err != nil {
+	if devID != skipDevID {
+		if !s.mobileRunning(devID) {
+			if _, err := s.StartMobileDeviceHeadless(ctx, devID); err != nil {
+				return store.MobileAPK{}, err
+			}
+		}
+		s.resumeAPKHost(devID)
+		if _, err := s.InstallMobileApps(ctx, devID, []string{filePath}); err != nil {
 			return store.MobileAPK{}, err
 		}
 	}
-	s.resumeAPKHost(devID)
-	if _, err := s.InstallMobileApps(ctx, devID, []string{filePath}); err != nil {
-		return store.MobileAPK{}, err
-	}
 
-	// Best-effort upgrade on currently running cloned account VMs of this package.
+	var stoppedAccounts []string
 	if devs, derr := s.Store.ListMobileDevices(store.ProfileFilter{}); derr == nil {
 		for _, d := range devs {
-			if d.ID != devID && d.APKPackage == existing.Package && s.mobileRunning(d.ID) {
+			if d.ID == devID || d.ID == skipDevID || d.APKPackage != existing.Package {
+				continue
+			}
+			if s.mobileRunning(d.ID) {
 				_, _ = s.InstallMobileApps(ctx, d.ID, []string{filePath})
+			} else {
+				stoppedAccounts = append(stoppedAccounts, d.ID)
 			}
 		}
 	}
 
 	cachedPath := existing.FilePath
-	if cacheFile {
+	if cacheFile || len(stoppedAccounts) > 0 {
 		cachedPath = filePath
 		if dir := s.apkCacheDir(); os.MkdirAll(dir, 0o700) == nil {
 			dst := filepath.Join(dir, info.Package+strings.ToLower(filepath.Ext(filePath)))
 			if copyAPKFile(filePath, dst) == nil {
 				cachedPath = dst
 			}
+		}
+	}
+	// Queue the new bundle for stopped cloned accounts so they upgrade automatically on next boot.
+	if cachedPath != "" {
+		for _, id := range stoppedAccounts {
+			_ = s.writeAutoInstallMarker(id, cachedPath, existing.Package)
 		}
 	}
 
@@ -1017,6 +1089,409 @@ func (s *Service) installAPKUpgrade(ctx context.Context, existing store.MobileAP
 	}
 	s.notify("apk")
 	return s.Store.GetMobileAPK(rec.Package)
+}
+
+func (s *Service) deviceInstalledAPKVersion(ctx context.Context, devID, pkg string) (string, int64, bool) {
+	if !s.mobileRunning(devID) || !apk.ValidPackageName(pkg) {
+		return "", 0, false
+	}
+	c, err := s.MobileControl(devID)
+	if err != nil {
+		return "", 0, false
+	}
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := c.ADB.Shell(qctx, "dumpsys package "+pkg+" | grep -m2 -E 'versionCode=|versionName='")
+	if err != nil {
+		return "", 0, false
+	}
+	var code int64
+	if m := dumpsysVerCodeRe.FindStringSubmatch(out); len(m) == 2 {
+		code, _ = strconv.ParseInt(m[1], 10, 64)
+	}
+	name := ""
+	if m := dumpsysVerNameRe.FindStringSubmatch(out); len(m) == 2 {
+		name = strings.TrimSpace(m[1])
+	}
+	return name, code, code > 0
+}
+
+func (s *Service) findNewerInstalledDevice(ctx context.Context, rec store.MobileAPK) (string, string, int64, bool) {
+	if s.Mobile == nil || s.Store == nil {
+		return "", "", 0, false
+	}
+	candidates := make([]string, 0, 6)
+	seen := map[string]bool{}
+	if hostID, ok := s.apkHostID(rec.DeviceID); ok && s.mobileRunning(hostID) {
+		candidates = append(candidates, hostID)
+		seen[hostID] = true
+	}
+	if devs, err := s.Store.ListMobileDevices(store.ProfileFilter{}); err == nil {
+		for _, d := range devs {
+			if d.APKPackage == rec.Package && !seen[d.ID] && s.mobileRunning(d.ID) {
+				candidates = append(candidates, d.ID)
+				seen[d.ID] = true
+			}
+		}
+	}
+	bestID, bestName, bestCode := "", "", int64(rec.VersionCode)
+	for _, id := range candidates {
+		verName, verCode, ok := s.deviceInstalledAPKVersion(ctx, id, rec.Package)
+		if !ok {
+			continue
+		}
+		if verCode > bestCode {
+			bestID, bestName, bestCode = id, verName, verCode
+		}
+	}
+	return bestID, bestName, bestCode, bestID != ""
+}
+
+func (s *Service) pullAPKFromDevice(ctx context.Context, devID, pkg string) (string, error) {
+	c, err := s.MobileControl(devID)
+	if err != nil {
+		return "", err
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	out, err := c.ADB.Shell(pctx, "pm path "+pkg)
+	if err != nil {
+		return "", err
+	}
+	var remotePaths []string
+	for _, line := range strings.Split(out, "\n") {
+		if p, ok := strings.CutPrefix(strings.TrimSpace(line), "package:"); ok {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				remotePaths = append(remotePaths, p)
+			}
+		}
+	}
+	if len(remotePaths) == 0 {
+		return "", apperr.New("apk_not_ready", "app is not installed on source device")
+	}
+	cacheDir := s.apkCacheDir()
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		return "", err
+	}
+	if len(remotePaths) == 1 {
+		dst := filepath.Join(cacheDir, pkg+".apk")
+		if _, err := c.ADB.Run(pctx, "pull", remotePaths[0], dst); err != nil {
+			_ = os.Remove(dst)
+			return "", err
+		}
+		return dst, nil
+	}
+	tmpDir, err := os.MkdirTemp("", "anyprofile-sync-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(tmpDir)
+	dst := filepath.Join(cacheDir, pkg+".apks")
+	zf, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", err
+	}
+	zw := zip.NewWriter(zf)
+	for i, rp := range remotePaths {
+		localPart := filepath.Join(tmpDir, fmt.Sprintf("part-%02d.apk", i))
+		if _, err := c.ADB.Run(pctx, "pull", rp, localPart); err != nil {
+			_ = zw.Close()
+			_ = zf.Close()
+			_ = os.Remove(dst)
+			return "", err
+		}
+		if err := addZipStoreFile(zw, filepath.Base(rp), localPart); err != nil {
+			_ = zw.Close()
+			_ = zf.Close()
+			_ = os.Remove(dst)
+			return "", err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		_ = zf.Close()
+		_ = os.Remove(dst)
+		return "", err
+	}
+	if err := zf.Close(); err != nil {
+		_ = os.Remove(dst)
+		return "", err
+	}
+	return dst, nil
+}
+
+func (s *Service) syncAPKFromDevice(ctx context.Context, existing store.MobileAPK, sourceDevID string) (store.MobileAPK, error) {
+	s.emitAPKProgress(existing.Package, "downloading", 0, 0)
+	bundlePath, err := s.pullAPKFromDevice(ctx, sourceDevID, existing.Package)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	s.emitAPKProgress(existing.Package, "installing", 0, 0)
+	return s.installAPKUpgrade(ctx, existing, bundlePath, true, sourceDevID)
+}
+
+// upgradeAPKViaAuroraHeadless boots Android Lite (APK host) headlessly, grants Aurora Store
+// install permissions, opens the app's Play details page in Aurora Store, auto-taps Update/Install,
+// and once the package versionCode advances, syncs the new APK to cache and all cloned accounts.
+func (s *Service) upgradeAPKViaAuroraHeadless(ctx context.Context, existing store.MobileAPK) (store.MobileAPK, error) {
+	devID, err := s.ensureAPKDevice(ctx, existing.DeviceID)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	s.emitAPKProgress(existing.Package, "resolving", 0, 0)
+	if !s.mobileRunning(devID) {
+		if _, err := s.StartMobileDeviceHeadless(ctx, devID); err != nil {
+			return store.MobileAPK{}, err
+		}
+	}
+	if err := s.applyAPKProxy(ctx, devID, existing.ProxyID); err != nil {
+		return store.MobileAPK{}, err
+	}
+	s.resumeAPKHost(devID)
+
+	c, err := s.MobileControl(devID)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	_, _ = c.ADB.Shell(ctx, "dumpsys deviceidle unforce 2>/dev/null || true; settings put system screen_off_timeout 2147483647; svc power stayon true; input keyevent 224; wm dismiss-keyguard")
+	if err := c.EnsureAurora(ctx); err != nil {
+		return store.MobileAPK{}, apperr.New("mobile_store", fmt.Sprintf("could not prepare Aurora Store: %v", err))
+	}
+	// Ensure install/storage permissions are granted every time so silent install succeeds without prompts.
+	_, _ = c.ADB.Shell(ctx, "appops set com.aurora.store REQUEST_INSTALL_PACKAGES allow; appops set com.aurora.store MANAGE_EXTERNAL_STORAGE allow; appops set com.aurora.store SYSTEM_ALERT_WINDOW allow; pm grant com.aurora.store android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null || true; pm grant com.aurora.store android.permission.READ_EXTERNAL_STORAGE 2>/dev/null || true; pm grant com.aurora.store android.permission.POST_NOTIFICATIONS 2>/dev/null || true")
+
+	baseCode := int64(existing.VersionCode)
+	if _, curCode, ok := s.deviceInstalledAPKVersion(ctx, devID, existing.Package); ok && curCode > baseCode {
+		return s.syncAPKFromDevice(ctx, existing, devID)
+	}
+
+	s.emitAPKProgress(existing.Package, "downloading", 0, 0)
+	if cmd := storeDeepLinkCmd(existing.Package); cmd != "" {
+		_, _ = c.ADB.Shell(ctx, cmd)
+	} else {
+		_ = c.Launch(ctx, auroraStorePkg)
+	}
+
+	deadline := time.Now().Add(4 * time.Minute)
+	deepLinkSent := false
+	updateTapped := false
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return store.MobileAPK{}, ctx.Err()
+		}
+		if _, curCode, ok := s.deviceInstalledAPKVersion(ctx, devID, existing.Package); ok && curCode > baseCode {
+			return s.syncAPKFromDevice(ctx, existing, devID)
+		}
+		dctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		xmlOut, _ := c.ADB.Shell(dctx, "uiautomator dump /dev/tty 2>/dev/null")
+		cancel()
+		if xmlOut != "" {
+			if x, y, label, ok := findAuroraAutoTapTarget(xmlOut, updateTapped); ok {
+				_, _ = c.ADB.Shell(ctx, fmt.Sprintf("input tap %d %d", x, y))
+				if strings.EqualFold(label, "update") || strings.EqualFold(label, "install") || strings.EqualFold(label, "cập nhật") || strings.EqualFold(label, "cài đặt") {
+					updateTapped = true
+					s.emitAPKProgress(existing.Package, "installing", 0, 0)
+				} else if !deepLinkSent && (strings.EqualFold(label, "anonymous") || strings.EqualFold(label, "finish")) {
+					deepLinkSent = true
+					time.Sleep(2500 * time.Millisecond)
+					if cmd := storeDeepLinkCmd(existing.Package); cmd != "" {
+						_, _ = c.ADB.Shell(ctx, cmd)
+					}
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return store.MobileAPK{}, ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+	return store.MobileAPK{}, apperr.New("apk_store_fallback", fmt.Sprintf("headless Store update timed out for %s; open Aurora Store to finish manually", existing.Package))
+}
+
+func findAuroraAutoTapTarget(xmlDump string, updateTapped bool) (int, int, string, bool) {
+	// Priority order: PackageInstaller confirm dialogs, Update/Install action, Aurora onboarding/anonymous login.
+	priorities := [][]string{
+		{"update", "cập nhật"},
+		{"install", "cài đặt"},
+		{"allow", "cho phép", "accept", "chấp nhận"},
+		{"anonymous", "ẩn danh"},
+		{"next", "tiếp theo", "continue", "tiếp tục", "finish", "hoàn tất"},
+	}
+	if updateTapped {
+		// Once Update was tapped, only tap confirmation/install dialogs, never re-tap Cancel/Open.
+		priorities = [][]string{
+			{"update", "cập nhật", "install", "cài đặt"},
+			{"allow", "cho phép"},
+		}
+	}
+	nodes := uiNodeRe.FindAllString(xmlDump, -1)
+	for _, group := range priorities {
+		for _, node := range nodes {
+			if !strings.Contains(node, `clickable="true"`) && !strings.Contains(node, `class="android.widget.Button"`) {
+				continue
+			}
+			label := ""
+			if m := uiTextRe.FindStringSubmatch(node); len(m) == 2 && m[1] != "" {
+				label = strings.TrimSpace(m[1])
+			} else if m := uiDescRe.FindStringSubmatch(node); len(m) == 2 && m[1] != "" {
+				label = strings.TrimSpace(m[1])
+			}
+			if label == "" {
+				continue
+			}
+			low := strings.ToLower(label)
+			matched := false
+			for _, want := range group {
+				if low == want {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+			bm := uiBoundsRe.FindStringSubmatch(node)
+			if len(bm) != 5 {
+				continue
+			}
+			x1, _ := strconv.Atoi(bm[1])
+			y1, _ := strconv.Atoi(bm[2])
+			x2, _ := strconv.Atoi(bm[3])
+			y2, _ := strconv.Atoi(bm[4])
+			if x2 > x1 && y2 > y1 {
+				return (x1 + x2) / 2, (y1 + y2) / 2, label, true
+			}
+		}
+	}
+	return 0, 0, "", false
+}
+
+// autoSyncAPKFromDevice checks whether an app was updated in-app inside devID
+// and propagates the new APK to Android Lite (APK host) + other accounts.
+func (s *Service) autoSyncAPKFromDevice(ctx context.Context, devID string) {
+	if s.Store == nil || !s.mobileRunning(devID) {
+		return
+	}
+	d, err := s.Store.GetMobileDevice(devID)
+	if err != nil {
+		return
+	}
+	if d.APKPackage != "" {
+		rec, err := s.Store.GetMobileAPK(d.APKPackage)
+		if err != nil {
+			return
+		}
+		if _, verCode, ok := s.deviceInstalledAPKVersion(ctx, devID, rec.Package); ok && verCode > int64(rec.VersionCode) {
+			_, _ = s.syncAPKFromDevice(ctx, rec, devID)
+		}
+		return
+	}
+	if hostID, ok := s.apkHostID(""); ok && hostID == devID {
+		apks, err := s.Store.ListMobileAPKs()
+		if err != nil {
+			return
+		}
+		for _, rec := range apks {
+			if _, verCode, ok := s.deviceInstalledAPKVersion(ctx, devID, rec.Package); ok && verCode > int64(rec.VersionCode) {
+				_, _ = s.syncAPKFromDevice(ctx, rec, devID)
+			}
+		}
+	}
+}
+
+func (s *Service) fetchGooglePlayAPKVersion(ctx context.Context, client *http.Client, pkg string) (string, bool) {
+	u, err := url.Parse(apkPlayDetailsURL)
+	if err != nil {
+		return "", false
+	}
+	q := u.Query()
+	q.Set("id", pkg)
+	q.Set("hl", "en")
+	q.Set("gl", "US")
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return "", false
+	}
+	m := playDS5Re.FindSubmatch(body)
+	if len(m) < 2 {
+		return "", false
+	}
+	vm := playVerNameRe.FindSubmatch(m[1])
+	if len(vm) < 2 {
+		return "", false
+	}
+	ver := strings.TrimSpace(string(vm[1]))
+	if ver == "" || strings.EqualFold(ver, "varies with device") {
+		return "", false
+	}
+	return ver, true
+}
+
+func compareVersionNames(a, b string) int {
+	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return -1
+	}
+	if b == "" {
+		return 1
+	}
+	split := func(v string) []string {
+		return strings.FieldsFunc(v, func(r rune) bool {
+			return r == '.' || r == '-' || r == '_' || r == '+'
+		})
+	}
+	pa, pb := split(a), split(b)
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		sa, sb := "0", "0"
+		if i < len(pa) {
+			sa = pa[i]
+		}
+		if i < len(pb) {
+			sb = pb[i]
+		}
+		na, ea := strconv.Atoi(sa)
+		nb, eb := strconv.Atoi(sb)
+		if ea == nil && eb == nil {
+			if na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if sa != sb {
+			if sa < sb {
+				return -1
+			}
+			return 1
+		}
+	}
+	return 0
 }
 
 func (s *Service) fetchAptoideAPKVersion(ctx context.Context, client *http.Client, pkg string) (string, int64, bool) {

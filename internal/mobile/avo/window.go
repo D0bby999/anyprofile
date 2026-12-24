@@ -161,7 +161,7 @@ func fitInsideCell(cell vm.WindowState, sw, sh int) vm.WindowState {
 
 func (d *Driver) rearrangeOpenViewsLocked(fallbackW, fallbackH int) []viewMoveCmd {
 	ids := d.otherOpenViewIDsLocked("")
-	if len(ids) < 2 {
+	if len(ids) == 0 {
 		return nil
 	}
 	// Pick grid cell aspect from the majority orientation among open views.
@@ -258,26 +258,13 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		d.views[dev.ID] = pos
 		d.trackViewOrderLocked(dev.ID)
 	default:
-		if len(d.otherOpenViewIDsLocked(dev.ID)) > 0 {
-			d.views[dev.ID] = vm.WindowState{W: effW, H: effH, Landscape: effW > effH}
-			d.trackViewOrderLocked(dev.ID)
-			rearrange = d.rearrangeOpenViewsLocked(effW, effH)
-			pos = d.views[dev.ID]
-			if ok {
-				pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
-				d.views[dev.ID] = pos
-			}
-		} else if ok && (saved.W > saved.H) == (effW > effH) {
-			pos = saved
+		d.views[dev.ID] = vm.WindowState{W: effW, H: effH, Landscape: effW > effH}
+		d.trackViewOrderLocked(dev.ID)
+		rearrange = d.rearrangeOpenViewsLocked(effW, effH)
+		pos = d.views[dev.ID]
+		if ok {
+			pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
 			d.views[dev.ID] = pos
-			d.trackViewOrderLocked(dev.ID)
-		} else {
-			pos = vm.DefaultWindow(0, effW, effH)
-			if ok {
-				pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
-			}
-			d.views[dev.ID] = pos
-			d.trackViewOrderLocked(dev.ID)
 		}
 	}
 	d.mu.Unlock()
@@ -300,10 +287,9 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 			sr, hasSync := d.syncRoles[dev.ID]
 			omode := d.orientModes[dev.ID]
 			curFrame, hasCurFrame := d.views[dev.ID]
-			multiOpen := len(d.views) >= 2
 			d.mu.Unlock()
 			v.send(map[string]any{"cmd": "set-fps", "fg": fg, "bg": bg, "hidden": hid, "afk": afk, "keepRunning": kr})
-			if multiOpen && hasCurFrame {
+			if hasCurFrame {
 				v.send(map[string]any{"cmd": "set-frame", "x": curFrame.X, "y": curFrame.Y, "w": curFrame.W, "h": curFrame.H})
 			}
 			if omode == "landscape" || omode == "portrait" {
@@ -387,6 +373,7 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		_ = cmd.Wait()
 		ipc.close()
 		close(done)
+		var rearrange []viewMoveCmd
 		d.mu.Lock()
 		if p.view == cmd {
 			p.view = nil
@@ -396,9 +383,11 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 			p.ipc = nil
 			delete(d.views, dev.ID)
 			d.removeViewOrderLocked(dev.ID)
+			rearrange = d.rearrangeOpenViewsLocked(0, 0)
 		}
 		closeFn := d.onViewState
 		d.mu.Unlock()
+		sendViewFrames(rearrange)
 		if closeFn != nil {
 			closeFn(dev.ID, "window-closed", false)
 		}

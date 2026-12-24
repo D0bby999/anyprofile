@@ -839,6 +839,7 @@ export namespace service {
 	    latestCode: number;
 	    updateAvailable: boolean;
 	    source: string;
+	    sourceDeviceId?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new APKUpdateCheck(source);
@@ -853,6 +854,7 @@ export namespace service {
 	        this.latestCode = source["latestCode"];
 	        this.updateAvailable = source["updateAvailable"];
 	        this.source = source["source"];
+	        this.sourceDeviceId = source["sourceDeviceId"];
 	    }
 	}
 	export class ProxyRow {

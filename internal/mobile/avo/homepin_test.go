@@ -26,7 +26,7 @@ func TestHomePinWatcherMovesNewAppToFirstScreen(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	sql(`CREATE TABLE favorites (_id INTEGER PRIMARY KEY, container INTEGER, screen INTEGER, cellX INTEGER, cellY INTEGER, spanX INTEGER, spanY INTEGER, itemType INTEGER);
-INSERT INTO favorites VALUES (1,-100,0,0,0,1,1,0),(2,-100,0,1,0,1,1,0),(3,-100,1,2,2,1,1,0);`)
+INSERT INTO favorites VALUES (1,-100,0,0,1,1,1,0),(2,-100,0,1,1,1,1,0),(3,-100,1,2,2,1,1,0);`)
 	script := filepath.Join(dir, "homepin.sh")
 	if err := os.WriteFile(script, []byte(homePinWatcherScript), 0o700); err != nil {
 		t.Fatal(err)
@@ -43,13 +43,19 @@ INSERT INTO favorites VALUES (1,-100,0,0,0,1,1,0),(2,-100,0,1,0,1,1,0),(3,-100,1
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("watcher: %v %s", err, out)
 	}
-	if got := sql(`SELECT screen||','||cellX||','||cellY FROM favorites WHERE _id=4;`); got != "0,2,0" {
-		t.Fatalf("new app at %s, want 0,2,0", got)
+	if got := sql(`SELECT screen||','||cellX||','||cellY FROM favorites WHERE _id=4;`); got != "0,2,1" {
+		t.Fatalf("new app at %s, want 0,2,1", got)
 	}
 	if got := sql(`SELECT screen FROM favorites WHERE _id=3;`); got != "1" {
 		t.Fatalf("old item moved to screen %s", got)
 	}
 	if b, _ := os.ReadFile(state); strings.TrimSpace(string(b)) != "4" {
 		t.Fatalf("state = %q, want 4", b)
+	}
+}
+
+func TestAnyHomeAPKEmbedded(t *testing.T) {
+	if len(anyHomeAPK) < 4 || anyHomeAPK[0] != 'P' || anyHomeAPK[1] != 'K' {
+		t.Fatalf("embedded anyhome.apk invalid (len=%d)", len(anyHomeAPK))
 	}
 }

@@ -209,6 +209,9 @@ func (d *Driver) fpsLimitsLocked() (fg, bg, hidden int, afk bool) {
 		if d.ecoMode {
 			return 30, 10, 1, false
 		}
+		if len(d.procs) >= 3 {
+			return 0, 10, 1, false
+		}
 		return 0, 15, 1, false
 	}
 }

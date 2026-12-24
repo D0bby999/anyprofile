@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -29,7 +30,7 @@ import (
 )
 
 const (
-	gappsReadyStamp   = "cuttlefish-mtg-16.0-v10\n"
+	gappsReadyStamp   = "cuttlefish-mtg-16.0-v11\n"
 	cleanReadyStamp   = "cuttlefish-clean-16.0-v4\n"
 	bakedGMSMarker    = ".baked_gms"
 	metalVulkanMarker = ".metal_vulkan"
@@ -378,7 +379,59 @@ func cleanBaseReady(rt Runtime) (string, bool) {
 // bakeAurora pre-installs Aurora Store into the shared base disk so every new
 // device can install apps immediately without signing in to Google Play, and
 // configures a clean Launcher3 home screen with Play Store & Aurora Store.
-func bakeAurora(ctx context.Context, log *slog.Logger, a adb.Client, cacheDir string) {
+// gmsIdentityScrubScript resets per-device Google checkin/GSF/Play identity while
+// preserving /data/app updates and GmsCore's app_chimera/current_config.pb so
+// ChimeraModuleLdr does not SIGKILL foreground apps on cloned devices.
+const gmsIdentityScrubScript = `am force-stop com.android.vending >/dev/null 2>&1 || true; ` +
+	`am force-stop com.google.android.gms >/dev/null 2>&1 || true; ` +
+	`am force-stop com.google.android.gsf >/dev/null 2>&1 || true; ` +
+	`rm -rf /data/data/com.google.android.gsf/databases/gservices.db* ` +
+	`/data/data/com.google.android.gms/shared_prefs/Checkin*.xml ` +
+	`/data/data/com.google.android.gms/files/checkin* ` +
+	`/data/data/com.google.android.gms/files/gmscompliance ` +
+	`/data/data/com.google.android.gms/databases/dg.db* ` +
+	`/data/misc_ce/0/checkin/checkin_id_token /data/misc_de/0/checkin ` +
+	`/data/system/users/0/settings_ssaid.xml >/dev/null 2>&1 || true; ` +
+	`pm clear com.android.vending >/dev/null 2>&1 || true; ` +
+	`pm clear com.google.android.gsf >/dev/null 2>&1 || true`
+
+// warmGMSUpdates lets Play Store and Google Play Services self-update into /data/app
+// and build Chimera's module config once inside the shared GMS base disk, then scrubs
+// device identity so cloned devices don't get SIGKILLed mid-session by ChimeraModuleLdr.
+func warmGMSUpdates(ctx context.Context, a adb.Client, log *slog.Logger) {
+	c, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	_, _ = a.Shell(c, virtWifiScript)
+	_, _ = a.Shell(c, "su 0 sh -c 'monkey -p com.android.vending 1 >/dev/null 2>&1 || true'")
+	checkCmd := `su 0 sh -c 'pm path com.google.android.gms | grep -q /data/app/ && pm path com.android.vending | grep -q /data/app/ && ([ -s /data/user_de/0/com.google.android.gms/app_chimera/current_config.fb ] || [ -s /data/user_de/0/com.google.android.gms/app_chimera/current_config.pb ] || [ -s /data/data/com.google.android.gms/app_chimera/current_config.fb ]) && echo READY'`
+	ready := false
+	for deadline := time.Now().Add(3*time.Minute + 30*time.Second); time.Now().Before(deadline); {
+		if out, err := a.Shell(c, checkCmd); err == nil && strings.Contains(out, "READY") {
+			ready = true
+			break
+		}
+		select {
+		case <-c.Done():
+			break
+		case <-time.After(5 * time.Second):
+		}
+		if c.Err() != nil {
+			break
+		}
+	}
+	if ready {
+		select {
+		case <-c.Done():
+		case <-time.After(10 * time.Second):
+		}
+		log.Info("avo gms base: GmsCore, Phonesky and Chimera warmed")
+	} else {
+		log.Warn("avo gms base: timed out waiting for GMS self-update; continuing")
+	}
+	_, _ = a.Shell(c, "su 0 sh -c '"+gmsIdentityScrubScript+"; sync'")
+}
+
+func bakeAurora(ctx context.Context, log *slog.Logger, a adb.Client, cacheDir, baseDir string) {
 	c, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	apk, err := control.FetchAurora(c, cacheDir)
@@ -391,13 +444,28 @@ func bakeAurora(ctx context.Context, log *slog.Logger, a adb.Client, cacheDir st
 		return
 	}
 	_, _ = a.Shell(c, control.AuroraGrantScript)
-	configureLauncherHome(c, a, "", log)
+	configureLauncherHome(c, a, baseDir, log)
 }
+
+const launcherBloatDisableScript = `for pkg in \
+  com.android.threadnetwork.demoapp \
+  com.android.privatespace \
+  com.android.quicksearchbox \
+  com.google.android.googlequicksearchbox \
+  com.android.dialer \
+  com.android.messaging \
+  com.android.contacts \
+  com.android.calendar \
+  com.android.deskclock; do
+  pm disable-user --user 0 "$pkg" >/dev/null 2>&1 || true
+done
+pm enable org.chromium.webview_shell >/dev/null 2>&1 || true`
 
 const launcherHomeScript = `for pkg in \
   com.android.threadnetwork.demoapp \
   com.android.privatespace \
   com.android.quicksearchbox \
+  com.google.android.googlequicksearchbox \
   com.android.dialer \
   com.android.messaging \
   com.android.contacts \
@@ -412,34 +480,118 @@ if pm path com.android.chrome >/dev/null 2>&1; then
   BROWSER_PKG="com.android.chrome"
   BROWSER_ACT="com.android.chrome/com.google.android.apps.chrome.Main"
 fi
-DB=/data/data/com.android.launcher3/databases/launcher.db
-if [ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1; then
-  sqlite3 "$DB" "
-    DELETE FROM favorites;
-    INSERT INTO favorites (_id, title, intent, container, screen, cellX, cellY, spanX, spanY, itemType, profileId, rank) VALUES
-      (1, \"Play Store\", \"#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.vending;component=com.android.vending/.AssetBrowserActivity;end\", -100, 0, 0, 0, 1, 1, 0, 0, 0),
-      (2, \"Aurora Store\", \"#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.aurora.store;component=com.aurora.store/.ComposeActivity;end\", -100, 0, 1, 0, 1, 1, 0, 0, 0),
-      (3, \"Chrome\", \"#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=${BROWSER_PKG};component=${BROWSER_ACT};end\", -101, 0, 0, 0, 1, 1, 0, 0, 0),
-      (4, \"Files\", \"#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.documentsui;component=com.android.documentsui/.LauncherActivity;end\", -101, 1, 1, 0, 1, 1, 0, 0, 0),
-      (5, \"Gallery\", \"#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.gallery3d;component=com.android.gallery3d/.app.GalleryActivity;end\", -101, 2, 2, 0, 1, 1, 0, 0, 0),
-      (6, \"Camera\", \"#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.camera2;component=com.android.camera2/com.android.camera.CameraLauncher;end\", -101, 3, 3, 0, 1, 1, 0, 0, 0),
-      (7, \"Settings\", \"#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.settings;component=com.android.settings/.Settings;end\", -101, 4, 4, 0, 1, 1, 0, 0, 0);
-  "
-  am force-stop com.android.launcher3 >/dev/null 2>&1 || true
-  input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
-fi`
+DB_DIR=/data/data/com.android.launcher3/databases
+DB=""
+i=0
+while [ "$i" -lt 6 ]; do
+  DB=$(ls -t "$DB_DIR"/launcher*.db 2>/dev/null | head -n 1)
+  [ -f "$DB" ] && break
+  sleep 1
+  i=$((i + 1))
+done
+[ -f "$DB" ] && command -v sqlite3 >/dev/null 2>&1 || exit 1
+am force-stop com.android.launcher3 >/dev/null 2>&1 || true
+# AOSP 12 Launcher3QuickStep reserves screen=0 cellY=0 for QSB; placing icons at cellY=1 prevents LoaderTask from deleting them.
+SQL="DELETE FROM favorites;"
+NEXT_X=0
+if pm path com.android.vending >/dev/null 2>&1; then
+  SQL="$SQL INSERT INTO favorites (_id, title, intent, container, screen, cellX, cellY, spanX, spanY, itemType, profileId, rank) VALUES (1, 'Play Store', '#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.vending;component=com.android.vending/.AssetBrowserActivity;end', -100, 0, ${NEXT_X}, 1, 1, 1, 0, 0, 0);"
+  NEXT_X=$((NEXT_X + 1))
+fi
+if pm path com.aurora.store >/dev/null 2>&1; then
+  SQL="$SQL INSERT INTO favorites (_id, title, intent, container, screen, cellX, cellY, spanX, spanY, itemType, profileId, rank) VALUES (2, 'Aurora Store', '#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.aurora.store;component=com.aurora.store/.ComposeActivity;end', -100, 0, ${NEXT_X}, 1, 1, 1, 0, 0, 0);"
+fi
+SQL="$SQL INSERT INTO favorites (_id, title, intent, container, screen, cellX, cellY, spanX, spanY, itemType, profileId, rank) VALUES
+  (3, 'Chrome', '#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=${BROWSER_PKG};component=${BROWSER_ACT};end', -101, 0, 0, 0, 1, 1, 0, 0, 0),
+  (4, 'Files', '#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.documentsui;component=com.android.documentsui/.LauncherActivity;end', -101, 1, 1, 0, 1, 1, 0, 0, 0),
+  (5, 'Gallery', '#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.gallery3d;component=com.android.gallery3d/.app.GalleryActivity;end', -101, 2, 2, 0, 1, 1, 0, 0, 0),
+  (6, 'Camera', '#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.camera2;component=com.android.camera2/com.android.camera.CameraLauncher;end', -101, 3, 3, 0, 1, 1, 0, 0, 0),
+  (7, 'Settings', '#Intent;action=android.intent.action.MAIN;category=android.intent.category.LAUNCHER;launchFlags=0x10200000;package=com.android.settings;component=com.android.settings/.Settings;end', -101, 4, 4, 0, 1, 1, 0, 0, 0);"
+sqlite3 -cmd ".timeout 3000" "$DB" "$SQL"
+sqlite3 -cmd ".timeout 3000" "$DB" "PRAGMA wal_checkpoint(TRUNCATE);" >/dev/null 2>&1 || true
+OWNER=$(stat -c '%u:%g' "$DB_DIR" 2>/dev/null)
+[ -n "$OWNER" ] && chown "$OWNER" "$DB"* 2>/dev/null || true
+restorecon "$DB"* >/dev/null 2>&1 || true
+input keyevent KEYCODE_HOME >/dev/null 2>&1 || true`
 
-const homeLayoutStamp = "v2\n"
+//go:embed embed/anyhome.apk
+var anyHomeAPK []byte
+
+const (
+	anyHomePkg      = "com.anyprofile.home"
+	homeLayoutStamp = "v5\n"
+)
+
+func installAnyHome(ctx context.Context, a adb.Client, log *slog.Logger) error {
+	if len(anyHomeAPK) == 0 {
+		return nil
+	}
+	f, err := os.CreateTemp("", "anyhome-*.apk")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	defer os.Remove(tmpPath)
+	if _, err := f.Write(anyHomeAPK); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
+		}
+		if _, err := a.Run(ctx, "install", "-r", "-g", tmpPath); err == nil {
+			lastErr = nil
+			break
+		} else {
+			lastErr = err
+		}
+	}
+	if lastErr != nil {
+		return fmt.Errorf("install anyhome: %w", lastErr)
+	}
+	setHome := fmt.Sprintf(
+		"cmd role add-role-holder --user 0 android.app.role.HOME %s >/dev/null 2>&1 || true; "+
+			"cmd package set-home-activity %s/.MainActivity >/dev/null 2>&1 || true; "+
+			"input keyevent KEYCODE_HOME >/dev/null 2>&1 || true",
+		anyHomePkg, anyHomePkg,
+	)
+	if _, err := a.Shell(ctx, "su 0 sh -c '"+setHome+"'"); err != nil {
+		if _, err2 := a.Shell(ctx, setHome); err2 != nil {
+			log.Warn("avo set anyhome role", "err", err)
+		}
+	}
+	return nil
+}
 
 func configureLauncherHome(ctx context.Context, a adb.Client, instDir string, log *slog.Logger) {
-	c, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
+	// Avoid double home-screen flashes: when AnyHome is embedded, disable bloat silently without
+	// force-stopping Launcher3 or sending KEYCODE_HOME before AnyHome is installed.
 	cmd := launcherHomeScript
-	if _, err := a.Shell(c, "su 0 sh -c '"+strings.ReplaceAll(cmd, "'", "'\\''")+"'"); err != nil {
-		if _, err2 := a.Shell(c, cmd); err2 != nil {
+	if len(anyHomeAPK) > 0 {
+		cmd = launcherBloatDisableScript
+	}
+	c1, cancel1 := context.WithTimeout(ctx, 20*time.Second)
+	if _, err := a.Shell(c1, "su 0 sh -c '"+strings.ReplaceAll(cmd, "'", "'\\''")+"'"); err != nil {
+		if _, err2 := a.Shell(c1, cmd); err2 != nil {
 			log.Warn("avo launcher home layout", "err", err)
-			return
 		}
+	}
+	cancel1()
+
+	c2, cancel2 := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel2()
+	if err := installAnyHome(c2, a, log); err != nil {
+		log.Warn("avo install anyhome", "err", err)
+		return
 	}
 	if instDir != "" {
 		_ = os.WriteFile(filepath.Join(instDir, ".home_layout_ready"), []byte(homeLayoutStamp), 0o600)
@@ -524,7 +676,8 @@ relocate_new() {
   MOVED=0
   for ID in $IDS; do
     FOUND=0
-    Y=0
+    # Start at row 1 because AOSP 12 Launcher3QuickStep reserves row 0 on screen 0 for QSB.
+    Y=1
     while [ "$Y" -lt "$ROWS" ] && [ "$FOUND" -eq 0 ]; do
       X=0
       while [ "$X" -lt "$COLS" ] && [ "$FOUND" -eq 0 ]; do
@@ -712,7 +865,7 @@ func (d *Driver) PrepareCleanBase(ctx context.Context, rt Runtime) (string, erro
 	}()
 
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
-	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
+	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime, outDir)
 	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; settings put secure immersive_mode_confirmations confirmed; settings put secure anr_show_background 0; settings put global show_first_crash_dialog 0; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)
@@ -861,7 +1014,7 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 		ScreenH: 1688,
 		Density: 320,
 	}
-	p, err := d.launchVMM(ctx, rt, dummy, instDir, vm.OfflineDialer(), 5*time.Minute, nil)
+	p, err := d.launchVMM(ctx, rt, dummy, instDir, vm.DialerFor(nil), 5*time.Minute, nil)
 	if err != nil {
 		return "", fmt.Errorf("boot cuttlefish on super-gms.img: %w", err)
 	}
@@ -888,7 +1041,8 @@ func (d *Driver) PrepareGMSBase(ctx context.Context, rt Runtime) (string, error)
 		}
 	}
 	ensureGPULayers(ctx, rt, p.adb, outDir, d.log)
-	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime)
+	bakeAurora(ctx, d.log, p.adb, d.qemuRuntime, outDir)
+	warmGMSUpdates(ctx, p.adb, d.log)
 	_, _ = p.adb.Shell(ctx, "settings put global captive_portal_mode 0; settings put global bluetooth_on 0; settings put secure immersive_mode_confirmations confirmed; settings put secure anr_show_background 0; settings put global show_first_crash_dialog 0; cmd wifi set-wifi-enabled enabled; sync")
 	tctx, tcancel := context.WithTimeout(ctx, 60*time.Second)
 	trimRunningDevice(tctx, p.adb, 15)

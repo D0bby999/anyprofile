@@ -123,3 +123,26 @@ func TestExposeLayoutMatchesAppleMissionControl(t *testing.T) {
 		}
 	}
 }
+
+func TestExposeSingleWindowFillsWorkAreaAndShrinksWhenMultiple(t *testing.T) {
+	areas := []windowRect{
+		{X: 0, Y: 30, W: 1440, H: 870},
+		{X: 0, Y: 30, W: 1920, H: 1000},
+	}
+	for _, a := range areas {
+		for _, dim := range [][2]int{{1170, 540}, {1280, 720}, {780, 1688}, {720, 1280}} {
+			one := arrangeLayout(a, "expose", 1, dim[0], dim[1])[0]
+			two := arrangeLayout(a, "expose", 2, dim[0], dim[1])[0]
+			if one.W < two.W || one.H < two.H {
+				t.Fatalf("area=%+v dim=%v: single %+v smaller than pair %+v", a, dim, one, two)
+			}
+			if one.X < a.X || one.Y < a.Y || one.X+one.W+windowRailW > a.X+a.W || one.Y+one.H > a.Y+a.H {
+				t.Fatalf("area=%+v dim=%v: single out of bounds %+v", a, dim, one)
+			}
+			centerX := one.X + (one.W+windowRailW)/2
+			if diff := centerX - (a.X + a.W/2); diff < -2 || diff > 2 {
+				t.Fatalf("area=%+v dim=%v: single not centered (%+v)", a, dim, one)
+			}
+		}
+	}
+}

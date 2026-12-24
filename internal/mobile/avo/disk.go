@@ -109,7 +109,7 @@ func applyCloneReinit(ctx context.Context, a adb.Client, instDir string, log *sl
 		newAndroidID,
 	)
 	if mode == "full" {
-		script += "; am force-stop com.android.vending >/dev/null 2>&1 || true; am force-stop com.google.android.gms >/dev/null 2>&1 || true; am force-stop com.google.android.gsf >/dev/null 2>&1 || true; pm clear com.android.vending >/dev/null 2>&1 || true; pm clear com.google.android.gms >/dev/null 2>&1 || true; pm clear com.google.android.gsf >/dev/null 2>&1 || true; rm -rf /data/misc_ce/0/checkin/checkin_id_token /data/misc_de/0/checkin /data/data/com.google.android.gms/files/gmscompliance >/dev/null 2>&1 || true"
+		script += "; " + gmsIdentityScrubScript
 	}
 	if clearPkg != "" {
 		script += "; pm clear " + clearPkg + " >/dev/null 2>&1 || true"

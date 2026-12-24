@@ -132,27 +132,18 @@ func exposeSlots(a windowRect, count, sw, sh int) []windowState {
 	if count <= 0 {
 		return nil
 	}
-	if count == 1 {
-		s := defaultWindowIn(a, 0, sw, sh)
-		winW := s.W + windowRailW
-		s.X = a.X + max((a.W-winW)/2, exposeEdge)
-		s.Y = a.Y + max((a.H-s.H)/2, exposeEdge)
-		return []windowState{s}
-	}
 	bestRows, bestW, bestH, bestArea := 1, 0, 0, -1
 	for rows := 1; rows <= count; rows++ {
 		maxCols := (count + rows - 1) / rows
 		availW := a.W - 2*exposeEdge - (maxCols-1)*exposeGapX - maxCols*windowRailW
-		availH := a.H - 2*exposeEdge - (rows-1)*exposeGapY
+		// Reserve 28px for the macOS window titlebar so initial content height matches anyprofile-view's vis.height-60 cap without shrinking on first frame.
+		availH := a.H - 2*exposeEdge - 28 - (rows-1)*exposeGapY
 		if availW < maxCols*140 || availH < rows*100 {
 			continue
 		}
 		maxCellW := availW / maxCols
 		maxCellH := availH / rows
 		ch := min(maxCellH, maxCellW*sh/sw)
-		if ch > 860 {
-			ch = 860
-		}
 		cw := ch * sw / sh
 		if cw > maxCellW {
 			cw = maxCellW

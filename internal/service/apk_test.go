@@ -995,13 +995,27 @@ func TestCheckAPKUpdate(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	var playVer string
+	playSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if playVer == "" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`AF_initDataCallback({key: 'ds:5', hash: '1', data:[[["` + playVer + `"]]], sideChannel: {}})`))
+	}))
+	defer playSrv.Close()
+
 	origAptoide := aptoideMetaBaseURL
 	origFDroid := fdroidAPIBaseURL
+	origPlay := apkPlayDetailsURL
 	aptoideMetaBaseURL = srv.URL
 	fdroidAPIBaseURL = srv.URL + "/404"
+	apkPlayDetailsURL = playSrv.URL
 	defer func() {
 		aptoideMetaBaseURL = origAptoide
 		fdroidAPIBaseURL = origFDroid
+		apkPlayDetailsURL = origPlay
 	}()
 
 	srvVerName, srvVerCode = "2.1.0", 210
@@ -1020,5 +1034,23 @@ func TestCheckAPKUpdate(t *testing.T) {
 	}
 	if got.UpdateAvailable || got.LatestVersion != "1.0.0" {
 		t.Fatalf("expected up-to-date, got: %+v", got)
+	}
+
+	// Aptoide is stale (1.0.0), but Google Play already has 1.2.0.
+	playVer = "1.2.0"
+	got, err = s.CheckAPKUpdate(ctx, pkg)
+	if err != nil {
+		t.Fatalf("CheckAPKUpdate (play newer): %v", err)
+	}
+	if !got.UpdateAvailable || got.LatestVersion != "1.2.0" || got.Source != "play" {
+		t.Fatalf("expected google play update, got: %+v", got)
+	}
+	if compareVersionNames("19.32.21", "19.30.5") <= 0 || compareVersionNames("2.10.0", "2.9.9") <= 0 {
+		t.Fatal("compareVersionNames failed numeric comparison")
+	}
+	xml := `<hierarchy><node text="Open" clickable="true" bounds="[10,10][110,50]"/><node text="Update" clickable="true" bounds="[200,400][400,480]"/></hierarchy>`
+	x, y, lbl, ok := findAuroraAutoTapTarget(xml, false)
+	if !ok || x != 300 || y != 440 || lbl != "Update" {
+		t.Fatalf("findAuroraAutoTapTarget = (%d,%d,%q,%v), want (300,440,Update,true)", x, y, lbl, ok)
 	}
 }

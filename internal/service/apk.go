@@ -355,6 +355,7 @@ func (s *Service) openAPKAccount(ctx context.Context, id string, rec store.Mobil
 	if err != nil {
 		return err
 	}
+	s.apkTrimBloat(ctx, c)
 	if err := s.SetMobileOrientation(ctx, id, apkWindowOrientation(rec.Orientation)); err != nil {
 		return err
 	}
@@ -1692,11 +1693,27 @@ func (s *Service) ensureAPKDevice(ctx context.Context, preferredID string) (stri
 }
 
 func (s *Service) apkTrimBloat(ctx context.Context, c *control.Device) {
-	const cmd = "for p in com.android.printspooler com.android.wallpapercropper " +
+	// Idempotent per-boot marker so repeated launches skip the shell pass.
+	const cmd = "if [ ! -f /dev/.ap_lite_trimmed ]; then " +
+		"for p in com.android.printspooler com.android.wallpapercropper com.android.wallpaper.livepicker " +
 		"com.android.dreams.basic com.android.providers.calendar com.android.providers.contacts " +
 		"com.android.managedprovisioning com.android.statementservice com.android.backupconfirm " +
-		"com.google.android.setupwizard; do pm disable-user --user 0 \"$p\" >/dev/null 2>&1 || true; done; " +
-		"settings put global restricted_background_data 1 >/dev/null 2>&1 || true"
+		"com.google.android.setupwizard com.android.dialer com.android.messaging com.android.contacts " +
+		"com.android.deskclock com.android.calendar com.android.gallery3d com.android.music " +
+		"com.android.quicksearchbox com.android.traceur com.android.bips com.android.cellbroadcastreceiver " +
+		"com.android.emergency com.android.companiondevicemanager com.android.bookmarkprovider " +
+		"com.android.providers.blockednumber com.android.providers.userdictionary " +
+		"com.android.calllogbackup com.android.localtransport; do " +
+		"pm disable-user --user 0 \"$p\" >/dev/null 2>&1 || true; done; " +
+		"settings put global restricted_background_data 1 >/dev/null 2>&1 || true; " +
+		"settings put global window_animation_scale 0 >/dev/null 2>&1 || true; " +
+		"settings put global transition_animation_scale 0 >/dev/null 2>&1 || true; " +
+		"settings put global animator_duration_scale 0 >/dev/null 2>&1 || true; " +
+		"setprop persist.sys.sf.disable_blurs 1 >/dev/null 2>&1 || true; " +
+		"setprop persist.logd.size 64K >/dev/null 2>&1 || true; " +
+		"setprop pm.dexopt.bg-dexopt skip >/dev/null 2>&1 || true; " +
+		"device_config put activity_manager max_cached_processes 8 >/dev/null 2>&1 || true; " +
+		"touch /dev/.ap_lite_trimmed 2>/dev/null || true; fi"
 	_, _ = c.ADB.Shell(ctx, cmd)
 }
 
