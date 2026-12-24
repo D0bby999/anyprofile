@@ -213,3 +213,17 @@ func (a *App) ClearAPKCache(pkg string) error {
 func (a *App) ClearAPKData(pkg string) error {
 	return a.must(func() error { return a.svc.ClearAPKData(a.ctx, pkg) })
 }
+
+func (a *App) CheckAPKUpdate(pkg string) (service.APKUpdateCheck, error) {
+	if err := a.ready(); err != nil {
+		return service.APKUpdateCheck{}, err
+	}
+	return a.svc.CheckAPKUpdate(a.ctx, pkg)
+}
+
+func (a *App) UpgradeAPK(pkg, filePath string) (store.MobileAPK, error) {
+	if err := a.ready(); err != nil {
+		return store.MobileAPK{}, err
+	}
+	return a.svc.UpgradeAPK(a.ctx, pkg, filePath)
+}

@@ -26,6 +26,14 @@ func (l *Launcher) Adopt() {
 			_ = l.st.DeleteLaunch(ln.ProfileID)
 			continue
 		}
+		if isHeadlessPID(ln.PID) {
+			// Orphaned headless agent browser has a dead CDP pipe after app restart; reap it instead of leaking RAM.
+			l.log.Info("reaping orphaned headless browser", "profile", ln.ProfileID, "pid", ln.PID)
+			askQuit(ln.PID, nil)
+			killTree(ln.PID)
+			_ = l.st.DeleteLaunch(ln.ProfileID)
+			continue
+		}
 		p := &proc{info: Info{ProfileID: ln.ProfileID, State: Running, Mode: ModeNormal, PID: ln.PID, CDPPort: ln.CDPPort},
 			done: make(chan struct{})}
 		running[ln.ProfileID] = true

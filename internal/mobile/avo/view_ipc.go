@@ -493,15 +493,23 @@ func (d *Driver) handleViewEvent(devID string, ev viewEvent) {
 	case "focus":
 		d.applyFocusAudio(devID)
 	case "orientation":
+		var moves []viewMoveCmd
 		d.mu.Lock()
 		if d.orientations == nil {
 			d.orientations = make(map[string]viewOrientation)
 		}
 		if ev.W > 0 && ev.H > 0 && ev.Rotation >= 0 && ev.Rotation <= 3 {
-			d.orientations[devID] = viewOrientation{W: ev.W, H: ev.H, Rotation: ev.Rotation}
+			prev, hadPrev := d.orientations[devID]
+			next := viewOrientation{W: ev.W, H: ev.H, Rotation: ev.Rotation}
+			d.orientations[devID] = next
+			changed := !hadPrev || (prev.W > prev.H) != (next.W > next.H)
+			if changed && len(d.views) >= 2 {
+				moves = d.rearrangeOpenViewsLocked(ev.W, ev.H)
+			}
 		}
 		fn := d.onViewState
 		d.mu.Unlock()
+		sendViewFrames(moves)
 		if fn != nil {
 			fn(devID, "orientation", ev.Landscape)
 		}

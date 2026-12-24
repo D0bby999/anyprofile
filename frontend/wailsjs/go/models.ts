@@ -831,6 +831,30 @@ export namespace service {
 	        this.identityTemplate = source["identityTemplate"];
 	    }
 	}
+	export class APKUpdateCheck {
+	    package: string;
+	    currentVersion: string;
+	    currentCode: number;
+	    latestVersion: string;
+	    latestCode: number;
+	    updateAvailable: boolean;
+	    source: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new APKUpdateCheck(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.package = source["package"];
+	        this.currentVersion = source["currentVersion"];
+	        this.currentCode = source["currentCode"];
+	        this.latestVersion = source["latestVersion"];
+	        this.latestCode = source["latestCode"];
+	        this.updateAvailable = source["updateAvailable"];
+	        this.source = source["source"];
+	    }
+	}
 	export class ProxyRow {
 	    id: string;
 	    label: string;

@@ -78,6 +78,10 @@ export function CancelHandoff(arg1) {
   return window['go']['main']['App']['CancelHandoff'](arg1);
 }
 
+export function CheckAPKUpdate(arg1) {
+  return window['go']['main']['App']['CheckAPKUpdate'](arg1);
+}
+
 export function CheckAllProxies() {
   return window['go']['main']['App']['CheckAllProxies']();
 }
@@ -956,6 +960,10 @@ export function UpdateStatus() {
 
 export function UpdateTemplate(arg1) {
   return window['go']['main']['App']['UpdateTemplate'](arg1);
+}
+
+export function UpgradeAPK(arg1, arg2) {
+  return window['go']['main']['App']['UpgradeAPK'](arg1, arg2);
 }
 
 export function VerifyMobilePlayProtect(arg1) {

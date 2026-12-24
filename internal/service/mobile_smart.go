@@ -321,9 +321,9 @@ func (s *Service) applyMobileHotkeys(ctx context.Context, on bool) {
 		switch action {
 		case "arrange":
 			s.smartMu.Lock()
-			layout := "row"
+			layout := "expose"
 			if s.hotkeyLayoutAlt {
-				layout = "grid2x2"
+				layout = "row"
 			}
 			s.hotkeyLayoutAlt = !s.hotkeyLayoutAlt
 			s.smartMu.Unlock()

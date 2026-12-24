@@ -51,6 +51,7 @@ type proc struct {
 	done         chan struct{}
 	sessionID    int64
 	started      time.Time
+	lastActive   atomic.Int64
 	behind       bool
 	headless     bool
 	forceRestore bool
@@ -74,6 +75,8 @@ type Launcher struct {
 	focusEpoch  atomic.Int64
 
 	readyTimeout, termGrace time.Duration
+	agentIdleTimeout        time.Duration
+	reaperOnce              sync.Once
 	TestArgs                []string
 
 	Capture bool
@@ -94,7 +97,51 @@ func New(st *store.Store, sec secrets.Store, dirs paths.Dirs, engines []engine.E
 		onChange = func(Info) {}
 	}
 	return &Launcher{st: st, sec: sec, dirs: dirs, engines: m, onChange: onChange, log: log,
-		procs: map[string]*proc{}, gate: newLaunchGate(), readyTimeout: 15 * time.Second, termGrace: 8 * time.Second}
+		procs: map[string]*proc{}, gate: newLaunchGate(), readyTimeout: 15 * time.Second, termGrace: 8 * time.Second,
+		agentIdleTimeout: 10 * time.Minute}
+}
+
+func (l *Launcher) SetAgentIdleTimeout(d time.Duration) {
+	l.mu.Lock()
+	l.agentIdleTimeout = d
+	l.mu.Unlock()
+}
+
+func (l *Launcher) ensureIdleReaper() {
+	l.reaperOnce.Do(func() {
+		go func() {
+			for {
+				l.mu.Lock()
+				timeout := l.agentIdleTimeout
+				l.mu.Unlock()
+				interval := 30 * time.Second
+				if timeout > 0 && timeout/2 < interval {
+					interval = max(20*time.Millisecond, timeout/2)
+				}
+				time.Sleep(interval)
+				if timeout <= 0 {
+					continue
+				}
+				now := time.Now()
+				var stale []string
+				l.mu.Lock()
+				for id, p := range l.procs {
+					if p.info.State != Running || p.info.Mode != ModeAgent || !p.headless {
+						continue
+					}
+					last := p.lastActive.Load()
+					if last > 0 && now.Sub(time.Unix(0, last)) >= timeout {
+						stale = append(stale, id)
+					}
+				}
+				l.mu.Unlock()
+				for _, id := range stale {
+					l.log.Info("auto-closing idle headless agent browser", "profile", id, "idle", timeout)
+					_ = l.Stop(id)
+				}
+			}
+		}()
+	})
 }
 
 func (l *Launcher) SetMaxRunning(n int) { l.gate.SetMax(n) }
@@ -177,6 +224,7 @@ func (l *Launcher) open(ctx context.Context, profileID string, behind bool, mode
 	if p, ok := l.procs[profileID]; ok {
 		pid, state, curMode := p.info.PID, p.info.State, p.info.Mode
 		if state == Running {
+			p.lastActive.Store(time.Now().UnixNano())
 			if !behind && curMode == ModeAgent {
 				l.mu.Unlock()
 				if err := l.Stop(profileID); err != nil {
@@ -242,6 +290,7 @@ func (l *Launcher) Conn(profileID string) (*cdppipe.Conn, bool) {
 	if !ok || p.info.State != Running || p.cdp == nil {
 		return nil, false
 	}
+	p.lastActive.Store(time.Now().UnixNano())
 	return p.cdp, true
 }
 

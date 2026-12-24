@@ -307,6 +307,10 @@ void anyprofileTrayDestroy(void) {
 
 void anyprofileTrayWakeRunLoop(void) {
 	dispatch_async(dispatch_get_main_queue(), ^{
+		// Wails calls [NSApp stop:] from a background goroutine; re-assert on main
+		// thread and post a synthetic event so [NSApp run] exits on the first Quit.
+		[NSApp stop:nil];
+		[NSApp abortModal];
 		NSEvent *ev = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
 		                                 location:NSZeroPoint
 		                            modifierFlags:0

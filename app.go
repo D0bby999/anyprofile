@@ -285,7 +285,8 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 				if a.ctx != nil {
 					runtime.Hide(a.ctx)
 				}
-				time.AfterFunc(25*time.Millisecond, wakeTrayRunLoop)
+				time.AfterFunc(40*time.Millisecond, wakeTrayRunLoop)
+				time.AfterFunc(200*time.Millisecond, wakeTrayRunLoop)
 			}
 		}
 	}()

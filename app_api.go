@@ -16,6 +16,7 @@ import (
 
 	"github.com/D0bby999/anyprofile/internal/agent"
 	"github.com/D0bby999/anyprofile/internal/api"
+	"github.com/D0bby999/anyprofile/internal/mobile/realtime"
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/mobile"
 	"github.com/D0bby999/anyprofile/internal/mobile/vm"
@@ -195,6 +196,22 @@ func (m apiMobile) MobileControl(id string) (api.DeviceControl, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+func (m apiMobile) RealtimeControlSocket(id string) (string, error) {
+	return m.svc.RealtimeControlSocket(id)
+}
+
+func (m apiMobile) RealtimeRawTouch(ctx context.Context, id, pointers string) error {
+	return m.svc.RealtimeRawTouch(ctx, id, pointers)
+}
+
+func (m apiMobile) RealtimeCancelTouch(ctx context.Context, id string) error {
+	return m.svc.RealtimeCancelTouch(ctx, id)
+}
+
+func (m apiMobile) RealtimeScreenSize(id string) (int, int) {
+	return m.svc.RealtimeScreenSize(id)
 }
 
 func (m apiMobile) RotateMobile(ctx context.Context, id, orientation string) (bool, error) {
@@ -533,6 +550,30 @@ func (a apiAPK) DeleteAPK(ctx context.Context, pkg string, uninstall bool) error
 	return a.svc.DeleteAPK(ctx, pkg, uninstall)
 }
 
+func (a apiAPK) CheckAPKUpdate(ctx context.Context, pkg string) (api.APKUpdateInfo, error) {
+	u, err := a.svc.CheckAPKUpdate(ctx, pkg)
+	if err != nil {
+		return api.APKUpdateInfo{}, err
+	}
+	return api.APKUpdateInfo{
+		Package:         u.Package,
+		CurrentVersion:  u.CurrentVersion,
+		CurrentCode:     u.CurrentCode,
+		LatestVersion:   u.LatestVersion,
+		LatestCode:      u.LatestCode,
+		UpdateAvailable: u.UpdateAvailable,
+		Source:          u.Source,
+	}, nil
+}
+
+func (a apiAPK) UpgradeAPK(ctx context.Context, pkg, filePath string) (api.APKApp, error) {
+	rec, err := a.svc.UpgradeAPK(ctx, pkg, filePath)
+	if err != nil {
+		return api.APKApp{}, err
+	}
+	return a.toAPIAPK(rec, a.proxyCountries(), a.svc.APKHostRunning()), nil
+}
+
 func (a apiAPK) APKAccounts(pkg string) ([]api.APKAccount, error) {
 	rows, err := a.svc.ListAPKAccounts(pkg)
 	if err != nil {
@@ -627,6 +668,11 @@ func (a *App) restartAPI() {
 	if a.svc.Mobile != nil {
 		srv.Mobile = apiMobile{a.svc}
 		srv.APK = apiAPK{a.svc}
+		if hub, herr := realtime.NewHub(filepath.Join(a.svc.Dirs.Mobile(), "realtime")); herr == nil {
+			srv.Realtime = hub
+		} else {
+			a.svc.Log.Warn("realtime hub init", "err", herr)
+		}
 	}
 	if err := srv.Start(); err != nil {
 		a.api.err = err.Error()

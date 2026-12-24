@@ -24,6 +24,9 @@ const (
 	windowGap     = 10
 	windowCascade = 28
 	windowRailW   = 36
+	exposeEdge    = 20
+	exposeGapX    = 18
+	exposeGapY    = 42 // macOS ~28px titlebar + 14px breathing gap
 )
 
 func defaultWindow(n, sw, sh int) windowState {
@@ -123,6 +126,71 @@ func gridSlots(a windowRect, cols, rows, count, sw, sh int) []windowState {
 	return out
 }
 
+// exposeSlots mirrors macOS Mission Control / Exposé: picks the row count that
+// maximizes uniform window area, puts shorter rows on top, and centers every row.
+func exposeSlots(a windowRect, count, sw, sh int) []windowState {
+	if count <= 0 {
+		return nil
+	}
+	if count == 1 {
+		s := defaultWindowIn(a, 0, sw, sh)
+		winW := s.W + windowRailW
+		s.X = a.X + max((a.W-winW)/2, exposeEdge)
+		s.Y = a.Y + max((a.H-s.H)/2, exposeEdge)
+		return []windowState{s}
+	}
+	bestRows, bestW, bestH, bestArea := 1, 0, 0, -1
+	for rows := 1; rows <= count; rows++ {
+		maxCols := (count + rows - 1) / rows
+		availW := a.W - 2*exposeEdge - (maxCols-1)*exposeGapX - maxCols*windowRailW
+		availH := a.H - 2*exposeEdge - (rows-1)*exposeGapY
+		if availW < maxCols*140 || availH < rows*100 {
+			continue
+		}
+		maxCellW := availW / maxCols
+		maxCellH := availH / rows
+		ch := min(maxCellH, maxCellW*sh/sw)
+		if ch > 860 {
+			ch = 860
+		}
+		cw := ch * sw / sh
+		if cw > maxCellW {
+			cw = maxCellW
+			ch = cw * sh / sw
+		}
+		if cw*ch > bestArea {
+			bestRows, bestW, bestH, bestArea = rows, cw, ch, cw*ch
+		}
+	}
+	if bestArea < 0 {
+		cols := (count + 1) / 2
+		return gridSlots(a, cols, 2, count, sw, sh)
+	}
+	base := count / bestRows
+	rem := count % bestRows
+	shortRows := bestRows - rem
+	totalH := bestRows*bestH + (bestRows-1)*exposeGapY
+	startY := a.Y + max((a.H-totalH)/2, exposeEdge)
+	winW := bestW + windowRailW
+	out := make([]windowState, 0, count)
+	for r := 0; r < bestRows; r++ {
+		nRow := base
+		if r >= shortRows {
+			nRow = base + 1
+		}
+		rowTotalW := nRow*winW + (nRow-1)*exposeGapX
+		startX := a.X + max((a.W-rowTotalW)/2, exposeEdge)
+		y := min(max(startY+r*(bestH+exposeGapY), a.Y+8), max(a.Y+a.H-bestH-8, a.Y+8))
+		for c := 0; c < nRow; c++ {
+			x := min(max(startX+c*(winW+exposeGapX), a.X+8), max(a.X+a.W-winW-8, a.X+8))
+			out = append(out, windowState{
+				X: x, Y: y, W: bestW, H: bestH, Landscape: sw > sh,
+			})
+		}
+	}
+	return out
+}
+
 func arrangeLayout(a windowRect, layout string, count, sw, sh int) []windowState {
 	if count <= 0 {
 		return nil
@@ -131,6 +199,8 @@ func arrangeLayout(a windowRect, layout string, count, sw, sh int) []windowState
 		sw, sh = screenW, screenH
 	}
 	switch layout {
+	case "expose":
+		return exposeSlots(a, count, sw, sh)
 	case "grid2x2":
 		rows := 1
 		if count > 2 {

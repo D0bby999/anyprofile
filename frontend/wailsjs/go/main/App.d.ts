@@ -51,6 +51,8 @@ export function BulkStopMobileDevices(arg1:Array<string>):Promise<service.BulkMo
 
 export function CancelHandoff(arg1:string):Promise<void>;
 
+export function CheckAPKUpdate(arg1:string):Promise<service.APKUpdateCheck>;
+
 export function CheckAllProxies():Promise<number>;
 
 export function CheckProxy(arg1:string):Promise<store.Proxy>;
@@ -490,5 +492,7 @@ export function UpdateSite(arg1:string,arg2:service.SiteInput):Promise<void>;
 export function UpdateStatus():Promise<service.UpdateStatus>;
 
 export function UpdateTemplate(arg1:store.Template):Promise<void>;
+
+export function UpgradeAPK(arg1:string,arg2:string):Promise<store.MobileAPK>;
 
 export function VerifyMobilePlayProtect(arg1:string):Promise<vm.PlayProtectInfo>;

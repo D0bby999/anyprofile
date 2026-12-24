@@ -420,7 +420,8 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .drawer-name { min-width: 0; max-width: 100%; padding: 2px 6px; margin-left: -6px; border: 0; border-radius: var(--r-sm); background: none; color: var(--ink); font: inherit; font-size: var(--t-md); font-weight: 650; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
 .drawer-name:hover { background: var(--surface-hover); }
 .drawer-name-input { flex: 1; min-width: 0; font-size: var(--t-md); font-weight: 650; }
-.drawer-sub { color: var(--muted); font-size: var(--t-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-sub { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: var(--t-xs); min-width: 0; }
+.drawer-sub > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .drawer-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; }
 .drawer-actions .spacer, .drawer-title .spacer { flex: 1; }
 .tabs { display: flex; gap: 4px; margin: 4px 0 10px; }
@@ -1106,6 +1107,10 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .apk-acc-dot.is-run { background: var(--success); opacity: 1; }
 .apk-acc-dot.is-afk { background: var(--warn); opacity: 1; }
 .apk-acc-actions { display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.apk-acc-sep { width: 1px; height: 16px; background: var(--line); margin: 0 4px; flex: 0 0 auto; }
+.apk-acc-actions .iconbtn.danger { opacity: 0.65; }
+.apk-acc-actions .iconbtn.danger:hover:not(:disabled) { opacity: 1; }
+.apk-danger-zone { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); }
 .apk-rename-btn { opacity: 0; flex: 0 0 auto; transition: opacity 120ms ease; }
 .apk-table tbody tr:hover .apk-rename-btn,
 .apk-rename-btn:focus-visible { opacity: 1; }

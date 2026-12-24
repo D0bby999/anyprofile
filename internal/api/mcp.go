@@ -18,6 +18,7 @@ import (
 	"github.com/D0bby999/anyprofile/internal/agent"
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/automation"
+	"github.com/D0bby999/anyprofile/internal/mobile/realtime"
 	"github.com/D0bby999/anyprofile/internal/update"
 )
 
@@ -157,7 +158,11 @@ type fillFormIn struct {
 
 type screenshotIn struct {
 	tabArg
-	Annotate bool `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark [eN] boxes off-DOM"`
+	Annotate  bool           `json:"annotate,omitempty" jsonschema:"draw Set-of-Mark [eN] boxes off-DOM"`
+	Region    *realtime.Rect `json:"region,omitempty" jsonschema:"optional crop region {x,y,w,h} in CSS viewport coordinates"`
+	IfChanged bool           `json:"if_changed,omitempty" jsonschema:"omit image payload when dHash matches since_hash (0 vision tokens)"`
+	SinceHash string         `json:"since_hash,omitempty" jsonschema:"16-char hex dHash from a previous screenshot"`
+	Quality   int            `json:"quality,omitempty" jsonschema:"JPEG quality 1-100 (optional)"`
 }
 
 type extractIn struct {
@@ -288,7 +293,7 @@ func toolTimeoutFor(name string) time.Duration {
 		return 310 * time.Second
 	case "download_media":
 		return 600 * time.Second
-	case "open_device", "open_apk", "open_apk_account",
+	case "open_device", "open_apk", "open_apk_account", "apk_upgrade",
 		"device_install_apk", "apk_add", "device_push_file", "apk_push_file", "device_reset":
 		return 300 * time.Second
 	default:
@@ -555,6 +560,9 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 				s.addAPKManageTools(srv, am)
 			}
 		}
+	}
+	if (wantMob && s.Mobile != nil) || (wantAPK && s.APK != nil) {
+		s.addRealtimeTools(srv)
 	}
 	if wantManage && s.App != nil && s.AgentManage {
 		s.addAppTools(srv)
@@ -1116,7 +1124,7 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			return text(out), nil
 		})
 
-	add(s, srv, "screenshot", "A picture of what the tab shows, at most 1280 pixels wide. Pass annotate: true to draw Set-of-Mark boxes [eN] on interactive elements off-DOM. Untrusted page content.", true,
+	add(s, srv, "screenshot", "A picture of what the tab shows, at most 1280 pixels wide. Pass annotate: true to draw Set-of-Mark boxes [eN] on interactive elements off-DOM, region: {x,y,w,h} to crop, or if_changed: true with since_hash to skip unchanged frames at 0 vision tokens. Untrusted page content.", true,
 		func(ctx context.Context, in screenshotIn) (*mcp.CallToolResult, error) {
 			_, b, tab, err := s.sessionTab(ctx, in.Profile, in.Tab)
 			if err != nil {
@@ -1126,9 +1134,18 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			if err != nil {
 				return nil, err
 			}
-			content := []mcp.Content{&mcp.ImageContent{Data: img, MIMEType: "image/jpeg"}}
+			outImg, hashHex, changed, perr := processBrowserScreenshot(img, vw, vh, in.Region, in.IfChanged, in.SinceHash, in.Quality)
+			if perr != nil {
+				return nil, perr
+			}
+			if !changed {
+				return text(fmt.Sprintf("Unchanged (hash=%s, viewport=%dx%d).", hashHex, vw, vh)), nil
+			}
+			content := []mcp.Content{&mcp.ImageContent{Data: outImg, MIMEType: "image/jpeg"}}
 			if vw > 0 && vh > 0 {
-				content = append(content, &mcp.TextContent{Text: fmt.Sprintf("Viewport: %dx%d (click_at uses CSS viewport coordinates).", vw, vh)})
+				content = append(content, &mcp.TextContent{Text: fmt.Sprintf("Viewport: %dx%d hash=%s (click_at uses CSS viewport coordinates).", vw, vh, hashHex)})
+			} else if hashHex != "" {
+				content = append(content, &mcp.TextContent{Text: fmt.Sprintf("hash=%s", hashHex)})
 			}
 			return &mcp.CallToolResult{Content: content}, nil
 		})
@@ -1178,6 +1195,7 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			return tabLine(t), nil
 		})
 
+	s.addBrowserRealtimeTools(srv)
 	return srv
 }
 

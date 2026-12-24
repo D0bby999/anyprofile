@@ -178,10 +178,15 @@ func (l *Launcher) start(ctx context.Context, p *proc) error {
 		return err
 	}
 	p.info.PID, p.info.CDPPort, p.started = pid, cdp, time.Now()
+	p.lastActive.Store(p.started.UnixNano())
 	p.info.State = Running
 	info := p.info
 	started = true
+	headlessAgent := p.headless && p.info.Mode == ModeAgent
 	l.mu.Unlock()
+	if headlessAgent {
+		l.ensureIdleReaper()
+	}
 	l.onChange(info)
 	if !p.behind {
 		go l.bringFront(pid)

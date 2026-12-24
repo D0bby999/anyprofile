@@ -360,7 +360,7 @@ loop:
 	}
 	wg.Wait()
 	if res.OK >= 2 {
-		_, _ = s.ArrangeMobileWindows(ctx, "row")
+		_, _ = s.ArrangeMobileWindows(ctx, "expose")
 	}
 	return res
 }

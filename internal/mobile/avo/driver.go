@@ -80,7 +80,8 @@ type Driver struct {
 
 	mu            sync.Mutex
 	procs         map[string]*proc
-	views         map[string]vm.WindowState // live/opening viewport bounds for overlap-free MuMu slot placement
+	views         map[string]vm.WindowState // live/opening viewport bounds for overlap-free slot placement
+	viewOrder     []string
 	metrics       map[string]mobile.Metrics
 	focusAudio    bool
 	userMuted     map[string]bool
@@ -537,7 +538,13 @@ func activateGPULayerProps(ctx context.Context, a adb.Client) {
 }
 
 const virtWifiScript = `settings put global captive_portal_mode 0
+settings put global bluetooth_on 0
+pm disable-user --user 0 com.android.bluetooth >/dev/null 2>&1 || true
 settings put secure immersive_mode_confirmations confirmed
+settings put secure anr_show_background 0
+settings put global show_first_crash_dialog 0
+locksettings set-disabled true >/dev/null 2>&1 || true
+wm dismiss-keyguard >/dev/null 2>&1 || true
 cmd wifi set-wifi-enabled enabled
 for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
   cmd wifi status 2>/dev/null | grep -q "Wifi is connected" && break
@@ -1127,6 +1134,83 @@ func (d *Driver) HumanSwipe(ctx context.Context, dev mobile.Device, x1, y1, x2, 
 		return errors.New("the device is not running")
 	}
 	_, err := sendControl(ctx, p.ctrlSock, fmt.Sprintf("human-swipe %d %d %d %d %d", x1, y1, x2, y2, ms))
+	return err
+}
+
+func (d *Driver) ControlSocket(id string) (string, error) {
+	p := d.proc(id)
+	if p == nil || p.ctrlSock == "" {
+		return "", errors.New("the device is not running")
+	}
+	return p.ctrlSock, nil
+}
+
+func (d *Driver) RawTouch(ctx context.Context, dev mobile.Device, pointers string) error {
+	p := d.proc(dev.ID)
+	if p == nil || p.ctrlSock == "" {
+		return errors.New("the device is not running")
+	}
+	cmd := "touch 0"
+	if s := strings.TrimSpace(pointers); s != "" {
+		w, h, rot := dev.ScreenW, dev.ScreenH, 0
+		d.mu.Lock()
+		if o, ok := d.orientations[dev.ID]; ok && o.W > 0 && o.H > 0 {
+			w, h, rot = o.W, o.H, o.Rotation
+		}
+		d.mu.Unlock()
+		if w <= 0 {
+			w = 780
+		}
+		if h <= 0 {
+			h = 1688
+		}
+		// Scale logical display pixels to avo-vmm physical VirtIO TOUCH_RANGE (0..32767).
+		var scaled []string
+		for _, tok := range strings.Fields(s) {
+			parts := strings.Split(tok, ":")
+			if len(parts) == 3 {
+				id, err0 := strconv.Atoi(parts[0])
+				x, err1 := strconv.Atoi(parts[1])
+				y, err2 := strconv.Atoi(parts[2])
+				if err0 == nil && err1 == nil && err2 == nil {
+					lx := float64(x) / float64(max(1, w-1))
+					ly := float64(y) / float64(max(1, h-1))
+					lx = min(1.0, max(0.0, lx))
+					ly = min(1.0, max(0.0, ly))
+					nx, ny := lx, ly
+					switch rot {
+					case 1:
+						nx, ny = 1.0-ly, lx
+					case 2:
+						nx, ny = 1.0-lx, 1.0-ly
+					case 3:
+						nx, ny = ly, 1.0-lx
+					}
+					sx := int(nx * 32767.0)
+					sy := int(ny * 32767.0)
+					scaled = append(scaled, fmt.Sprintf("%d:%d:%d", id, sx, sy))
+					continue
+				}
+			}
+			scaled = append(scaled, tok)
+		}
+		cmd = "touch 0 " + strings.Join(scaled, " ")
+	}
+	_, err := sendControl(ctx, p.ctrlSock, cmd)
+	return err
+}
+
+// CancelTouch aborts active pointers with ACTION_CANCEL (MT_TOOL_PALM), falling back to an edge escape drag on older avo-vmm binaries.
+func (d *Driver) CancelTouch(ctx context.Context, dev mobile.Device) error {
+	p := d.proc(dev.ID)
+	if p == nil || p.ctrlSock == "" {
+		return errors.New("the device is not running")
+	}
+	if _, err := sendControl(ctx, p.ctrlSock, "touch-cancel 0"); err == nil {
+		return nil
+	}
+	_, _ = sendControl(ctx, p.ctrlSock, "touch 0 1:0:0")
+	_, err := sendControl(ctx, p.ctrlSock, "touch 0")
 	return err
 }
 

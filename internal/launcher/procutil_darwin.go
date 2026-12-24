@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -43,6 +44,17 @@ func singletonPID(userDataDir string) int {
 	}
 	pid, _ := strconv.Atoi(target[i+1:])
 	return pid
+}
+
+func isHeadlessPID(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
+	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(out), "--headless")
 }
 
 func sameProcess(pid int, startTime string) bool {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Api, service, store } from '../api'
 import { t } from '../i18n'
 import { errorText, relativeTime } from '../lib/format'
@@ -40,8 +40,63 @@ export function ApkDrawer({
   const [proxyId, setProxyId] = useState(app.proxyId || '')
   const [applyingProxy, setApplyingProxy] = useState(false)
   const [advanced, setAdvanced] = useState(false)
+  const [checkingPkg, setCheckingPkg] = useState<string | null>(null)
+  const [upgradingPkg, setUpgradingPkg] = useState<string | null>(null)
+  const [updateInfo, setUpdateInfo] = useState<service.APKUpdateCheck | null>(null)
+  const activePkgRef = useRef(app.package)
+  const checkingUpdate = checkingPkg === app.package
+  const upgrading = upgradingPkg === app.package
 
-  useEffect(() => { setProxyId(app.proxyId || '') }, [app.package, app.proxyId])
+  useEffect(() => {
+    activePkgRef.current = app.package
+    setProxyId(app.proxyId || '')
+    setUpdateInfo(null)
+  }, [app.package, app.proxyId])
+
+  const checkUpdate = async () => {
+    const pkg = app.package
+    setCheckingPkg(pkg)
+    try {
+      const res = await Api.CheckAPKUpdate(pkg)
+      if (activePkgRef.current !== pkg) return
+      setUpdateInfo(res)
+      if (!res.updateAvailable && res.source !== 'unavailable' && res.source !== 'direct') {
+        toast.info(t.apk.upToDate)
+      }
+    } catch (e) {
+      if (activePkgRef.current === pkg) toast.error(errorText(e))
+    } finally {
+      setCheckingPkg((cur) => (cur === pkg ? null : cur))
+    }
+  }
+
+  const upgrade = async (filePath = '', targetPkg = app.package, targetLabel = app.label) => {
+    setUpgradingPkg(targetPkg)
+    try {
+      const updated = await Api.UpgradeAPK(targetPkg, filePath)
+      if (activePkgRef.current === targetPkg) {
+        setUpdateInfo(null)
+      }
+      toast.success(t.apk.updated(updated.label || targetLabel, updated.versionName || ''))
+      onChanged()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setUpgradingPkg((cur) => (cur === targetPkg ? null : cur))
+    }
+  }
+
+  const upgradeFromFile = async () => {
+    const pkg = app.package
+    const label = app.label
+    try {
+      const fp = await Api.PickAPKFile()
+      if (!fp) return
+      await upgrade(fp, pkg, label)
+    } catch (e) {
+      toast.error(errorText(e))
+    }
+  }
 
   const update = async (patch: Partial<{ label: string; orientation: string; proxyId: string; notes: string; identityTemplate: string }>) => {
     try {
@@ -82,10 +137,19 @@ export function ApkDrawer({
         </div>
         <div className="drawer-sub">
           <span>{app.package} · v{app.versionName}</span>
+          <span className="chip">{app.abis?.length ? app.abis[0] : t.apk.universalAbi}</span>
         </div>
         <div className="drawer-actions">
-          <span className="chip">{app.abis?.length ? app.abis[0] : t.apk.universalAbi}</span>
-          <span className="spacer" />
+          <button
+            type="button"
+            className={`btn sm primary actbtn${working ? ' busy' : ''}`}
+            aria-busy={working}
+            disabled={!canUse || working}
+            onClick={() => onOpen(app)}
+          >
+            <Icon name={working ? 'refresh' : 'play'} className="icon sm" />
+            {working ? t.apk.opening : t.apk.open}
+          </button>
           {hostRunning && onCloseApp && (
             <button
               type="button"
@@ -97,6 +161,7 @@ export function ApkDrawer({
               {t.apk.closeApp}
             </button>
           )}
+          <span className="spacer" />
           {onMultiAcc && (
             <button
               type="button"
@@ -108,16 +173,6 @@ export function ApkDrawer({
               {t.apk.multiAccBtn}
             </button>
           )}
-          <button
-            type="button"
-            className={`btn sm primary actbtn${working ? ' busy' : ''}`}
-            aria-busy={working}
-            disabled={!canUse || working}
-            onClick={() => onOpen(app)}
-          >
-            <Icon name={working ? 'refresh' : 'play'} className="icon sm" />
-            {working ? t.apk.opening : t.apk.open}
-          </button>
         </div>
       </header>
 
@@ -200,26 +255,30 @@ export function ApkDrawer({
                       {running && onStopAccount && (
                         <button
                           type="button"
-                          className="iconbtn sm"
+                          className="btn sm"
                           disabled={accBusy}
                           aria-label={`${t.apk.closeApp} ${acc.name}`}
                           title={t.apk.closeApp}
                           onClick={() => onStopAccount(acc)}
                         >
-                          <Icon name="stop" className="icon sm" />
+                          <Icon name="stop" className="icon xs" />
+                          {t.apk.closeApp}
                         </button>
                       )}
                       {onDeleteAccount && (
-                        <button
-                          type="button"
-                          className="iconbtn sm danger"
-                          disabled={accBusy}
-                          aria-label={`${t.common.delete} ${acc.name}`}
-                          title={t.common.delete}
-                          onClick={() => onDeleteAccount(acc)}
-                        >
-                          <Icon name="trash" className="icon sm" />
-                        </button>
+                        <>
+                          <span className="apk-acc-sep" aria-hidden="true" />
+                          <button
+                            type="button"
+                            className="iconbtn sm danger"
+                            disabled={accBusy}
+                            aria-label={`${t.common.delete} ${acc.name}`}
+                            title={t.common.delete}
+                            onClick={() => onDeleteAccount(acc)}
+                          >
+                            <Icon name="trash" className="icon sm" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -228,6 +287,65 @@ export function ApkDrawer({
             </div>
           </section>
         )}
+        <section className="dgroup" aria-label={t.apk.updateSection}>
+          <h3>
+            {t.apk.updateSection}
+            <span className="chip">v{app.versionName || '-'}</span>
+          </h3>
+          <div className="row" style={{ flexWrap: 'wrap' }}>
+            {updateInfo?.updateAvailable ? (
+              <button
+                type="button"
+                className={`btn sm primary${upgrading ? ' busy' : ''}`}
+                aria-busy={upgrading}
+                disabled={!canUse || working || upgrading}
+                onClick={() => { void upgrade('') }}
+              >
+                <Icon name="refresh" className={upgrading ? 'icon sm spin' : 'icon sm'} />
+                {upgrading ? t.apk.updating : t.apk.updateNow(updateInfo.latestVersion || String(updateInfo.latestCode))}
+              </button>
+            ) : updateInfo?.source === 'direct' ? (
+              <button
+                type="button"
+                className={`btn sm primary${upgrading ? ' busy' : ''}`}
+                aria-busy={upgrading}
+                disabled={!canUse || working || upgrading}
+                onClick={() => { void upgrade('') }}
+              >
+                <Icon name="refresh" className={upgrading ? 'icon sm spin' : 'icon sm'} />
+                {upgrading ? t.apk.updating : t.apk.updateLatest}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={`btn sm${checkingUpdate ? ' busy' : ''}`}
+                aria-busy={checkingUpdate}
+                disabled={!canUse || working || checkingUpdate || upgrading}
+                onClick={() => { void checkUpdate() }}
+              >
+                <Icon name="refresh" className={checkingUpdate ? 'icon sm spin' : 'icon sm'} />
+                {checkingUpdate ? t.apk.checkingUpdate : t.apk.checkUpdate}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn sm"
+              disabled={!canUse || working || upgrading}
+              onClick={() => { void upgradeFromFile() }}
+            >
+              <Icon name="apk" className="icon xs" />
+              {t.apk.updateFromFile}
+            </button>
+          </div>
+          {updateInfo && !updateInfo.updateAvailable && updateInfo.source !== 'direct' && (
+            <span className="dfacts">
+              {updateInfo.source === 'unavailable'
+                ? t.apk.updateUnavailable
+                : `${t.apk.upToDate}${updateInfo.latestVersion ? ` (v${updateInfo.latestVersion})` : ''}`}
+            </span>
+          )}
+        </section>
+
         <section className="dgroup" aria-label={t.drawer.network}>
           <h3>{t.drawer.network}</h3>
           <div className="row nowrap-row">
@@ -381,14 +499,16 @@ export function ApkDrawer({
                   )}
                 </div>
               )}
-              <button
-                type="button"
-                className="btn sm danger textdanger"
-                disabled={working}
-                onClick={() => onRemove(app)}
-              >
-                <Icon name="trash" className="icon sm" />{t.apk.remove}
-              </button>
+              <div className="apk-danger-zone">
+                <button
+                  type="button"
+                  className="btn sm danger textdanger"
+                  disabled={working}
+                  onClick={() => onRemove(app)}
+                >
+                  <Icon name="trash" className="icon sm" />{t.apk.remove}
+                </button>
+              </div>
             </>
           )}
         </section>

@@ -963,3 +963,62 @@ func TestTrashRestorePurgeAPKAccount(t *testing.T) {
 		t.Fatalf("driver.deleted = %v, want 2 accounts deleted", driver.deleted)
 	}
 }
+
+func TestCheckAPKUpdate(t *testing.T) {
+	s, _ := newMobileService(t, "active")
+	ctx := context.Background()
+	const pkg = "com.example.updateapp"
+	if err := s.Store.UpsertMobileAPK(&store.MobileAPK{
+		Package:     pkg,
+		Label:       "Update App",
+		VersionName: "1.0.0",
+		VersionCode: 100,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var srvVerName string
+	var srvVerCode int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"file": map[string]any{
+					"vername":  srvVerName,
+					"vercode":  srvVerCode,
+					"path":     "https://cdn.example.com/app.apk",
+					"filesize": 1234,
+					"malware":  map[string]any{"rank": "TRUSTED"},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	origAptoide := aptoideMetaBaseURL
+	origFDroid := fdroidAPIBaseURL
+	aptoideMetaBaseURL = srv.URL
+	fdroidAPIBaseURL = srv.URL + "/404"
+	defer func() {
+		aptoideMetaBaseURL = origAptoide
+		fdroidAPIBaseURL = origFDroid
+	}()
+
+	srvVerName, srvVerCode = "2.1.0", 210
+	got, err := s.CheckAPKUpdate(ctx, pkg)
+	if err != nil {
+		t.Fatalf("CheckAPKUpdate (newer): %v", err)
+	}
+	if !got.UpdateAvailable || got.LatestVersion != "2.1.0" || got.LatestCode != 210 || got.Source != "aptoide" {
+		t.Fatalf("unexpected newer check: %+v", got)
+	}
+
+	srvVerName, srvVerCode = "1.0.0", 100
+	got, err = s.CheckAPKUpdate(ctx, pkg)
+	if err != nil {
+		t.Fatalf("CheckAPKUpdate (same): %v", err)
+	}
+	if got.UpdateAvailable || got.LatestVersion != "1.0.0" {
+		t.Fatalf("expected up-to-date, got: %+v", got)
+	}
+}

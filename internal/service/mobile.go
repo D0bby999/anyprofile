@@ -1293,6 +1293,60 @@ func (s *Service) MobileControl(id string) (*control.Device, error) {
 	return c, nil
 }
 
+func (s *Service) RealtimeControlSocket(id string) (string, error) {
+	if s.Mobile == nil {
+		return "", apperr.New("mobile_unsupported", "mobile devices are not available")
+	}
+	drv, ok := s.Mobile.Driver().(interface{ ControlSocket(string) (string, error) })
+	if !ok {
+		return "", errors.New("control socket not supported by driver")
+	}
+	return drv.ControlSocket(id)
+}
+
+func (s *Service) RealtimeRawTouch(ctx context.Context, id, pointers string) error {
+	if s.Mobile == nil {
+		return apperr.New("mobile_unsupported", "mobile devices are not available")
+	}
+	d, err := s.Store.GetMobileDevice(id)
+	if err != nil {
+		return err
+	}
+	drv, ok := s.Mobile.Driver().(interface {
+		RawTouch(context.Context, mobile.Device, string) error
+	})
+	if !ok {
+		return errors.New("raw touch not supported by driver")
+	}
+	return drv.RawTouch(ctx, mobileDevice(d), pointers)
+}
+
+func (s *Service) RealtimeCancelTouch(ctx context.Context, id string) error {
+	if s.Mobile == nil {
+		return apperr.New("mobile_unsupported", "mobile devices are not available")
+	}
+	d, err := s.Store.GetMobileDevice(id)
+	if err != nil {
+		return err
+	}
+	drv, ok := s.Mobile.Driver().(interface {
+		CancelTouch(context.Context, mobile.Device) error
+	})
+	if !ok {
+		return errors.New("cancel touch not supported by driver")
+	}
+	return drv.CancelTouch(ctx, mobileDevice(d))
+}
+
+func (s *Service) RealtimeScreenSize(id string) (int, int) {
+	if s.Store != nil {
+		if d, err := s.Store.GetMobileDevice(id); err == nil && d.ScreenW > 0 && d.ScreenH > 0 {
+			return d.ScreenW, d.ScreenH
+		}
+	}
+	return 1080, 1920
+}
+
 func (s *Service) StopAllMobile(ctx context.Context) {
 	if s.Mobile == nil {
 		return

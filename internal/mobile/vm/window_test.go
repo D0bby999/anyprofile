@@ -85,3 +85,41 @@ func TestLandscapeWindowSizingAndGrid(t *testing.T) {
 		}
 	}
 }
+
+func TestExposeLayoutMatchesAppleMissionControl(t *testing.T) {
+	area := windowRect{X: 0, Y: 30, W: 1440, H: 870}
+	// 5 landscape games (1170x540) should pick 3 rows [1, 2, 2] with top window centered,
+	// zero overlap, and strictly larger windows than a naive 3x2 grid.
+	slots := arrangeLayout(area, "expose", 5, 1170, 540)
+	if len(slots) != 5 {
+		t.Fatalf("expose(5) len = %d", len(slots))
+	}
+	if slots[0].Y >= slots[1].Y || slots[1].Y != slots[2].Y || slots[2].Y >= slots[3].Y || slots[3].Y != slots[4].Y {
+		t.Fatalf("expected [1, 2, 2] rows for 5 landscape windows, got %+v", slots)
+	}
+	// Top row single window must be horizontally centered.
+	topCenter := slots[0].X + (slots[0].W+windowRailW)/2
+	areaCenter := area.X + area.W/2
+	if diff := topCenter - areaCenter; diff < -2 || diff > 2 {
+		t.Fatalf("top window not centered: center=%d areaCenter=%d", topCenter, areaCenter)
+	}
+	// Every window stays inside area and no pair overlaps.
+	for i, s := range slots {
+		if s.X < area.X || s.Y < area.Y || s.X+s.W+windowRailW > area.X+area.W || s.Y+s.H > area.Y+area.H {
+			t.Fatalf("slot[%d] out of bounds: %+v", i, s)
+		}
+		for j := i + 1; j < len(slots); j++ {
+			o := slots[j]
+			if s.X < o.X+o.W+windowRailW && o.X < s.X+s.W+windowRailW && s.Y < o.Y+o.H && o.Y < s.Y+s.H {
+				t.Fatalf("slot[%d] overlaps slot[%d]: %+v vs %+v", i, j, s, o)
+			}
+		}
+	}
+	// 4 portrait phones should stay side-by-side in 1 row.
+	phones := arrangeLayout(area, "expose", 4, 780, 1688)
+	for i := 1; i < len(phones); i++ {
+		if phones[i].Y != phones[0].Y {
+			t.Fatalf("expected 4 portrait phones in 1 row, got %+v", phones)
+		}
+	}
+}

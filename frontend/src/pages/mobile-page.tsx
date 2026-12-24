@@ -649,7 +649,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
               {runningRows.length}/{rows.length} {t.mobile.state.running}
             </span>
             <button className="btn sm nodrag" onClick={() => arrange('row')} title={t.mobile.arrangeRow}>{t.mobile.arrangeRow}</button>
-            <button className="btn sm nodrag" onClick={() => arrange('grid2x2')} title={t.mobile.arrangeGrid}>{t.mobile.arrangeGrid}</button>
+            <button className="btn sm nodrag" onClick={() => arrange('expose')} title={t.mobile.arrangeGrid}>{t.mobile.arrangeGrid}</button>
             <button className={`btn sm nodrag${syncActive ? ' primary' : ''}`} disabled={runningRows.length < 2} onClick={() => setSyncOpen(true)}>
               {syncActive ? t.mobile.syncActive : t.mobile.sync}
             </button>

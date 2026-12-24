@@ -36,6 +36,9 @@ const (
 	browserWindowClass = "Chrome_WidgetWin_1"
 )
 
+// shortcut: Windows orphan headless cmdline check deferred; live ModeAgent idle reaper handles cleanup.
+func isHeadlessPID(_ int) bool { return false }
+
 func pidStartTime(pid int) (string, error) {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
 	if err != nil {

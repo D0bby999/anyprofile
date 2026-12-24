@@ -784,6 +784,8 @@ func (s *Service) resolveStoreAPKParts(ctx context.Context, client *http.Client,
 type aptoideMetaResp struct {
 	Data struct {
 		File struct {
+			VerName  string `json:"vername"`
+			VerCode  int64  `json:"vercode"`
 			Path     string `json:"path"`
 			PathAlt  string `json:"path_alt"`
 			FileSize int64  `json:"filesize"`
@@ -802,12 +804,305 @@ type aptoideMetaResp struct {
 	} `json:"data"`
 }
 
+type APKUpdateCheck struct {
+	Package         string `json:"package"`
+	CurrentVersion  string `json:"currentVersion"`
+	CurrentCode     int64  `json:"currentCode"`
+	LatestVersion   string `json:"latestVersion"`
+	LatestCode      int64  `json:"latestCode"`
+	UpdateAvailable bool   `json:"updateAvailable"`
+	Source          string `json:"source"`
+}
+
+func (s *Service) CheckAPKUpdate(ctx context.Context, pkg string) (APKUpdateCheck, error) {
+	if err := s.mobileAllowed(); err != nil {
+		return APKUpdateCheck{}, err
+	}
+	pkg = strings.TrimSpace(pkg)
+	if !apk.ValidPackageName(pkg) {
+		return APKUpdateCheck{}, apperr.New("mobile_package", "invalid package name")
+	}
+	rec, err := s.Store.GetMobileAPK(pkg)
+	if err != nil {
+		return APKUpdateCheck{}, err
+	}
+	out := APKUpdateCheck{
+		Package:        rec.Package,
+		CurrentVersion: rec.VersionName,
+		CurrentCode:    int64(rec.VersionCode),
+		Source:         "unavailable",
+	}
+	client, err := s.apkHTTPClient(rec.ProxyID, 15*time.Second)
+	if err != nil {
+		return out, err
+	}
+	if verName, verCode, ok := s.fetchAptoideAPKVersion(ctx, client, pkg); ok {
+		out.LatestVersion = verName
+		out.LatestCode = verCode
+		out.Source = "aptoide"
+	} else if verName, verCode, ok := s.fetchFDroidAPKVersion(ctx, client, pkg); ok {
+		out.LatestVersion = verName
+		out.LatestCode = verCode
+		out.Source = "fdroid"
+	} else if direct, ok := directOfficialAPKURLs[pkg]; ok && isHTTPSURL(direct) {
+		out.Source = "direct"
+	}
+	curCode := int64(rec.VersionCode)
+	if out.LatestCode > 0 && out.LatestCode > curCode {
+		out.UpdateAvailable = true
+	} else if out.LatestVersion != "" && out.LatestVersion != rec.VersionName && (out.LatestCode == 0 || out.LatestCode >= curCode) {
+		out.UpdateAvailable = true
+	}
+	return out, nil
+}
+
+func (s *Service) UpgradeAPK(ctx context.Context, pkg, filePath string) (store.MobileAPK, error) {
+	if err := s.mobileAllowed(); err != nil {
+		return store.MobileAPK{}, err
+	}
+	pkg = strings.TrimSpace(pkg)
+	if !apk.ValidPackageName(pkg) {
+		return store.MobileAPK{}, apperr.New("mobile_package", "invalid package name")
+	}
+	existing, err := s.Store.GetMobileAPK(pkg)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	if fp := strings.TrimSpace(filePath); fp != "" {
+		s.emitAPKProgress(pkg, "installing", 0, 0)
+		return s.installAPKUpgrade(ctx, existing, fp, true)
+	}
+
+	s.emitAPKProgress(pkg, "resolving", 0, 0)
+	metaClient, err := s.apkHTTPClient(existing.ProxyID, 15*time.Second)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	parts, err := s.resolveStoreAPKParts(ctx, metaClient, pkg)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	dlClient, err := s.apkHTTPClient(existing.ProxyID, 10*time.Minute)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	dlDir := filepath.Join(s.apkCacheDir(), apkDownloadsSubd)
+	if err := os.MkdirAll(dlDir, 0o700); err != nil {
+		return store.MobileAPK{}, err
+	}
+	tmpDir, err := os.MkdirTemp(dlDir, "upgrade-*")
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	defer os.RemoveAll(tmpDir)
+
+	var expectedTotal int64
+	for _, p := range parts {
+		expectedTotal += p.size
+	}
+	var doneTotal int64
+	var lastEmit time.Time
+	reportDL := func(partDone, partTotal int64) {
+		tot := expectedTotal
+		if tot <= 0 && partTotal > 0 {
+			tot = partTotal
+		}
+		now := time.Now()
+		if now.Sub(lastEmit) < 150*time.Millisecond && (tot <= 0 || doneTotal+partDone < tot) {
+			return
+		}
+		lastEmit = now
+		s.emitAPKProgress(pkg, "downloading", doneTotal+partDone, tot)
+	}
+	s.emitAPKProgress(pkg, "downloading", 0, expectedTotal)
+
+	var remaining int64 = maxAPKURLBytes
+	downloaded := make([]string, 0, len(parts))
+	for i, part := range parts {
+		dst := filepath.Join(tmpDir, fmt.Sprintf("%02d_%s", i, part.name))
+		n, dlErr := downloadAPKPart(ctx, dlClient, part.url, dst, remaining, reportDL)
+		if dlErr != nil && part.altURL != "" {
+			n, dlErr = downloadAPKPart(ctx, dlClient, part.altURL, dst, remaining, reportDL)
+		}
+		if dlErr != nil {
+			return store.MobileAPK{}, apperr.New("mobile_apk", fmt.Sprintf("download failed for %s: %v", pkg, dlErr))
+		}
+		remaining -= n
+		doneTotal += n
+		if expectedTotal > 0 && doneTotal > expectedTotal {
+			expectedTotal = doneTotal
+		}
+		downloaded = append(downloaded, dst)
+	}
+	s.emitAPKProgress(pkg, "installing", doneTotal, doneTotal)
+
+	pkgPath := downloaded[0]
+	if len(downloaded) > 1 {
+		pkgPath = filepath.Join(tmpDir, pkg+".apks")
+		if err := packSplitAPKs(downloaded, pkgPath); err != nil {
+			return store.MobileAPK{}, err
+		}
+	}
+	return s.installAPKUpgrade(ctx, existing, pkgPath, false)
+}
+
+func (s *Service) installAPKUpgrade(ctx context.Context, existing store.MobileAPK, filePath string, cacheFile bool) (store.MobileAPK, error) {
+	if !s.apkAccountMu.TryLock() {
+		return store.MobileAPK{}, mobile.ErrBusy
+	}
+	defer s.apkAccountMu.Unlock()
+
+	info, err := s.InspectAPK(ctx, filePath)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	if info.Package != existing.Package {
+		return store.MobileAPK{}, apperr.New("mobile_apk_mismatch", fmt.Sprintf("selected APK is %s, expected %s", info.Package, existing.Package))
+	}
+	if !info.ABICompatible {
+		return store.MobileAPK{}, apperr.New("mobile_apk_abi", info.ABIWarning)
+	}
+
+	devID, err := s.ensureAPKDevice(ctx, existing.DeviceID)
+	if err != nil {
+		return store.MobileAPK{}, err
+	}
+	if !s.mobileRunning(devID) {
+		if _, err := s.StartMobileDeviceHeadless(ctx, devID); err != nil {
+			return store.MobileAPK{}, err
+		}
+	}
+	s.resumeAPKHost(devID)
+	if _, err := s.InstallMobileApps(ctx, devID, []string{filePath}); err != nil {
+		return store.MobileAPK{}, err
+	}
+
+	// Best-effort upgrade on currently running cloned account VMs of this package.
+	if devs, derr := s.Store.ListMobileDevices(store.ProfileFilter{}); derr == nil {
+		for _, d := range devs {
+			if d.ID != devID && d.APKPackage == existing.Package && s.mobileRunning(d.ID) {
+				_, _ = s.InstallMobileApps(ctx, d.ID, []string{filePath})
+			}
+		}
+	}
+
+	cachedPath := existing.FilePath
+	if cacheFile {
+		cachedPath = filePath
+		if dir := s.apkCacheDir(); os.MkdirAll(dir, 0o700) == nil {
+			dst := filepath.Join(dir, info.Package+strings.ToLower(filepath.Ext(filePath)))
+			if copyAPKFile(filePath, dst) == nil {
+				cachedPath = dst
+			}
+		}
+	}
+
+	rec := existing
+	rec.VersionName = info.VersionName
+	rec.VersionCode = info.VersionCode
+	if info.LaunchActivity != "" {
+		rec.LaunchActivity = info.LaunchActivity
+	}
+	if len(info.ABIs) > 0 {
+		rec.ABIs = info.ABIs
+	}
+	if info.IconData != "" {
+		rec.IconData = info.IconData
+	}
+	rec.DeviceID = devID
+	rec.FilePath = cachedPath
+
+	if err := s.Store.UpsertMobileAPK(&rec); err != nil {
+		return store.MobileAPK{}, err
+	}
+	s.notify("apk")
+	return s.Store.GetMobileAPK(rec.Package)
+}
+
+func (s *Service) fetchAptoideAPKVersion(ctx context.Context, client *http.Client, pkg string) (string, int64, bool) {
+	if aptoideIncompleteSplitPkgs[pkg] {
+		return "", 0, false
+	}
+	abis := s.apkHostABIs()
+	hw := base64.StdEncoding.EncodeToString([]byte("myCPU=" + strings.Join(abis, ",") + "&sdk=32&myService=gms"))
+	u, err := url.Parse(aptoideMetaBaseURL)
+	if err != nil {
+		return "", 0, false
+	}
+	q := u.Query()
+	q.Set("package_name", pkg)
+	q.Set("aab", "1")
+	q.Set("q", hw)
+	u.RawQuery = q.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", 0, false
+	}
+	req.Header.Set("User-Agent", "AnyProfile/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, false
+	}
+	var parsed aptoideMetaResp
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&parsed); err != nil {
+		return "", 0, false
+	}
+	rank := strings.ToUpper(strings.TrimSpace(parsed.Data.File.Malware.Rank))
+	if rank == "CRITICAL" || rank == "WARNING" {
+		return "", 0, false
+	}
+	if !isHTTPSURL(strings.TrimSpace(parsed.Data.File.Path)) && !isHTTPSURL(strings.TrimSpace(parsed.Data.File.PathAlt)) {
+		return "", 0, false
+	}
+	return strings.TrimSpace(parsed.Data.File.VerName), parsed.Data.File.VerCode, true
+}
+
+func (s *Service) fetchFDroidAPKVersion(ctx context.Context, client *http.Client, pkg string) (string, int64, bool) {
+	metaURL := strings.TrimRight(fdroidAPIBaseURL, "/") + "/" + url.PathEscape(pkg)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+	if err != nil {
+		return "", 0, false
+	}
+	req.Header.Set("User-Agent", "AnyProfile/1.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, false
+	}
+	var meta struct {
+		SuggestedVersionCode int64 `json:"suggestedVersionCode"`
+		Packages             []struct {
+			VersionName string `json:"versionName"`
+			VersionCode int64  `json:"versionCode"`
+		} `json:"packages"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&meta); err != nil || meta.SuggestedVersionCode <= 0 {
+		return "", 0, false
+	}
+	verName := ""
+	for _, p := range meta.Packages {
+		if p.VersionCode == meta.SuggestedVersionCode {
+			verName = strings.TrimSpace(p.VersionName)
+			break
+		}
+	}
+	return verName, meta.SuggestedVersionCode, true
+}
+
 func (s *Service) fetchAptoideAPKParts(ctx context.Context, client *http.Client, pkg string) ([]storeAPKPart, bool) {
 	if aptoideIncompleteSplitPkgs[pkg] {
 		return nil, false
 	}
 	abis := s.apkHostABIs()
-	hw := base64.StdEncoding.EncodeToString([]byte("myCPU=" + strings.Join(abis, ",") + "&sdk=35&myService=gms"))
+	hw := base64.StdEncoding.EncodeToString([]byte("myCPU=" + strings.Join(abis, ",") + "&sdk=32&myService=gms"))
 	u, err := url.Parse(aptoideMetaBaseURL)
 	if err != nil {
 		return nil, false

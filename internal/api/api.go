@@ -20,6 +20,7 @@ import (
 
 	"github.com/D0bby999/anyprofile/internal/agent"
 	"github.com/D0bby999/anyprofile/internal/apperr"
+	"github.com/D0bby999/anyprofile/internal/mobile/realtime"
 	"github.com/D0bby999/anyprofile/internal/store"
 )
 
@@ -56,6 +57,7 @@ type Server struct {
 	Mobile           MobileBackend
 	APK              APKBackend
 	Media            MediaBackend
+	Realtime         *realtime.Hub
 	prompts          promptSet
 	App              AppBackend
 	AgentManage      bool
@@ -85,6 +87,9 @@ func (s *Server) Start() error {
 }
 
 func (s *Server) Close() {
+	if s.Realtime != nil {
+		s.Realtime.Close()
+	}
 	if s.srv == nil {
 		return
 	}
@@ -112,6 +117,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/flows", s.saveFlow)
 	mux.HandleFunc("DELETE /v1/flows/{name}", s.deleteFlow)
 	mux.HandleFunc("POST /v1/flows/{name}/run", s.runFlowHTTP)
+	mux.HandleFunc("GET /v1/mobile/{id}/stream", s.mobileStreamWS)
 	if s.Agent != nil {
 		mux.Handle("/mcp", s.mcpHandler())
 	}

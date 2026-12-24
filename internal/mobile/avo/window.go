@@ -57,37 +57,157 @@ func rectsOverlap(a, b vm.WindowState) bool {
 	return a.X < b.X+b.W+railW && b.X < a.X+a.W+railW && a.Y < b.Y+b.H && b.Y < a.Y+a.H
 }
 
-func (d *Driver) nextCleanSlotLocked(excludeID string, sw, sh int) (vm.WindowState, bool) {
-	if len(d.views) == 0 {
-		return vm.WindowState{}, false
+func (d *Driver) trackViewOrderLocked(id string) {
+	for _, existing := range d.viewOrder {
+		if existing == id {
+			return
+		}
 	}
-	var others []vm.WindowState
-	for id, r := range d.views {
+	d.viewOrder = append(d.viewOrder, id)
+}
+
+func (d *Driver) removeViewOrderLocked(id string) {
+	for i, existing := range d.viewOrder {
+		if existing == id {
+			d.viewOrder = append(d.viewOrder[:i], d.viewOrder[i+1:]...)
+			return
+		}
+	}
+}
+
+func (d *Driver) otherOpenViewIDsLocked(excludeID string) []string {
+	var out []string
+	seen := make(map[string]bool, len(d.views))
+	for _, id := range d.viewOrder {
 		if id == excludeID {
 			continue
 		}
-		if s, ok := d.loadWindow(mobile.Device{ID: id}); ok && !s.Minimized {
-			r = s
+		if _, ok := d.views[id]; ok {
+			out = append(out, id)
+			seen[id] = true
 		}
-		others = append(others, r)
 	}
-	if len(others) == 0 {
-		return vm.WindowState{}, false
+	for id := range d.views {
+		if id == excludeID || seen[id] {
+			continue
+		}
+		out = append(out, id)
 	}
-	for slot := 0; slot < len(others)+4; slot++ {
-		cand := vm.DefaultWindow(slot, sw, sh)
-		clash := false
-		for _, o := range others {
-			if rectsOverlap(cand, o) {
-				clash = true
-				break
+	return out
+}
+
+type viewMoveCmd struct {
+	ipc  *viewIPC
+	slot vm.WindowState
+}
+
+func sendViewFrames(moves []viewMoveCmd) {
+	for _, mv := range moves {
+		if mv.ipc == nil {
+			continue
+		}
+		mv.ipc.send(map[string]any{
+			"cmd": "set-frame",
+			"x":   mv.slot.X,
+			"y":   mv.slot.Y,
+			"w":   mv.slot.W,
+			"h":   mv.slot.H,
+		})
+	}
+}
+
+func (d *Driver) viewDimsLocked(id string, fallbackW, fallbackH int) (int, int) {
+	if o, ok := d.orientations[id]; ok && o.W > 0 && o.H > 0 {
+		return o.W, o.H
+	}
+	if s, ok := d.views[id]; ok && s.W > 0 && s.H > 0 {
+		return s.W, s.H
+	}
+	if fallbackW > 0 && fallbackH > 0 {
+		return fallbackW, fallbackH
+	}
+	return 780, 1688
+}
+
+// fitInsideCell keeps each window's own aspect ratio centered inside its Exposé cell
+// so a temporarily portrait window never stretches landscape siblings (or vice versa).
+func fitInsideCell(cell vm.WindowState, sw, sh int) vm.WindowState {
+	if sw <= 0 || sh <= 0 || cell.W <= 0 || cell.H <= 0 {
+		return cell
+	}
+	if (cell.W > cell.H) == (sw > sh) {
+		cell.Landscape = sw > sh
+		return cell
+	}
+	w, h := cell.W, cell.W*sh/sw
+	if h > cell.H {
+		h = cell.H
+		w = h * sw / sh
+	}
+	if w < 120 {
+		w = 120
+	}
+	if h < 120 {
+		h = 120
+	}
+	out := cell
+	out.X = cell.X + (cell.W-w)/2
+	out.Y = cell.Y + (cell.H-h)/2
+	out.W = w
+	out.H = h
+	out.Landscape = sw > sh
+	return out
+}
+
+func (d *Driver) rearrangeOpenViewsLocked(fallbackW, fallbackH int) []viewMoveCmd {
+	ids := d.otherOpenViewIDsLocked("")
+	if len(ids) < 2 {
+		return nil
+	}
+	// Pick grid cell aspect from the majority orientation among open views.
+	landCount, portCount := 0, 0
+	var landW, landH, portW, portH int
+	for _, id := range ids {
+		w, h := d.viewDimsLocked(id, fallbackW, fallbackH)
+		if w > h {
+			landCount++
+			if landW == 0 {
+				landW, landH = w, h
+			}
+		} else {
+			portCount++
+			if portW == 0 {
+				portW, portH = w, h
 			}
 		}
-		if !clash {
-			return cand, true
+	}
+	baseW, baseH := fallbackW, fallbackH
+	if landCount >= portCount && landW > 0 {
+		baseW, baseH = landW, landH
+	} else if portW > 0 {
+		baseW, baseH = portW, portH
+	}
+	a, hasArea := vm.ScreenWorkArea()
+	if !hasArea {
+		a = vm.WindowRect{X: 0, Y: 30, W: 1440, H: 840}
+	}
+	slots := vm.ArrangeLayout(a, "expose", len(ids), baseW, baseH)
+	moves := make([]viewMoveCmd, 0, len(ids))
+	for i, id := range ids {
+		w, h := d.viewDimsLocked(id, baseW, baseH)
+		slot := fitInsideCell(slots[i], w, h)
+		if prev, okPrev := d.views[id]; okPrev {
+			slot.OnTop, slot.Unpinned, slot.Muted = prev.OnTop, prev.Unpinned, prev.Muted
+			if prev.X == slot.X && prev.Y == slot.Y && prev.W == slot.W && prev.H == slot.H {
+				continue
+			}
+		}
+		d.views[id] = slot
+		if op := d.procs[id]; op != nil && op.ipc != nil {
+			moves = append(moves, viewMoveCmd{ipc: op.ipc, slot: slot})
 		}
 	}
-	return vm.DefaultWindow(len(others), sw, sh), true
+	return moves
 }
 
 func (d *Driver) showOn(ctx context.Context, dev mobile.Device, p *proc) {
@@ -127,29 +247,42 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		d.mu.Lock()
 	}
 
+	var rearrange []viewMoveCmd
+
 	saved, ok := d.loadWindow(dev)
 	effW, effH := d.effectiveDimsLocked(dev, saved, ok)
 	var pos vm.WindowState
 	switch {
 	case forced != nil:
 		pos = *forced
+		d.views[dev.ID] = pos
+		d.trackViewOrderLocked(dev.ID)
 	default:
-		if next, hasOthers := d.nextCleanSlotLocked(dev.ID, effW, effH); hasOthers {
-			pos = next
+		if len(d.otherOpenViewIDsLocked(dev.ID)) > 0 {
+			d.views[dev.ID] = vm.WindowState{W: effW, H: effH, Landscape: effW > effH}
+			d.trackViewOrderLocked(dev.ID)
+			rearrange = d.rearrangeOpenViewsLocked(effW, effH)
+			pos = d.views[dev.ID]
 			if ok {
 				pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
+				d.views[dev.ID] = pos
 			}
 		} else if ok && (saved.W > saved.H) == (effW > effH) {
 			pos = saved
+			d.views[dev.ID] = pos
+			d.trackViewOrderLocked(dev.ID)
 		} else {
 			pos = vm.DefaultWindow(0, effW, effH)
 			if ok {
 				pos.OnTop, pos.Unpinned, pos.Muted = saved.OnTop, saved.Unpinned, saved.Muted
 			}
+			d.views[dev.ID] = pos
+			d.trackViewOrderLocked(dev.ID)
 		}
 	}
-	d.views[dev.ID] = pos
 	d.mu.Unlock()
+
+	sendViewFrames(rearrange)
 
 	if saved.Minimized {
 		saved.Minimized = false
@@ -166,8 +299,13 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 			badge, hasBadge := d.badges[dev.ID]
 			sr, hasSync := d.syncRoles[dev.ID]
 			omode := d.orientModes[dev.ID]
+			curFrame, hasCurFrame := d.views[dev.ID]
+			multiOpen := len(d.views) >= 2
 			d.mu.Unlock()
 			v.send(map[string]any{"cmd": "set-fps", "fg": fg, "bg": bg, "hidden": hid, "afk": afk, "keepRunning": kr})
+			if multiOpen && hasCurFrame {
+				v.send(map[string]any{"cmd": "set-frame", "x": curFrame.X, "y": curFrame.Y, "w": curFrame.W, "h": curFrame.H})
+			}
 			if omode == "landscape" || omode == "portrait" {
 				v.send(map[string]any{"cmd": "set-orientation", "landscape": omode == "landscape", "silent": true})
 			} else {
@@ -228,6 +366,7 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		ipc.close()
 		d.mu.Lock()
 		delete(d.views, dev.ID)
+		d.removeViewOrderLocked(dev.ID)
 		d.mu.Unlock()
 		d.log.Warn("start anyprofile-view", "device", dev.ID, "err", err)
 		return
@@ -256,6 +395,7 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 			p.viewAppMode = false
 			p.ipc = nil
 			delete(d.views, dev.ID)
+			d.removeViewOrderLocked(dev.ID)
 		}
 		closeFn := d.onViewState
 		d.mu.Unlock()
@@ -415,16 +555,47 @@ func (d *Driver) ArrangeWindows(ctx context.Context, layout string, devs []mobil
 	if len(open) == 0 {
 		return 0
 	}
+	dims := make([][2]int, len(open))
+	landCount, portCount := 0, 0
+	var landW, landH, portW, portH int
 	d.mu.Lock()
-	s0, ok0 := d.loadWindow(open[0])
-	baseW, baseH := d.effectiveDimsLocked(open[0], s0, ok0)
+	for i, dev := range open {
+		s0, ok0 := d.loadWindow(dev)
+		w, h := d.effectiveDimsLocked(dev, s0, ok0)
+		dims[i] = [2]int{w, h}
+		if w > h {
+			landCount++
+			if landW == 0 {
+				landW, landH = w, h
+			}
+		} else {
+			portCount++
+			if portW == 0 {
+				portW, portH = w, h
+			}
+		}
+	}
 	d.mu.Unlock()
+	baseW, baseH := dims[0][0], dims[0][1]
+	if layout == "expose" {
+		if landCount >= portCount && landW > 0 {
+			baseW, baseH = landW, landH
+		} else if portW > 0 {
+			baseW, baseH = portW, portH
+		}
+	}
 	slots := vm.ArrangeLayout(a, layout, len(open), baseW, baseH)
 	for i, dev := range open {
 		prev, ok := d.loadWindow(dev)
 		s := slots[i]
+		if layout == "expose" {
+			s = fitInsideCell(s, dims[i][0], dims[i][1])
+		}
 		if ok {
-			s.OnTop, s.Unpinned, s.Muted, s.Landscape = prev.OnTop, prev.Unpinned, prev.Muted, prev.Landscape
+			s.OnTop, s.Unpinned, s.Muted = prev.OnTop, prev.Unpinned, prev.Muted
+			if layout != "expose" {
+				s.Landscape = prev.Landscape
+			}
 		}
 		_ = d.saveWindow(dev, s)
 		if p := d.proc(dev.ID); p != nil {
