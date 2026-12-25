@@ -4,6 +4,7 @@ import { service } from '../api'
 import { t } from '../i18n'
 import { relativeTime, sinceSpan } from '../lib/format'
 import { countryFlag, countryName } from '../lib/flags'
+import { health } from '../lib/health'
 import { machineKnown, machineLabel } from '../lib/persona'
 import type { Site } from '../lib/sites'
 import { Icon } from './icons'
@@ -42,6 +43,7 @@ type Props = {
   prefs?: TablePrefs
   onReorder?: (ids: string[]) => void
   onDragBlocked?: () => void
+  engineReady?: boolean
 }
 
 const CONTROLS = 'input, button, a, select, textarea, label, [role="menu"]'
@@ -104,8 +106,11 @@ export function ProfileTable(p: Props) {
     regrip.current = id
     p.onReorder(moveTo(ids, id, i + step))
   }
+  const engineReady = p.engineReady ?? true
   const head = (key: SortKey, label: string, className?: string) => (
-    <th className={`sortable ${className ?? ''}`} onClick={() => p.onSort(key)} title={key === 'lastOpen' ? t.profiles.sortLastOpen : undefined}
+    <th className={`sortable ${className ?? ''}`} tabIndex={0} onClick={() => p.onSort(key)}
+      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); p.onSort(key) } }}
+      title={key === 'lastOpen' ? t.profiles.sortLastOpen : undefined}
       aria-sort={p.sort.key === key ? (p.sort.desc ? 'descending' : 'ascending') : undefined}>
       <span className="sorthead">{label}{p.sort.key === key && <Icon name={p.sort.desc ? 'sortDown' : 'sortUp'} className="icon sm" />}</span>
     </th>
@@ -131,12 +136,14 @@ export function ProfileTable(p: Props) {
           const busy = r.state === 'starting' || r.state === 'stopping'
           const agentMode = running && r.mode === 'agent'
           const agent = !!p.agents?.has(r.id) || agentMode
+          const h = health(r, now)
+          const inlineAlert = h.label && h.level !== 'ok' && h.level !== 'none' ? h : null
           const cls = [p.selected.has(r.id) ? 'selected' : '', running ? 'running' : '', agent ? 'agent' : '', p.activeId === r.id ? 'active' : '', p.cursorId === r.id ? 'cursor' : '', dragging === r.id ? 'dragging' : ''].join(' ').trim()
           return (
             <tr key={r.id} data-id={r.id} className={cls || undefined}
               onPointerDown={(e) => { if (!(e.target as HTMLElement).closest(CONTROLS) || (e.target as HTMLElement).closest('.grip')) press(e, r.id) }} aria-current={p.activeId === r.id ? 'true' : undefined} title={agent ? t.agent.title : undefined}
               onClick={(e) => { if (e.detail <= 1 && !(e.target as HTMLElement).closest(CONTROLS)) p.onSelectRow?.(r.id) }}
-              onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest(CONTROLS)) (running ? p.onFocus(r.id) : !busy && !queued && p.onStart(r.id)) }}>
+              onDoubleClick={(e) => { if (!(e.target as HTMLElement).closest(CONTROLS)) (running ? p.onFocus(r.id) : engineReady && !busy && !queued && p.onStart(r.id)) }}>
               <td className="col-check"><input type="checkbox" checked={p.selected.has(r.id)}
                 onClick={(e) => p.onToggle(r.id, e.shiftKey)} onChange={() => {}} aria-label={r.name} /></td>
               <td className="col-no">
@@ -155,6 +162,12 @@ export function ProfileTable(p: Props) {
                 <span className="sub">
                   {
 }
+                  {(agentMode || inlineAlert) && (
+                    <span className="status-inline" aria-hidden="true">
+                      {agentMode && <span className="chip accent status-inline-pill" data-label={t.mode.agent}><span className="dot" /></span>}
+                      {inlineAlert && <span className={`chip ${inlineAlert.tone ?? inlineAlert.level} status-inline-pill`} data-label={inlineAlert.label} title={inlineAlert.reasons.join(' · ')}><span className="dot" /></span>}
+                    </span>
+                  )}
                   {r.proxyLabel && (
                     <span className="proxy-inline" title={`${t.profiles.colProxy}: ${r.proxyLabel}`}>
                       {r.proxyCountry && (
@@ -165,9 +178,10 @@ export function ProfileTable(p: Props) {
                       )}{r.proxyLabel}
                     </span>
                   )}
-                  {machineKnown(r) && <span>{machineLabel(r)}</span>}
+                  {machineKnown(r) && <span className="machine-inline" title={machineLabel(r)}>{machineLabel(r)}</span>}
                   {r.engine === 'fury' && <span className="chip engine-tag">{t.engines.names.fury}</span>}
-                  {r.tags.map((x) => <span key={x} className="tag">{x}</span>)}
+                  {r.tags.slice(0, 2).map((x) => <span key={x} className="tag">{x}</span>)}
+                  {r.tags.length > 2 && <span className="tag" title={r.tags.slice(2).join(', ')}>+{r.tags.length - 2}</span>}
                 </span>
               </td>
               {shown('site') && <td className="col-site"><SiteBadges ids={r.sites} sites={p.sites} /></td>}
@@ -200,8 +214,8 @@ export function ProfileTable(p: Props) {
                       <Icon name={busy ? 'refresh' : queued ? 'x' : 'stop'} className="icon sm" /><ActLabel shown={queued ? t.common.cancel : t.profiles.stop} />
                     </button>
                   ) : (
-                    <button className={`btn sm open actbtn${busy ? ' busy' : ''}`} aria-busy={busy} disabled={busy} onClick={() => p.onStart(r.id)}
-                      aria-label={busy ? t.profiles.opening : undefined} title={busy ? t.profiles.opening : undefined}>
+                    <button className={`btn sm open actbtn${busy ? ' busy' : ''}`} aria-busy={busy} disabled={busy || !engineReady} onClick={() => p.onStart(r.id)}
+                      aria-label={busy ? t.profiles.opening : undefined} title={busy ? t.profiles.opening : !engineReady ? t.profiles.engineMissing : undefined}>
                       <Icon name={busy ? 'refresh' : 'play'} className="icon sm" /><ActLabel shown={t.profiles.open} />
                     </button>
                   )}

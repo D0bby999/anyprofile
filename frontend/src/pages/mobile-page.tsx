@@ -64,7 +64,9 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
   const [editing, setEditing] = useState<'new' | null>(null)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [query, setQuery] = useState('')
-  const [busy, setBusy] = useState('')
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set())
+  const [bulkBusy, setBulkBusy] = useState(false)
+  const anyBusy = bulkBusy || busyIds.size > 0
   const [installing, setInstalling] = useState<EngineProgress | null>(null)
   const [recording, setRecording] = useState<Set<string>>(new Set())
   const [viewing, setViewing] = useState<service.MobileRow | null>(null)
@@ -152,8 +154,20 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
 
   const trashSelected = async () => {
     const ids = [...selected]
-    if (ids.length === 0) return
-    setBusy('bulk')
+    if (ids.length === 0 || bulkBusy) return
+    if (rows.some((r) => selected.has(r.id) && r.state !== 'stopped')) return
+    const ok = await confirm({
+      title: language === 'vi'
+        ? `Chuyển ${ids.length} thiết bị vào thùng rác?`
+        : `Move ${ids.length} selected device${ids.length === 1 ? '' : 's'} to trash?`,
+      body: language === 'vi'
+        ? 'Bạn có thể khôi phục các thiết bị này trong mục Thùng rác.'
+        : 'You can restore these devices from Trash.',
+      confirm: t.common.delete,
+      danger: true,
+    })
+    if (!ok) return
+    setBulkBusy(true)
     try {
       for (const id of ids) {
         await Api.TrashMobileDevice(id)
@@ -171,7 +185,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     } catch (e) {
       toast.error(errorText(e))
     } finally {
-      setBusy('')
+      setBulkBusy(false)
       reload()
     }
   }
@@ -201,6 +215,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
   const confirm = useConfirm()
 
   useEffect(() => { Api.ListProxies().then((p) => setProxies(p ?? [])).catch(() => {}) }, [rows])
+  useEffect(() => { Api.MobileSyncStatus?.().then((st) => { if (st) setSyncActive(!!st.active) }).catch(() => {}) }, [])
 
   const canUse = !!avail?.pro && !!avail?.ready
   const lastCreateSeq = useRef(createSeq)
@@ -256,25 +271,44 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
   })
 
   const run = async (id: string, fn: () => Promise<unknown>, done?: string) => {
-    setBusy(id)
+    setBusyIds((prev) => new Set(prev).add(id))
     try {
       await fn()
       if (done) toast.success(done)
     } catch (e) {
       toast.error(errorText(e))
     } finally {
-      setBusy('')
+      setBusyIds((prev) => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
       reload()
     }
   }
 
-  const open = (r: Pick<service.MobileRow, 'id'>, justCreated = false) => run(r.id, async () => {
-    const res = await Api.StartMobileDevice(r.id).catch((err) => {
-      if (justCreated) throw new Error(t.mobile.createdButStopped(errorText(err)))
-      throw err
+  const open = async (r: Pick<service.MobileRow, 'id'> & Partial<Pick<service.MobileRow, 'proxyId'>>, justCreated = false) => {
+    const proxyId = r.proxyId ?? rows.find((x) => x.id === r.id)?.proxyId
+    const proxy = proxyId ? proxies.find((x) => x.id === proxyId) : undefined
+    if (proxy?.failedAt) {
+      const ok = await confirm({
+        title: language === 'vi'
+          ? `Proxy "${proxy.label}" đang lỗi (${t.proxies.failed}). Vẫn mở thiết bị?`
+          : `Proxy "${proxy.label}" failed (${t.proxies.failed}). Start device anyway?`,
+        body: t.mobile.proxyDown,
+        confirm: t.mobile.open,
+        danger: true,
+      })
+      if (!ok) return
+    }
+    return run(r.id, async () => {
+      const res = await Api.StartMobileDevice(r.id).catch((err) => {
+        if (justCreated) throw new Error(t.mobile.createdButStopped(errorText(err)))
+        throw err
+      })
+      if (res.warning === 'ram_tight') toast.info(t.mobile.ramTight)
     })
-    if (res.warning === 'ram_tight') toast.info(t.mobile.ramTight)
-  })
+  }
 
   const screenshot = (id: string) => run(id, async () => {
     const path = await Api.ScreenshotMobileDevice(id)
@@ -327,26 +361,47 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     }
   }
 
+  const runBulk = async (fn: () => Promise<void>) => {
+    if (bulkBusy) return
+    setBulkBusy(true)
+    try {
+      await fn()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setBulkBusy(false)
+    }
+  }
+
   const bulkStart = async () => {
-    const ids = rows.filter((r) => selected.has(r.id) && canOpen(r)).map((r) => r.id)
-    const res = await Api.BulkStartMobileDevices(ids)
-    toast.success(t.mobile.bulkDone(res.ok, res.failed))
-    setSelected(new Set())
-    reload()
+    const ids = rows.filter((r) => selected.has(r.id) && r.state === 'stopped' && canOpen(r)).map((r) => r.id)
+    if (!ids.length) return
+    await runBulk(async () => {
+      const res = await Api.BulkStartMobileDevices(ids)
+      toast.success(t.mobile.bulkDone(res.ok, res.failed))
+      setSelected(new Set())
+      reload()
+    })
   }
 
   const bulkStop = async () => {
-    const ids = [...selected]
-    const res = await Api.BulkStopMobileDevices(ids)
-    toast.success(t.mobile.bulkDone(res.ok, res.failed))
-    setSelected(new Set())
-    reload()
+    const ids = rows.filter((r) => selected.has(r.id) && r.state === 'running').map((r) => r.id)
+    if (!ids.length) return
+    await runBulk(async () => {
+      const res = await Api.BulkStopMobileDevices(ids)
+      toast.success(t.mobile.bulkDone(res.ok, res.failed))
+      setSelected(new Set())
+      reload()
+    })
   }
 
   const bulkInstall = async () => {
-    const ids = [...selected]
-    const res = await Api.BulkInstallMobileApps(ids)
-    if (res.ok + res.failed > 0) toast.success(t.mobile.bulkDone(res.ok, res.failed))
+    const ids = rows.filter((r) => selected.has(r.id) && r.state === 'running').map((r) => r.id)
+    if (!ids.length) return
+    await runBulk(async () => {
+      const res = await Api.BulkInstallMobileApps(ids)
+      if (res.ok + res.failed > 0) toast.success(t.mobile.bulkDone(res.ok, res.failed))
+    })
   }
 
   const rotateDevice = (id: string) => run(id, () => Api.RotateMobileDevice(id), t.mobile.rotated)
@@ -356,19 +411,23 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
   const bulkRotate = async () => {
     const ids = rows.filter((r) => selected.has(r.id) && r.state === 'running').map((r) => r.id)
     if (!ids.length) return
-    const res = await Api.BulkRotateMobileDevices(ids, '')
-    toast.success(t.mobile.bulkDone(res.ok, res.failed))
-    reload()
+    await runBulk(async () => {
+      const res = await Api.BulkRotateMobileDevices(ids, '')
+      toast.success(t.mobile.bulkDone(res.ok, res.failed))
+      reload()
+    })
   }
 
   const bulkAfk = async () => {
     const ids = rows.filter((r) => selected.has(r.id) && r.state === 'running').map((r) => r.id)
     if (!ids.length) return
-    const res = await Api.BulkSendMobileToAFK(ids)
-    toast.success(t.mobile.bulkDone(res.ok, res.failed))
-    setSelected(new Set())
-    reload()
-    refreshHostStats()
+    await runBulk(async () => {
+      const res = await Api.BulkSendMobileToAFK(ids)
+      toast.success(t.mobile.bulkDone(res.ok, res.failed))
+      setSelected(new Set())
+      reload()
+      refreshHostStats()
+    })
   }
 
   const bulkCopyGsf = async () => {
@@ -450,7 +509,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
 
   const renderDevice = (r: service.MobileRow, i: number) => {
     const card = view === 'cards'
-    const working = busy === r.id || busyStates.includes(r.state)
+    const working = bulkBusy || busyIds.has(r.id) || busyStates.includes(r.state)
     const running = r.state === 'running'
     const stopping = running || r.state === 'stopping'
     const isActive = activeId === r.id
@@ -544,9 +603,11 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
     </>
     if (card) {
       const canDrop = draggedCard && draggedCard.id !== r.id && draggedCard.pinned === r.pinned
-      const thumbLabel = phase || (r.state === 'stopped' ? (language === 'vi' ? 'Đã tắt' : 'Powered Off') : (t.mobile.state[r.state] || r.state))
+      const thumbLabel = phase || (t.mobile.state[r.state] || r.state)
       return <div key={r.id} role="listitem" data-id={r.id} className={`mumu-card ${cls}${dropCard === r.id ? ' drop-target' : ''}`}
-        onClick={onClick} onDragOver={(e) => {
+        onClick={onClick}
+        onDoubleClick={(e) => { if (!(e.target as Element).closest(CONTROLS)) (running ? run(r.id, () => Api.ShowMobileDevice(r.id)) : !working && canOpen(r) && open(r)) }}
+        onDragOver={(e) => {
           if (!canDrop) return
           e.preventDefault()
           e.dataTransfer.dropEffect = 'move'
@@ -589,6 +650,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
             <span className="mumu-res-line">{r.screenW || 780} × {r.screenH || 1688} | {r.density || 320} DPI</span>
           </div>
           {proxy}
+          {tags.length > 0 && <div className="mumu-card-tags">{tags}</div>}
           {error}
         </div>
         <div className="row mobile-actions mumu-card-actions">{actions}</div>
@@ -637,7 +699,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
   return (
     <>
       <PageHead title={t.mobile.title} badge={t.mobile.beta} sub={t.mobile.total(rows.length)}>
-        <button className="btn primary nodrag" disabled={!canUse} onClick={() => setEditing('new')}>
+        <button className="btn nodrag" disabled={!canUse} onClick={() => setEditing('new')}>
           <Icon name="plus" />{t.mobile.newDevice}
         </button>
       </PageHead>
@@ -755,20 +817,20 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
             {rows.length > 0 && <div className={`toolbar mobile-toolbar${selected.size ? ' selecting' : ''}`}>
               {selected.size > 0 ? <div className="row mobile-bulk">
                 <span className="selcount">{t.profiles.selected(selected.size)}</span>
-                <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && canOpen(r))} onClick={bulkStart}>{t.mobile.bulkOpen}</button>
-                <button type="button" className="btn sm" disabled={!!busy} onClick={bulkStop}>{t.mobile.bulkClose}</button>
-                <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkRotate}>{t.mobile.bulkRotate}</button>
-                <button type="button" className="btn sm" disabled={!!busy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkAfk}>{t.mobile.bulkAfk}</button>
-                <button type="button" className="btn sm" disabled={!!busy} onClick={bulkInstall}>{t.mobile.bulkInstall}</button>
+                <button type="button" className="btn sm" disabled={anyBusy || !rows.some((r) => selected.has(r.id) && r.state === 'stopped' && canOpen(r))} onClick={bulkStart}>{t.mobile.bulkOpen}</button>
+                <button type="button" className="btn sm" disabled={anyBusy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkStop}>{t.mobile.bulkClose}</button>
+                <button type="button" className="btn sm" disabled={anyBusy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkRotate}>{t.mobile.bulkRotate}</button>
+                <button type="button" className="btn sm" disabled={anyBusy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkAfk}>{t.mobile.bulkAfk}</button>
+                <button type="button" className="btn sm" disabled={anyBusy || !rows.some((r) => selected.has(r.id) && r.state === 'running')} onClick={bulkInstall}>{t.mobile.bulkInstall}</button>
                 {rows.some((r) => selected.has(r.id) && r.withGms) && (
-                  <button type="button" className="btn sm" disabled={!!busy} onClick={bulkCopyGsf}>
+                  <button type="button" className="btn sm" disabled={anyBusy} onClick={bulkCopyGsf}>
                     <Icon name="copy" className="icon sm" />{t.mobile.bulkCopyGsf}
                   </button>
                 )}
-                <button type="button" className="btn sm danger" disabled={!!busy} onClick={trashSelected}>
+                <button type="button" className="btn sm danger" disabled={anyBusy || rows.some((r) => selected.has(r.id) && r.state !== 'stopped')} onClick={trashSelected}>
                   <Icon name="trash" className="icon sm" />{t.common.delete}
                 </button>
-                <button type="button" className="btn sm" disabled={!!busy} onClick={() => setSelected(new Set())}>
+                <button type="button" className="btn sm" disabled={anyBusy} onClick={() => setSelected(new Set())}>
                   {t.common.cancel}
                 </button>
               </div> : <>
@@ -834,13 +896,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
               onRecord={toggleRecording}
               onTop={toggleTop}
               onBackup={(id) => run(id, () => Api.BackupMobileDevice(id), t.mobile.backupDone)}
-              onRestore={async (id) => {
-                const r = rows.find((x) => x.id === id)
-                if (!r) return
-                if (await confirm({ ...t.confirm.restoreMobile(relativeTime(r.backedUpAt)), danger: true })) {
-                  run(id, () => Api.RestoreMobileBackup(id), t.mobile.restoreDone)
-                }
-              }}
+              onRestore={(id) => run(id, () => Api.RestoreMobileBackup(id), t.mobile.restoreDone)}
               onInstallAurora={installAurora}
               onInstallApps={installApps}
               onClone={(row) => setCloneRow(row)}
@@ -848,7 +904,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
               onFixPlayProtect={fixPlayProtect}
               onTrash={trash}
               recording={recording.has(active.id)}
-              busy={busy === active.id}
+              busy={bulkBusy || busyIds.has(active.id)}
               onChanged={reload}
             />
           )}
@@ -877,7 +933,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
       {macroOpen && <MobileMacroPanel running={runningRows} onClose={() => setMacroOpen(false)} onToast={(m) => toast.success(m)} />}
       {editing === 'new' && (
         <MobileDialog existingNames={rows.map((r) => r.name)} onClose={() => setEditing(null)}
-          onSaved={(id) => { setEditing(null); reload(); void open({ id }, true) }} />
+          onSaved={(id, proxyId) => { setEditing(null); reload(); if (proxyId !== '') void open({ id, proxyId }, true) }} />
       )}
     </>
   )
@@ -909,14 +965,14 @@ function MobileRowMenu({ row, running, busy, recording, vertical, onRotate, onAf
           {running && <button role="menuitem" onClick={() => act(onScreenshot)}>{t.mobile.screenshot}</button>}
           {running && <button role="menuitem" onClick={() => act(onRecord)}>{recording ? t.mobile.stopRecording : t.mobile.recordScreen}</button>}
           {running && <button role="menuitem" onClick={() => act(onTop)}>{t.mobile.alwaysOnTop}</button>}
-          {running && <button role="menuitem" onClick={() => act(onFixPlayProtect)}>{t.mobile.fixPlayProtect}</button>}
+          {running && row.withGms && <button role="menuitem" onClick={() => act(onFixPlayProtect)}>{t.mobile.fixPlayProtect}</button>}
           <button role="menuitem" onClick={() => act(onEdit)}>{t.mobile.edit}</button>
           <button role="menuitem" disabled={running} onClick={() => act(onClone)}>{t.mobile.clone}</button>
-          <button role="menuitem" onClick={() => act(onCompact)}>{t.mobile.compactDisk}</button>
+          <button role="menuitem" disabled={running} onClick={() => act(onCompact)}>{t.mobile.compactDisk}</button>
           <button role="menuitem" disabled={running} onClick={() => act(onBackup)}>{t.mobile.backup}</button>
           {row.backedUpAt && <button role="menuitem" disabled={running} onClick={() => act(onRestore)}>{t.mobile.restoreBackup}</button>}
           <hr />
-          <button role="menuitem" onClick={() => act(onTrash)}>{t.mobile.trash}</button>
+          <button role="menuitem" disabled={running} onClick={() => act(onTrash)}>{t.mobile.trash}</button>
       </PopMenu>
     </div>
   )

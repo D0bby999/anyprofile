@@ -87,34 +87,82 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
     out.sort((a, b) => Number(b.pinned) - Number(a.pinned) || key(a).localeCompare(key(b), language) * (sort.desc ? -1 : 1))
     return out
   }, [rows, sites, view, query, sort, order])
+  useEffect(() => {
+    const ids = new Set(visible.map((r) => r.id))
+    setSelected((cur) => {
+      if (cur.size === 0) return cur
+      let changed = false
+      const next = new Set<string>()
+      for (const id of cur) {
+        if (ids.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : cur
+    })
+  }, [visible])
+
   const reorder = sort.key === 'no' && !sort.desc ? (shown: string[]) => {
+    const prev = order
     const whole = [...rows].sort((a, b) => rank(a, order) - rank(b, order)).map((r) => r.id)
     const next = mergeOrder(whole, shown)
-    setOrder(new Map(next.map((id, i) => [id, i + 1])))
-    Api.SetProfileOrder(next).catch(showError)
+    const nextOrder = new Map(next.map((id, i) => [id, i + 1]))
+    setOrder(nextOrder)
+    Api.SetProfileOrder(next).catch((e) => {
+      setOrder((cur) => (cur === nextOrder ? prev : cur))
+      showError(e)
+    })
   } : undefined
 
-  const run = async (fn: () => Promise<unknown>) => {
-    setBusy(true)
+  const busyIdsRef = useRef<Set<string>>(new Set())
+  const bulkBusyRef = useRef(false)
+  const run = async (fn: () => Promise<unknown>, id?: string) => {
+    if (id) {
+      if (busyIdsRef.current.has(id)) return
+      busyIdsRef.current.add(id)
+    } else {
+      if (bulkBusyRef.current) return
+      bulkBusyRef.current = true
+      setBusy(true)
+    }
     try {
       await fn()
     } catch (e) {
       showError(e)
     } finally {
-      setBusy(false)
+      if (id) {
+        busyIdsRef.current.delete(id)
+      } else {
+        bulkBusyRef.current = false
+        setBusy(false)
+      }
     }
   }
   const bulk = (fn: (ids: string[]) => Promise<Record<string, string>>) => run(async () => {
     const errs = Object.values((await fn([...selected])) ?? {})
     if (errs.length) showError(errs[0])
   })
-  const openSelected = () => run(async () => {
-    const ids = [...selected]
-    const errs = Object.values((await Api.StartProfiles(ids)) ?? {})
-    if (errs.length) { showError(errs[0]); return }
-    if (ids.length > 6) toast.success(t.profiles.openedMany(ids.length), { label: t.profiles.arrange, run: arrange })
-    else toast.success(t.profiles.opened(ids.length))
-  })
+  const startProfile = (id: string) => {
+    if (!engineReady) { onNeedEngine(); return }
+    run(() => Api.StartProfile(id), id)
+  }
+  const startAgent = (id: string) => {
+    if (!engineReady) { onNeedEngine(); return }
+    run(() => Api.StartProfileAgent(id), id)
+  }
+  const stopProfile = (id: string) => run(() => Api.StopProfile(id), id)
+  const focusProfile = (id: string) => {
+    Api.FocusProfile(id)?.catch(showError)
+  }
+  const openSelected = () => {
+    if (!engineReady) { onNeedEngine(); return }
+    return run(async () => {
+      const ids = [...selected]
+      const errs = Object.values((await Api.StartProfiles(ids)) ?? {})
+      if (errs.length) { showError(errs[0]); return }
+      if (ids.length > 6) toast.success(t.profiles.openedMany(ids.length), { label: t.profiles.arrange, run: arrange })
+      else toast.success(t.profiles.opened(ids.length))
+    })
+  }
   const onSort = (key: SortKey) => setSort((s) => ({ key, desc: s.key === key ? !s.desc : key === 'lastOpen' }))
   const toggle = (id: string, shift = false) => {
     setSelected((cur) => {
@@ -140,8 +188,8 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
 
   const [cursorId, setCursorId] = useState<string | null>(null)
   const cursor = activeId ?? cursorId
-  const keys = useRef({ visible, cursor, activeId, selected })
-  keys.current = { visible, cursor, activeId, selected }
+  const keys = useRef({ visible, cursor, activeId, selected, engineReady })
+  keys.current = { visible, cursor, activeId, selected, engineReady }
   useEffect(() => registerShortcuts([
     { combo: 'down', run: () => move(1) },
     { combo: 'up', run: () => move(-1) },
@@ -166,10 +214,14 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
   const launch = (id: string) => {
     const row = keys.current.visible.find((r) => r.id === id)
     if (!row) return
-    if (row.state === 'running') Api.FocusProfile(id)
-    else if (row.state === 'stopped') run(() => Api.StartProfile(id))
+    if (row.state === 'running') focusProfile(id)
+    else if (row.state === 'stopped') {
+      if (!keys.current.engineReady) { onNeedEngine(); return }
+      run(() => Api.StartProfile(id), id)
+    }
   }
 
+  const selectedHasRunning = rows.some((r) => selected.has(r.id) && r.state !== 'stopped')
   const runningCount = rows.filter((r) => r.state === 'running').length
   const windowedCount = rows.filter((r) => r.state === 'running' && r.mode !== 'agent').length
   const arrange = () => { Api.ArrangeWindows().then((n) => toast.success(t.profiles.arranged(n))).catch(showError) }
@@ -194,9 +246,9 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
             {selected.size > 0 ? (
               <div className="toolbar selecting">
                 <span className="selcount">{t.profiles.selected(selected.size)}</span>
-                <button className="btn sm primary" disabled={busy} onClick={openSelected}><Icon name="play" className="icon sm" />{t.profiles.openSelected}</button>
+                <button className="btn sm primary" disabled={busy || !engineReady} title={!engineReady ? t.profiles.engineMissing : undefined} onClick={openSelected}><Icon name="play" className="icon sm" />{t.profiles.openSelected}</button>
                 <button className="btn sm" disabled={busy} onClick={() => bulk(Api.StopProfiles)}><Icon name="stop" className="icon sm" />{t.profiles.stopSelected}</button>
-                <button className="btn sm danger" disabled={busy}
+                <button className="btn sm danger" disabled={busy || selectedHasRunning} title={selectedHasRunning ? t.drawer.closeFirst : undefined}
                   onClick={() => run(() => trashWithUndo([...selected], toast, '', () => { setSelected(new Set()); reload() }))}>
                   <Icon name="trash" className="icon sm" />{t.profiles.trashSelected}
                 </button>
@@ -238,11 +290,11 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
                   <button className="btn" onClick={() => { setQuery(''); onClearView() }}>{t.profiles.clearFilters}</button>
                 </EmptyState>
               ) : (
-                <ProfileTable rows={visible} sites={sites} selected={selected} sort={sort} onSort={onSort} agents={agents} onReorder={reorder}
+                <ProfileTable rows={visible} sites={sites} selected={selected} sort={sort} onSort={onSort} agents={agents} onReorder={reorder} engineReady={engineReady}
                   onDragBlocked={() => toast.info(t.profiles.dragNeedsNo, { label: t.profiles.sortByNo, run: () => setSort({ key: 'no', desc: false }) })}
                   onToggle={toggle} onToggleAll={toggleAll}
-                  onStart={(id) => run(() => Api.StartProfile(id))} onStartAgent={(id) => run(() => Api.StartProfileAgent(id))} onStop={(id) => run(() => Api.StopProfile(id))}
-                  onFocus={(id) => { Api.FocusProfile(id) }} onEdit={(row) => setActiveId(row.id)}
+                  onStart={startProfile} onStartAgent={startAgent} onStop={stopProfile}
+                  onFocus={focusProfile} onEdit={(row) => setActiveId(row.id)}
                 activeId={activeId} cursorId={cursor} onSelectRow={(id) => { setCursorId(id); select(id) }} prefs={prefs}
                   onDuplicate={setDuplicating} onMessage={toast.success} onError={showError}
                   onTrash={(row) => run(() => trashWithUndo([row.id], toast, row.name, reload))} />
@@ -266,9 +318,9 @@ export function ProfilesPage({ rows, sites, view, engineReady, fileVaultOn, erro
             </div>
           </section>
           {active && (
-            <ProfileDrawer key={active.id} row={active} sites={sites} knownTags={allTags(rows)} agent={agents.has(active.id)}
-              onClose={() => setActiveId(null)} onStart={(id) => run(() => Api.StartProfile(id))} onStartAgent={(id) => run(() => Api.StartProfileAgent(id))}
-              onFocus={(id) => { Api.FocusProfile(id) }} onStop={(id) => run(() => Api.StopProfile(id))}
+            <ProfileDrawer key={active.id} row={active} sites={sites} knownTags={allTags(rows)} agent={agents.has(active.id)} engineReady={engineReady}
+              onClose={() => setActiveId(null)} onStart={startProfile} onStartAgent={startAgent}
+              onFocus={focusProfile} onStop={stopProfile} onTrashed={reload}
               onOpenSettings={onOpenSettings} />
           )}
         </div>

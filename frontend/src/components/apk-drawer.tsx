@@ -8,6 +8,7 @@ import { Icon } from './icons'
 import { InlineName } from './drawer/inline-name'
 import { NotesGroup } from './drawer/notes-group'
 import { ProxySelect, RealIpWarning } from './proxy-select'
+import { useConfirm } from './confirm'
 import { useToast } from './toast'
 
 type Props = {
@@ -15,8 +16,10 @@ type Props = {
   proxies: service.ProxyRow[]
   accounts?: service.APKAccountRow[]
   busyAccountId?: string
+  busyAccountIds?: Set<string>
   canUse: boolean
   working: boolean
+  launching?: boolean
   hostRunning?: boolean
   onClose: () => void
   onOpen: (app: store.MobileAPK) => void
@@ -30,15 +33,18 @@ type Props = {
   onClearData?: (app: store.MobileAPK) => void
   onCreateShortcut: (pkg: string) => void
   onRemove: (app: store.MobileAPK) => void
+  onStoreOpened?: () => void
   onChanged: () => void
 }
 
 export function ApkDrawer({
-  app, proxies, accounts = [], busyAccountId = '', canUse, working, hostRunning = false, onClose, onOpen, onMultiAcc, onStartAccount, onStopAccount, onAfkAccount, onDeleteAccount, onCloseApp, onClearCache, onClearData, onCreateShortcut, onRemove, onChanged,
+  app, proxies, accounts = [], busyAccountId = '', busyAccountIds, canUse, working, launching = false, hostRunning = false, onClose, onOpen, onMultiAcc, onStartAccount, onStopAccount, onAfkAccount, onDeleteAccount, onCloseApp, onClearCache, onClearData, onCreateShortcut, onRemove, onStoreOpened, onChanged,
 }: Props) {
   const toast = useToast()
+  const confirm = useConfirm()
   const [proxyId, setProxyId] = useState(app.proxyId || '')
   const [applyingProxy, setApplyingProxy] = useState(false)
+  const [openingStore, setOpeningStore] = useState(false)
   const [advanced, setAdvanced] = useState(false)
   const [checkingPkg, setCheckingPkg] = useState<string | null>(null)
   const [upgradingPkg, setUpgradingPkg] = useState<string | null>(null)
@@ -49,8 +55,11 @@ export function ApkDrawer({
 
   useEffect(() => {
     activePkgRef.current = app.package
-    setProxyId(app.proxyId || '')
     setUpdateInfo(null)
+  }, [app.package])
+
+  useEffect(() => {
+    setProxyId(app.proxyId || '')
   }, [app.package, app.proxyId])
 
   const checkUpdate = async () => {
@@ -87,13 +96,18 @@ export function ApkDrawer({
   }
 
   const openInStore = async () => {
+    if (openingStore) return
+    setOpeningStore(true)
     try {
       await Api.OpenAPKStore(service.APKStoreRequest.createFrom({
         query: app.package,
         proxyId: app.proxyId || '',
       }))
+      onStoreOpened?.()
     } catch (e) {
       toast.error(errorText(e))
+    } finally {
+      setOpeningStore(false)
     }
   }
 
@@ -153,13 +167,13 @@ export function ApkDrawer({
         <div className="drawer-actions">
           <button
             type="button"
-            className={`btn sm primary actbtn${working ? ' busy' : ''}`}
-            aria-busy={working}
+            className={`btn sm primary actbtn${launching ? ' busy' : ''}`}
+            aria-busy={launching}
             disabled={!canUse || working}
             onClick={() => onOpen(app)}
           >
-            <Icon name={working ? 'refresh' : 'play'} className="icon sm" />
-            {working ? t.apk.opening : t.apk.open}
+            <Icon name={launching ? 'refresh' : 'play'} className="icon sm" />
+            {launching ? t.apk.opening : t.apk.open}
           </button>
           {hostRunning && onCloseApp && (
             <button
@@ -208,7 +222,7 @@ export function ApkDrawer({
             </div>
             <div className="apk-acc-list">
               {accounts.map((acc) => {
-                const accBusy = busyAccountId === acc.id || acc.state === 'starting' || acc.state === 'stopping' || acc.state === 'working'
+                const accBusy = busyAccountId === acc.id || !!busyAccountIds?.has(acc.id) || acc.state === 'starting' || acc.state === 'stopping' || acc.state === 'working'
                 const running = acc.state === 'running'
                 const afk = running && !!acc.afkBackground
                 const px = acc.proxyId ? proxies.find((p) => p.id === acc.proxyId) : undefined
@@ -224,6 +238,11 @@ export function ApkDrawer({
                       <span className="apk-meta" title={`${stateLabel} · ${proxyLabel}`}>
                         {stateLabel} · {proxyLabel}
                       </span>
+                      {acc.error && (
+                        <span className="apk-meta textdanger" role="alert" title={acc.error}>
+                          {acc.error}
+                        </span>
+                      )}
                     </div>
                     <div className="apk-acc-actions">
                       {!running && onStartAccount && (
@@ -282,9 +301,9 @@ export function ApkDrawer({
                           <button
                             type="button"
                             className="iconbtn sm danger"
-                            disabled={accBusy}
+                            disabled={accBusy || running}
                             aria-label={`${t.common.delete} ${acc.name}`}
-                            title={t.common.delete}
+                            title={running ? t.drawer.closeFirst : t.common.delete}
                             onClick={() => onDeleteAccount(acc)}
                           >
                             <Icon name="trash" className="icon sm" />
@@ -358,7 +377,8 @@ export function ApkDrawer({
               <button
                 type="button"
                 className="btn xs ghost"
-                disabled={!canUse || working || upgrading}
+                aria-busy={openingStore}
+                disabled={!canUse || working || upgrading || openingStore}
                 onClick={() => { void openInStore() }}
               >
                 {t.apk.openStoreBtn}
@@ -417,7 +437,14 @@ export function ApkDrawer({
                     aria-label={t.mobile.deviceModel}
                     value={curTpl}
                     disabled={!canUse || working}
-                    onChange={(e) => { void update({ identityTemplate: e.target.value || 'auto' }) }}
+                    onChange={async (e) => {
+                      const nextTpl = e.target.value || 'auto'
+                      if (app.lastOpenAt) {
+                        const ok = await confirm({ ...t.confirm.changeMobileIdentity, danger: true })
+                        if (!ok) return
+                      }
+                      void update({ identityTemplate: nextTpl })
+                    }}
                   >
                     <option value="">{t.mobile.modelAuto}</option>
                     {curTpl && !MODELS.some(([value]) => value === curTpl) && (
@@ -441,6 +468,8 @@ export function ApkDrawer({
                         className="btn sm"
                         disabled={!canUse || working}
                         onClick={async () => {
+                          const ok = await confirm({ ...t.confirm.changeMobileIdentity, danger: true })
+                          if (!ok) return
                           if (await update({ identityTemplate: curTpl ? `regen:${curTpl}` : 'regen' })) {
                             toast.success(t.mobile.identityRegenerated)
                           }
@@ -510,6 +539,7 @@ export function ApkDrawer({
                       type="button"
                       className="btn sm"
                       disabled={!hostRunning || working}
+                      title={!hostRunning ? t.apk.hostStopped : undefined}
                       onClick={() => onClearCache(app)}
                     >
                       <Icon name="layers" className="icon sm" />{t.apk.clearCache}
@@ -520,6 +550,7 @@ export function ApkDrawer({
                       type="button"
                       className="btn sm"
                       disabled={!hostRunning || working}
+                      title={!hostRunning ? t.apk.hostStopped : undefined}
                       onClick={() => onClearData(app)}
                     >
                       <Icon name="refresh" className="icon sm" />{t.apk.clearData}

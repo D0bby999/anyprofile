@@ -26,14 +26,23 @@ type Props = {
 export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChanged }: Props) {
   const { avail } = mobile
   const [apps, setApps] = useState<store.MobileAPK[]>([])
+  const [loading, setLoading] = useState(true)
   const [accounts, setAccounts] = useState<service.APKAccountRow[]>([])
-  const [busyAccId, setBusyAccId] = useState('')
+  const [busyAccIds, setBusyAccIds] = useState<Set<string>>(() => new Set())
   const [proxies, setProxies] = useState<service.ProxyRow[]>([])
   const [query, setQuery] = useState('')
   const [activePkg, setActivePkg] = useState<string | null>(null)
   const [editingPkg, setEditingPkg] = useState<string | null>(null)
   const [editingLabel, setEditingLabel] = useState('')
-  const [busyPkg, setBusyPkg] = useState('')
+  const [busyPkgs, setBusyPkgs] = useState<Set<string>>(() => new Set())
+  const [launchingPkgs, setLaunchingPkgs] = useState<Set<string>>(() => new Set())
+
+  const addBusyPkg = (pkg: string) => setBusyPkgs((cur) => { const next = new Set(cur); next.add(pkg); return next })
+  const delBusyPkg = (pkg: string) => setBusyPkgs((cur) => { if (!cur.has(pkg)) return cur; const next = new Set(cur); next.delete(pkg); return next })
+  const addLaunchingPkg = (pkg: string) => setLaunchingPkgs((cur) => { const next = new Set(cur); next.add(pkg); return next })
+  const delLaunchingPkg = (pkg: string) => setLaunchingPkgs((cur) => { if (!cur.has(pkg)) return cur; const next = new Set(cur); next.delete(pkg); return next })
+  const addBusyAcc = (id: string) => setBusyAccIds((cur) => { const next = new Set(cur); next.add(id); return next })
+  const delBusyAcc = (id: string) => setBusyAccIds((cur) => { if (!cur.has(id)) return cur; const next = new Set(cur); next.delete(id); return next })
   const [hostBusy, setHostBusy] = useState(false)
   const [hostStats, setHostStats] = useState<mobileModels.HostStats | null>(null)
   const [apkHost, setApkHost] = useState<service.APKHostInfo | null>(null)
@@ -44,7 +53,9 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   const [newOpen, setNewOpen] = useState(false)
   const [multiAccApp, setMultiAccApp] = useState<store.MobileAPK | null>(null)
   const [multiAccName, setMultiAccName] = useState('')
-  const [multiAccCount, setMultiAccCount] = useState(3)
+  const [multiAccCountText, setMultiAccCountText] = useState('3')
+  const clampMultiAcc = (v: string) => Math.max(1, Math.min(10, Math.floor(Number(v)) || 1))
+  const multiAccCount = clampMultiAcc(multiAccCountText)
   const [multiAccGms, setMultiAccGms] = useState(true)
   const [multiAccMode, setMultiAccMode] = useState<'clean' | 'clone'>('clean')
   const [multiAccAutoProxy, setMultiAccAutoProxy] = useState(true)
@@ -53,6 +64,8 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   const [syncing, setSyncing] = useState(false)
   const [detected, setDetected] = useState<service.UncatalogedAPK[]>([])
   const storeBaselineRef = useRef<Set<string>>(new Set())
+  const storeBaselineReadyRef = useRef(true)
+  const syncingRef = useRef(false)
   const importingRef = useRef<Set<string>>(new Set())
   const pendingStoreCfgRef = useRef<PendingStoreConfig | null>(null)
 
@@ -82,6 +95,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
         onChanged?.()
       })
       .catch((e) => setError(errorText(e)))
+      .finally(() => setLoading(false))
     reloadAccounts()
   }, [onChanged, reloadAccounts])
 
@@ -93,12 +107,22 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
 
   useEffect(reload, [reload])
   useEffect(reloadProxies, [])
-  useEffect(() => onDataChanged(['apk'], reload), [reload])
+  useEffect(() => onDataChanged(['apk', 'mobile'], reload), [reload])
   useEffect(() => onDataChanged(['proxies'], reloadProxies), [])
   useEffect(() => onMobileChanged((info) => {
     setAccounts((cur) => {
       if (!cur.some((a) => a.id === info.deviceId)) return cur
-      return cur.map((a) => (a.id === info.deviceId ? service.APKAccountRow.createFrom({ ...a, state: info.state, error: info.error ?? '' }) : a))
+      const afk = typeof (info as { afkBackground?: boolean }).afkBackground === 'boolean'
+        ? (info as { afkBackground?: boolean }).afkBackground
+        : info.state !== 'running'
+          ? false
+          : undefined
+      return cur.map((a) => (a.id === info.deviceId ? service.APKAccountRow.createFrom({
+        ...a,
+        state: info.state,
+        error: info.error ?? '',
+        ...(afk !== undefined ? { afkBackground: afk } : {}),
+      }) : a))
     })
   }), [])
 
@@ -153,9 +177,18 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
         withGms: !!apkHost.withGms,
         keepRunning: next,
       }))
-      toast.success(t.apk.hostConfigSaved(next ? t.apk.hostKeepAlive : `${apkHost.ramMb / 1024} GB`))
+      toast.success(t.apk.hostConfigSaved(`${t.apk.hostKeepAlive}: ${next ? t.apk.stateOn : t.apk.stateOff}`))
       refreshHost()
     } catch (e) { toast.error(errorText(e)) } finally { setHostBusy(false) }
+  }
+
+  const openMultiAcc = (app: store.MobileAPK) => {
+    setMultiAccName(app.label)
+    setMultiAccCountText('3')
+    setMultiAccGms(true)
+    setMultiAccMode('clean')
+    setMultiAccAutoProxy(true)
+    setMultiAccApp(app)
   }
 
   const runMultiAcc = async () => {
@@ -177,7 +210,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   }
 
   const startAccount = async (acc: service.APKAccountRow) => {
-    setBusyAccId(acc.id)
+    addBusyAcc(acc.id)
     try {
       const res = await Api.StartMobileDevice(acc.id)
       if (res?.warning === 'ram_tight') toast.error(t.mobile.ramTight)
@@ -185,24 +218,24 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     } catch (e) {
       toast.error(errorText(e))
     } finally {
-      setBusyAccId('')
+      delBusyAcc(acc.id)
     }
   }
 
   const stopAccount = async (acc: service.APKAccountRow) => {
-    setBusyAccId(acc.id)
+    addBusyAcc(acc.id)
     try {
       await Api.StopMobileDevice(acc.id)
       reloadAccounts()
     } catch (e) {
       toast.error(errorText(e))
     } finally {
-      setBusyAccId('')
+      delBusyAcc(acc.id)
     }
   }
 
   const afkAccount = async (acc: service.APKAccountRow) => {
-    setBusyAccId(acc.id)
+    addBusyAcc(acc.id)
     try {
       await Api.SendMobileToAFK(acc.id)
       toast.success(t.mobile.afkBgDone)
@@ -210,11 +243,19 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     } catch (e) {
       toast.error(errorText(e))
     } finally {
-      setBusyAccId('')
+      delBusyAcc(acc.id)
     }
   }
 
   const deleteAccount = async (acc: service.APKAccountRow) => {
+    if (acc.state === 'running') return
+    const ok = await confirm({
+      title: t.apk.multiAccDeleteTitle(acc.name),
+      body: t.apk.multiAccDeleteBody,
+      confirm: t.common.delete,
+      danger: true,
+    })
+    if (!ok) return
     setAccounts((cur) => cur.filter((x) => x.id !== acc.id))
     try {
       await Api.TrashAPKAccount(acc.id)
@@ -269,6 +310,16 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   }
 
   const stopHost = async () => {
+    const runningAccounts = accounts.filter((a) => a.state === 'running').length
+    if (hostRunning || runningAccounts > 0) {
+      const ok = await confirm({
+        title: t.apk.hostStopTitle,
+        body: runningAccounts > 0 ? t.apk.hostStopBodyAccs(runningAccounts) : t.apk.hostStopBody,
+        confirm: t.apk.hostStop,
+        danger: true,
+      })
+      if (!ok) return
+    }
     setHostBusy(true)
     try {
       await Api.StopAPKHost()
@@ -278,21 +329,21 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   }
 
   const closeApp = async (app: store.MobileAPK) => {
-    setBusyPkg(app.package)
+    addBusyPkg(app.package)
     try {
       await Api.CloseAPK(app.package, false)
       toast.success(t.apk.appClosed(app.label))
       refreshHost()
-    } catch (e) { toast.error(errorText(e)) } finally { setBusyPkg('') }
+    } catch (e) { toast.error(errorText(e)) } finally { delBusyPkg(app.package) }
   }
 
   const clearCache = async (app: store.MobileAPK) => {
-    setBusyPkg(app.package)
+    addBusyPkg(app.package)
     try {
       await Api.ClearAPKCache(app.package)
       toast.success(t.apk.cacheCleared(app.label))
       refreshHost()
-    } catch (e) { toast.error(errorText(e)) } finally { setBusyPkg('') }
+    } catch (e) { toast.error(errorText(e)) } finally { delBusyPkg(app.package) }
   }
 
   const clearData = async (app: store.MobileAPK) => {
@@ -303,20 +354,26 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
       danger: true,
     })
     if (!ok) return
-    setBusyPkg(app.package)
+    addBusyPkg(app.package)
     try {
       await Api.ClearAPKData(app.package)
       toast.success(t.apk.dataCleared(app.label))
       reload()
-    } catch (e) { toast.error(errorText(e)) } finally { setBusyPkg('') }
+    } catch (e) { toast.error(errorText(e)) } finally { delBusyPkg(app.package) }
   }
 
   const syncFromStore = useCallback(async (autoImportNew: boolean) => {
-    if (!canUse) return
+    if (!canUse || syncingRef.current) return
+    syncingRef.current = true
     setSyncing(true)
     try {
       const list = (await Api.ListUncatalogedAPKs('')) ?? []
       setDetected(list)
+      if (!storeBaselineReadyRef.current) {
+        storeBaselineRef.current = new Set(list.map((x) => x.package))
+        storeBaselineReadyRef.current = true
+        return
+      }
       if (!autoImportNew) return
       for (const item of list) {
         if (storeBaselineRef.current.has(item.package) || importingRef.current.has(item.package)) continue
@@ -353,6 +410,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
       }
     } catch {
     } finally {
+      syncingRef.current = false
       setSyncing(false)
     }
   }, [canUse, reload, toast])
@@ -382,16 +440,16 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     else if (avail && !avail.pro) onOpenPro()
   }, [createSeq, canUse, avail, onOpenPro, openNewDialog])
 
-  const handleStoreOpened = async (cfg: PendingStoreConfig) => {
+  const handleStoreOpened = async (cfg: PendingStoreConfig | null) => {
     pendingStoreCfgRef.current = cfg
-    let baseline = detected
     try {
       const live = (await Api.ListUncatalogedAPKs('')) ?? []
-      baseline = live
       setDetected(live)
+      storeBaselineRef.current = new Set(live.map((x) => x.package))
+      storeBaselineReadyRef.current = true
     } catch {
+      storeBaselineReadyRef.current = false
     }
-    storeBaselineRef.current = new Set(baseline.map((x) => x.package))
     setStoreWatching(true)
     setNewOpen(false)
   }
@@ -454,14 +512,16 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   }
 
   const launch = async (app: store.MobileAPK) => {
-    setBusyPkg(app.package)
+    addBusyPkg(app.package)
+    addLaunchingPkg(app.package)
     try {
       await Api.LaunchAPK(app.package, '')
       reload()
     } catch (e) {
       toast.error(errorText(e))
     } finally {
-      setBusyPkg('')
+      delLaunchingPkg(app.package)
+      delBusyPkg(app.package)
     }
   }
 
@@ -485,7 +545,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   }
 
   const createShortcut = async (pkg: string) => {
-    setBusyPkg(pkg)
+    addBusyPkg(pkg)
     try {
       const path = await Api.CreateAPKShortcut(pkg)
       toast.success(t.apk.shortcutSaved(path))
@@ -493,11 +553,19 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     } catch (e) {
       toast.error(errorText(e))
     } finally {
-      setBusyPkg('')
+      delBusyPkg(pkg)
     }
   }
 
   const remove = async (app: store.MobileAPK) => {
+    const linked = accountsByPkg.get(app.package) ?? []
+    const ok = await confirm({
+      title: t.apk.removeTitle(app.label),
+      body: linked.length > 0 ? t.apk.removeBodyLinked(app.label, linked.length) : t.apk.removeBody,
+      confirm: t.apk.remove,
+      danger: true,
+    })
+    if (!ok) return
     setApps((cur) => cur.filter((x) => x.package !== app.package))
     setDetected((cur) => cur.filter((x) => x.package !== app.package))
     if (activePkg === app.package) setActivePkg(null)
@@ -520,7 +588,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   return (
     <>
       <PageHead title={t.apk.title} badge={t.apk.badge} sub={t.apk.total(apps.length)}>
-        <button type="button" className="btn primary nodrag" disabled={!canUse} onClick={openNewDialog}>
+        <button type="button" className="btn nodrag" disabled={!canUse} onClick={openNewDialog}>
           <Icon name="plus" />{t.apk.addApk}
         </button>
       </PageHead>
@@ -705,7 +773,12 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
             )}
 
             <div className="tablewrap">
-              {apps.length === 0 ? (
+              {loading && apps.length === 0 ? (
+                <div className="empty" role="status" aria-busy="true">
+                  <Icon name="refresh" className="icon spin" />
+                  <span>{t.common.loading}</span>
+                </div>
+              ) : apps.length === 0 ? (
                 <EmptyState icon="apk" title={t.apk.emptyTitle} text={canUse ? t.apk.emptyText : undefined}>
                   {canUse && (
                     <button type="button" className="btn primary" onClick={openNewDialog}>
@@ -729,7 +802,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                   </thead>
                   <tbody>
                     {visible.map((app, i) => {
-                      const working = busyPkg === app.package
+                      const working = busyPkgs.has(app.package)
                       const isActive = activePkg === app.package
                       const appAccounts = accountsByPkg.get(app.package) ?? []
                       const runningAccs = appAccounts.filter((a) => a.state === 'running').length
@@ -803,6 +876,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                                   {app.package} · v{app.versionName}
                                   {app.notes ? ` · ${app.notes}` : ''}
                                 </div>
+                                <div className="apk-proxy-inline">{renderProxy(app.proxyId)}</div>
                               </div>
                             </div>
                           </td>
@@ -845,7 +919,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                                 disabled={!canUse || working}
                                 aria-label={t.apk.multiAccTitle(app.label)}
                                 title={t.apk.multiAccTitle(app.label)}
-                                onClick={() => { setMultiAccName(app.label); setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(app) }}
+                                onClick={() => openMultiAcc(app)}
                               >
                                 <Icon name="copy" className="icon sm" />
                               </button>
@@ -856,8 +930,9 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                                 onClick={() => launch(app)}
                               >
                                 <Icon name="play" className="icon xs" />
-                                {working ? t.apk.opening : t.apk.open}
+                                {launchingPkgs.has(app.package) ? t.apk.opening : t.apk.open}
                               </button>
+                              <span className="apk-acc-sep" aria-hidden="true" />
                               <button
                                 type="button"
                                 className="iconbtn sm danger"
@@ -884,13 +959,14 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
               app={active}
               proxies={proxies}
               accounts={accountsByPkg.get(active.package) ?? []}
-              busyAccountId={busyAccId}
+              busyAccountIds={busyAccIds}
               canUse={canUse}
-              working={busyPkg === active.package}
+              working={busyPkgs.has(active.package)}
+              launching={launchingPkgs.has(active.package)}
               hostRunning={hostRunning}
               onClose={() => setActivePkg(null)}
               onOpen={launch}
-              onMultiAcc={(a) => { setMultiAccName(a.label); setMultiAccCount(3); setMultiAccGms(true); setMultiAccApp(a) }}
+              onMultiAcc={openMultiAcc}
               onStartAccount={startAccount}
               onStopAccount={stopAccount}
               onAfkAccount={afkAccount}
@@ -900,6 +976,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
               onClearData={clearData}
               onCreateShortcut={createShortcut}
               onRemove={remove}
+              onStoreOpened={() => { void handleStoreOpened(null) }}
               onChanged={reload}
             />
           )}
@@ -971,13 +1048,14 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                 min={1}
                 max={10}
                 disabled={multiAccBusy}
-                value={multiAccCount}
-                onChange={(e) => setMultiAccCount(Math.max(1, Math.min(10, Number(e.target.value) || 1)))}
+                value={multiAccCountText}
+                onChange={(e) => setMultiAccCountText(e.target.value)}
+                onBlur={() => setMultiAccCountText(String(clampMultiAcc(multiAccCountText)))}
                 style={{ width: 84 }}
               />
               {[2, 3, 5].map((n) => (
                 <button key={n} type="button" className={`btn sm${multiAccCount === n ? ' primary' : ''}`}
-                  disabled={multiAccBusy} onClick={() => setMultiAccCount(n)}>{n}</button>
+                  disabled={multiAccBusy} onClick={() => setMultiAccCountText(String(n))}>{n}</button>
               ))}
             </div>
           </label>

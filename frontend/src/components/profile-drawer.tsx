@@ -40,25 +40,49 @@ type Props = {
   onStop: (id: string) => void
   agent?: boolean
   onOpenSettings?: (id?: string) => void
+  engineReady?: boolean
+  onTrashed?: () => void
 }
 
-export function ProfileDrawer({ row, sites, knownTags, onClose, onStart, onStartAgent, onFocus, onStop, agent, onOpenSettings }: Props) {
+export function ProfileDrawer({ row, sites, knownTags, onClose, onStart, onStartAgent, onFocus, onStop, agent, onOpenSettings, engineReady = true, onTrashed }: Props) {
   const toast = useToast()
   const confirm = useConfirm()
   const [tab, setTab] = useState<Tab>('overview')
   const [proxies, setProxies] = useState<service.ProxyRow[]>([])
   const [advanced, setAdvanced] = useState(false)
   const tabRefs = useRef<Record<Tab, HTMLButtonElement | null>>({ overview: null, account: null, sessions: null, snapshots: null })
-  useEffect(() => { Api.ListProxies().then((p) => setProxies(p ?? [])).catch(() => {}) }, [row.proxyId])
+  const rowRef = useRef(row)
+  rowRef.current = row
+  const mergedRef = useRef<Partial<store.Profile>>({})
+  const queueRef = useRef(Promise.resolve())
+  const inFlightRef = useRef(0)
+  useEffect(() => { if (inFlightRef.current === 0) mergedRef.current = {} }, [row])
+  useEffect(() => {
+    let cancelled = false
+    Api.ListProxies()
+      .then((p) => { if (!cancelled) setProxies(p ?? []) })
+      .catch((e) => { if (!cancelled) toast.error(errorText(e)) })
+    return () => { cancelled = true }
+  }, [row.proxyId])
 
-  const update = async (patch: Partial<store.Profile>) => {
-    try {
-      await Api.UpdateProfile(store.Profile.createFrom({ ...row, ...patch }))
-      return true
-    } catch (e) {
-      toast.error(errorText(e))
-      return false
+  const update = (patch: Partial<store.Profile>) => {
+    const runUpdate = async () => {
+      try {
+        await Api.UpdateProfile(store.Profile.createFrom({ ...rowRef.current, ...mergedRef.current, ...patch }))
+        mergedRef.current = { ...mergedRef.current, ...patch }
+        return true
+      } catch (e) {
+        toast.error(errorText(e))
+        return false
+      } finally {
+        inFlightRef.current--
+      }
     }
+    const idle = inFlightRef.current === 0
+    inFlightRef.current++
+    const result = idle ? runUpdate() : queueRef.current.then(runUpdate)
+    queueRef.current = result.then(() => undefined, () => undefined)
+    return result
   }
 
   const running = row.state !== 'stopped'
@@ -85,7 +109,7 @@ export function ProfileDrawer({ row, sites, knownTags, onClose, onStart, onStart
 
   const trash = async () => {
     try {
-      await trashWithUndo([row.id], toast, row.name)
+      await trashWithUndo([row.id], toast, row.name, onTrashed)
       onClose()
     } catch (e) {
       toast.error(errorText(e))
@@ -117,11 +141,12 @@ export function ProfileDrawer({ row, sites, knownTags, onClose, onStart, onStart
           <HealthPill row={row} />
           {agent && row.mode !== 'agent' && <AgentChip />}
           <span className="spacer" />
-          {running || row.state === 'stopping' ? (
+          {row.state === 'running' || queued || row.state === 'stopping' ? (
             <>
-              {row.state === 'running' && row.mode === 'agent' && onFocus && (
-                <button type="button" className="btn sm" onClick={() => onFocus(row.id)} title={t.mode.focusTakeover}>
-                  <Icon name="focus" className="icon sm" />{t.profiles.open}
+              {row.state === 'running' && onFocus && (
+                <button type="button" className={`btn sm${row.mode === 'agent' ? ' takeover' : ''}`} onClick={() => onFocus(row.id)}
+                  title={row.mode === 'agent' ? t.mode.focusTakeover : t.profiles.focus}>
+                  <Icon name="focus" className="icon sm" />{row.mode === 'agent' ? t.mode.focusTakeover : t.profiles.focus}
                 </button>
               )}
               <button type="button" className="btn sm stop actbtn" disabled={busy} onClick={() => onStop(row.id)}>
@@ -131,11 +156,13 @@ export function ProfileDrawer({ row, sites, knownTags, onClose, onStart, onStart
           ) : (
             <>
               {onStartAgent && (
-                <button type="button" className="btn sm" disabled={busy} onClick={() => onStartAgent(row.id)} title={t.mode.openAgent}>
+                <button type="button" className="btn sm" disabled={busy || !engineReady} onClick={() => onStartAgent(row.id)}
+                  title={!engineReady ? t.profiles.engineMissing : t.mode.openAgent}>
                   <Icon name="spark" className="icon sm" />{t.mode.agent}
                 </button>
               )}
-              <button type="button" className={`btn sm primary actbtn${busy ? ' busy' : ''}`} aria-busy={busy} disabled={busy} onClick={() => onStart(row.id)}>
+              <button type="button" className={`btn sm primary actbtn${busy ? ' busy' : ''}`} aria-busy={busy} disabled={busy || !engineReady}
+                onClick={() => onStart(row.id)} title={!engineReady ? t.profiles.engineMissing : undefined}>
                 <Icon name={busy ? 'refresh' : 'play'} className="icon sm" />{busy ? t.profiles.opening : t.profiles.open}
               </button>
             </>

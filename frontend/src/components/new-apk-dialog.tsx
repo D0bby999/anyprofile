@@ -107,6 +107,22 @@ export function NewApkDialog({
   const [submitting, setSubmitting] = useState(false)
   const [storeFallback, setStoreFallback] = useState(false)
   const [progress, setProgress] = useState<APKProgress | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const mountedRef = useRef(true)
+  const cancelledRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cancelledRef.current = true
+    }
+  }, [])
+
+  const cancelAndClose = () => {
+    cancelledRef.current = true
+    onClose()
+  }
 
   useEffect(() => {
     if (!submitting || target?.kind !== 'store' || !target.app.package) {
@@ -170,13 +186,14 @@ export function NewApkDialog({
     setPickingFile(true)
     try {
       const file = await Api.PickAPKFile()
-      if (!file) return
+      if (!file || !mountedRef.current) return
       const meta = await Api.InspectAPK(file)
+      if (!mountedRef.current) return
       enterConfigure({ kind: 'file', inspect: meta })
     } catch (e) {
-      toast.error(errorText(e))
+      if (mountedRef.current) toast.error(errorText(e))
     } finally {
-      setPickingFile(false)
+      if (mountedRef.current) setPickingFile(false)
     }
   }
 
@@ -186,12 +203,48 @@ export function NewApkDialog({
     setDownloadingUrl(true)
     try {
       const meta = await Api.DownloadAPKFromURL(clean, proxyId)
+      if (!mountedRef.current) return
       setUrlInput('')
       enterConfigure({ kind: 'file', inspect: meta })
     } catch (e) {
-      toast.error(errorText(e))
+      if (mountedRef.current) toast.error(errorText(e))
     } finally {
-      setDownloadingUrl(false)
+      if (mountedRef.current) setDownloadingUrl(false)
+    }
+  }
+
+  const handleDroppedFile = async (dt: DataTransfer | null) => {
+    if (!dt || pickingFile) return
+    const file = dt.files?.[0] as (File & { path?: string }) | undefined
+    let filePath = file?.path || ''
+    if (!filePath) {
+      const raw = (dt.getData('text/uri-list') || dt.getData('text/plain') || '').trim().split(/\r?\n/)[0]?.trim() || ''
+      if (/^https:\/\//i.test(raw)) {
+        await downloadFromUrl(raw)
+        return
+      }
+      if (/^file:\/\//i.test(raw)) {
+        try {
+          filePath = decodeURIComponent(raw.replace(/^file:\/\//i, ''))
+          if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1)
+        } catch {
+          filePath = ''
+        }
+      }
+    }
+    if (!filePath) {
+      await pickLocalFile()
+      return
+    }
+    setPickingFile(true)
+    try {
+      const meta = await Api.InspectAPK(filePath)
+      if (!mountedRef.current) return
+      enterConfigure({ kind: 'file', inspect: meta })
+    } catch (e) {
+      if (mountedRef.current) toast.error(errorText(e))
+    } finally {
+      if (mountedRef.current) setPickingFile(false)
     }
   }
 
@@ -210,8 +263,15 @@ export function NewApkDialog({
     }
   }
 
+  const canDirectDownload =
+    target?.kind === 'store' &&
+    !!target.app.package &&
+    !storeFallback &&
+    !STORE_ONLY_PACKAGES.has(target.app.package)
+
   const openAuroraFallback = async () => {
     if (!target || target.kind !== 'store' || submitting) return
+    cancelledRef.current = false
     setSubmitting(true)
     try {
       await Api.OpenAPKStore(service.APKStoreRequest.createFrom({
@@ -219,6 +279,7 @@ export function NewApkDialog({
         proxyId,
         deviceId: '',
       }))
+      if (cancelledRef.current || !mountedRef.current) return
       onStoreOpened({
         package: target.app.package,
         label: label.trim(),
@@ -229,6 +290,7 @@ export function NewApkDialog({
         createShortcut: makeShortcut,
       })
     } catch (e) {
+      if (cancelledRef.current || !mountedRef.current) return
       toast.error(errorText(e))
       setSubmitting(false)
     }
@@ -237,6 +299,7 @@ export function NewApkDialog({
   const submitConfigure = async () => {
     if (!target || submitting) return
     if (target.kind === 'file' && !target.inspect.abiCompatible) return
+    cancelledRef.current = false
     setSubmitting(true)
     try {
       if (target.kind === 'file') {
@@ -250,6 +313,7 @@ export function NewApkDialog({
           identityTemplate: model,
           createShortcut: makeShortcut,
         }))
+        if (cancelledRef.current || !mountedRef.current) return
         toast.success(t.apk.installed(rec.label))
         onAdded(rec)
         return
@@ -265,11 +329,12 @@ export function NewApkDialog({
           identityTemplate: model,
           createShortcut: makeShortcut,
         }))
+        if (cancelledRef.current || !mountedRef.current) return
         toast.success(t.apk.installed(rec.label))
         onAdded(rec)
         return
       }
-      if (target.app.package && !storeFallback) {
+      if (canDirectDownload) {
         const rec = await Api.InstallStoreAPK(service.APKStoreInstallInput.createFrom({
           package: target.app.package,
           label: label.trim(),
@@ -280,6 +345,7 @@ export function NewApkDialog({
           createShortcut: makeShortcut,
           launchAfter: true,
         }))
+        if (cancelledRef.current || !mountedRef.current) return
         toast.success(t.apk.installed(rec.label))
         onAdded(rec)
         return
@@ -289,6 +355,7 @@ export function NewApkDialog({
         proxyId,
         deviceId: '',
       }))
+      if (cancelledRef.current || !mountedRef.current) return
       onStoreOpened({
         package: target.app.package,
         label: label.trim(),
@@ -299,6 +366,7 @@ export function NewApkDialog({
         createShortcut: makeShortcut,
       })
     } catch (e) {
+      if (cancelledRef.current || !mountedRef.current) return
       const msg = errorText(e)
       if (target.kind === 'store' && target.app.package && /direct download unavailable|apk_store_fallback/i.test(msg)) {
         setStoreFallback(true)
@@ -366,12 +434,6 @@ export function NewApkDialog({
   const modelLabel = MODELS.find(([v]) => v === model)?.[1] ?? t.mobile.modelAuto
   const abiBlocked = target?.kind === 'file' && !target.inspect.abiCompatible
 
-  const canDirectDownload =
-    target?.kind === 'store' &&
-    !!target.app.package &&
-    !storeFallback &&
-    !STORE_ONLY_PACKAGES.has(target.app.package)
-
   const primaryBtnLabel = (() => {
     if (!target) return ''
     if (target.kind === 'file') return submitting ? t.apk.installing : t.apk.installBtn
@@ -385,18 +447,27 @@ export function NewApkDialog({
       title={target ? t.apk.confirmTitle : t.apk.newTitle}
       icon="apk"
       className="apk-dialog"
-      onClose={() => !busy && onClose()}
+      onClose={() => { if (submitting) cancelAndClose(); else if (!busy) onClose() }}
       onSubmit={target ? () => void submitConfigure() : undefined}
       footer={target ? (
         <>
-          <button
-            type="button"
-            className="btn ghost"
-            disabled={submitting}
-            onClick={() => setTarget(null)}
-          >
-            {t.apk.backBtn}
-          </button>
+          {submitting ? (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={cancelAndClose}
+            >
+              {t.common.cancel}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => setTarget(null)}
+            >
+              {t.apk.backBtn}
+            </button>
+          )}
           <button
             type="submit"
             className="btn primary"
@@ -580,9 +651,24 @@ export function NewApkDialog({
             <div className="apk-file-step">
               <button
                 type="button"
-                className="apk-dropzone"
+                className={`apk-dropzone${dragging ? ' dragging' : ''}`}
                 disabled={pickingFile}
                 onClick={() => void pickLocalFile()}
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  if (!pickingFile) setDragging(true)
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault()
+                  setDragging(false)
+                }}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setDragging(false)
+                  void handleDroppedFile(e.dataTransfer)
+                }}
               >
                 <Icon name="apk" className="icon apk-dropzone-ico" />
                 <span className="apk-dropzone-title">
@@ -757,6 +843,11 @@ export function NewApkDialog({
               )}
             </div>
           )}
+
+          <label className="field">
+            <span className="label">{t.apk.proxyField}</span>
+            <ProxySelect value={proxyId} onChange={setProxyId} proxies={proxies} disabled={busy} />
+          </label>
 
           {proxyId === '' && (
             <p className="apk-ip-note">

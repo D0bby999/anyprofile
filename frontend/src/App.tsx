@@ -260,7 +260,10 @@ export default function App() {
           onClose={() => setUpdateDialogOpen(false)} />
       )}
       {whatsNew && (
-        <UpdateDialog mode="whats-new" version={whatsNew.version} notes={whatsNew.notes} lang="en" onClose={() => setWhatsNew(null)} />
+        <UpdateDialog mode="whats-new" version={whatsNew.version} notes={whatsNew.notes} lang="en"
+          status={update}
+          openProfiles={profiles.rows.filter((r) => r.state === 'running').length}
+          onClose={() => setWhatsNew(null)} />
       )}
       {palette && (
         <CommandPalette profiles={profiles.rows} actions={actions} places={places} onOpenProfile={openProfile}

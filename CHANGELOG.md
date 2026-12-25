@@ -3,6 +3,13 @@
 The notes of each release tag are shown in the app's update prompt; this file
 keeps them together.
 
+## 2.0.2 (2026-12-25)
+
+- Added in-modal version updater inside the What's New dialog: check for updates directly in the modal and seamlessly switch to the download, progress, install, and restart flow when a newer version is available.
+- **Web (Profiles)**: Guarded launch actions with `engineReady`, pruned stale selections on filter changes, added per-profile busy mutex and bulk busy locks, added keyboard sorting (`Enter`/`Space`), prevented narrow-width status/badge clipping (`Port 9333 open`), fixed `starting` state label in the drawer, added `Focus` button for running profiles, serialized drawer updates, added free-edit batch count input (`2..100`), and surfaced proxy load errors with rollback on reorder failures.
+- **Mobile (AnyMobile)**: Added per-device busy tracking and strict bulk action state filters, blocked trashing running devices with confirmation dialogs, prompted before starting devices with failed proxies, disabled `Compact Disk` / `Trash` while running, preserved Landscape orientation and `auto` rotation mode across presets, guarded identity regeneration for any previously opened device, synced `MobileSyncStatus` on mount, added double-click open and tags on Cards view, and improved proxy error recovery (`Retry`/`Direct`).
+- **APK (AnyAPK)**: Fixed Store-only app install routing (`STORE_ONLY_PACKAGES`) in Step 2 of New APK, added `ProxySelect`, `Cancel` during submit, and drag-and-drop onto the APK dropzone; added per-package/per-account busy locks, confirmation dialogs for `Remove`, `Stop host`, and `Delete account` (disabled while running), identity-change confirmations, account error surfacing, and guarded Store baseline syncing; updated Dark mode contrast, compact Cards thumbs, and responsive narrow-width proxy labels.
+
 ## 2.0.1 (2026-12-24)
 
 - Added **AnyHome** (`com.anyprofile.home`), a lightweight 20 KB Android 12 home launcher embedded in AnyMobile: removes the AOSP Search bar, surfaces Google Play Store and Aurora Store first, automatically shows newly installed apps on the main home screen, and routes Play Store directly to Google Sign-In when signed out (skipping the first-launch "Cancel updates" screen) while keeping Launcher3 enabled for Android 12 Gestures and Recents.

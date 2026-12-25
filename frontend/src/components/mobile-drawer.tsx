@@ -64,7 +64,18 @@ export function MobileDrawer({
   const confirm = useConfirm()
   const [tab, setTab] = useState<Tab>('overview')
   const [advanced, setAdvanced] = useState(false)
-  const [oriMode, setOriMode] = useState<'auto' | 'portrait' | 'landscape'>('auto')
+  const [oriMode, setOriMode] = useState<'auto' | 'portrait' | 'landscape'>(() =>
+    (row.state === 'running' && row.landscape != null ? row.landscape : row.screenW > row.screenH) ? 'landscape' : 'portrait'
+  )
+  useEffect(() => {
+    setOriMode((row.state === 'running' && row.landscape != null ? row.landscape : row.screenW > row.screenH) ? 'landscape' : 'portrait')
+  }, [row.id])
+  useEffect(() => {
+    setOriMode((cur) => {
+      if (cur === 'auto' && row.state === 'running') return cur
+      return (row.state === 'running' && row.landscape != null ? row.landscape : row.screenW > row.screenH) ? 'landscape' : 'portrait'
+    })
+  }, [row.landscape, row.screenW, row.screenH, row.state])
   const [ppInfo, setPpInfo] = useState<vm.PlayProtectInfo | null>(row.playProtect ?? null)
   const [ppLoading, setPpLoading] = useState(false)
   const [ppVerifying, setPpVerifying] = useState(false)
@@ -169,43 +180,81 @@ export function MobileDrawer({
   }
 
   const confirmIdentityChange = async () => {
-    if (!row.withGms || !row.lastOpenAt) return true
+    if (!row.lastOpenAt) return true
     return confirm({ ...t.confirm.changeMobileIdentity, danger: true })
   }
 
-  const update = async (patch: Partial<service.MobileInput>) => {
-    try {
-      const input = service.MobileInput.createFrom({
-        name: row.name,
-        proxyId: row.proxyId,
-        ramMb: row.ramMb,
-        cpus: row.cpus,
-        preset: row.preset,
-        screenW: row.screenW,
-        screenH: row.screenH,
-        density: row.density,
-        notes: row.notes,
-        tags: row.tags,
-        pinned: row.pinned,
-        ...patch,
-      })
-      await Api.UpdateMobileDevice(row.id, input)
-      onChanged?.()
-      return true
-    } catch (e) {
-      toast.error(errorText(e))
-      return false
+  const confirmRestore = async () => {
+    if (await confirm({ ...t.confirm.restoreMobile(relativeTime(row.backedUpAt)), danger: true })) {
+      onRestore(row.id)
     }
+  }
+
+  const pendingRef = useRef<{ id: string; patch: Partial<service.MobileInput> }>({ id: row.id, patch: {} })
+  const updateQueue = useRef<Promise<unknown>>(Promise.resolve())
+  const inFlightUpdates = useRef(0)
+  const latestRow = useRef(row)
+  latestRow.current = row
+  if (pendingRef.current.id !== row.id) {
+    pendingRef.current = { id: row.id, patch: {} }
+  }
+  useEffect(() => {
+    if (inFlightUpdates.current === 0) pendingRef.current = { id: row.id, patch: {} }
+  }, [row])
+
+  const update = (patch: Partial<service.MobileInput>): Promise<boolean> => {
+    const targetId = row.id
+    const runUpdate = async () => {
+      try {
+        const cur = latestRow.current
+        if (cur.id !== targetId) return false
+        const basePatch = pendingRef.current.id === targetId ? pendingRef.current.patch : {}
+        const input = service.MobileInput.createFrom({
+          name: cur.name,
+          proxyId: cur.proxyId,
+          ramMb: cur.ramMb,
+          cpus: cur.cpus,
+          preset: cur.preset,
+          screenW: cur.screenW,
+          screenH: cur.screenH,
+          density: cur.density,
+          notes: cur.notes,
+          tags: cur.tags,
+          pinned: cur.pinned,
+          ...basePatch,
+          ...patch,
+        })
+        await Api.UpdateMobileDevice(targetId, input)
+        if (pendingRef.current.id === targetId) {
+          const persisted = { ...patch }
+          delete persisted.identityTemplate
+          pendingRef.current = { id: targetId, patch: { ...pendingRef.current.patch, ...persisted } }
+        }
+        onChanged?.()
+        return true
+      } catch (e) {
+        toast.error(errorText(e))
+        return false
+      } finally {
+        inFlightUpdates.current--
+      }
+    }
+    const idle = inFlightUpdates.current === 0
+    inFlightUpdates.current++
+    const task = idle ? runUpdate() : updateQueue.current.then(runUpdate, runUpdate)
+    updateQueue.current = task
+    return task
   }
 
   const choosePreset = (name: Preset) => {
     const p = PRESETS[name]
+    const wasLand = row.screenW > row.screenH
     update({
       preset: name,
       ramMb: p.ram,
       cpus: p.cpus,
-      screenW: p.screenW,
-      screenH: p.screenH,
+      screenW: wasLand ? Math.max(p.screenW, p.screenH) : Math.min(p.screenW, p.screenH),
+      screenH: wasLand ? Math.min(p.screenW, p.screenH) : Math.max(p.screenW, p.screenH),
       density: p.density,
     })
   }
@@ -339,7 +388,7 @@ export function MobileDrawer({
               </div>
               <span className="hint">
                 {t.mobile.apkHint}{' '}
-                <a href={MOBILE_APPS_GUIDE} target="_blank" rel="noreferrer" style={{ textDecoration: 'underline' }}>{t.mobile.apkGuide}</a>
+                <a href={MOBILE_APPS_GUIDE} onClick={(e) => { e.preventDefault(); openExternal(MOBILE_APPS_GUIDE) }} style={{ textDecoration: 'underline' }}>{t.mobile.apkGuide}</a>
               </span>
             </section>
 
@@ -421,20 +470,15 @@ export function MobileDrawer({
                       </button>
                     )}
                     {onCompact && (
-                      <button type="button" className="btn sm" disabled={isBusy} onClick={() => onCompact(row.id)}>
+                      <button type="button" className="btn sm" disabled={running || isBusy} onClick={() => onCompact(row.id)}>
                         <Icon name="layers" className="icon sm" />{t.mobile.compactDisk}
-                      </button>
-                    )}
-                    {onFixPlayProtect && (
-                      <button type="button" className="btn sm" disabled={!running || isBusy || ppLoading || ppVerifying} onClick={refreshPlayProtect}>
-                        <Icon name="refresh" className="icon sm" />{t.mobile.fixPlayProtect}
                       </button>
                     )}
                     <button type="button" className="btn sm" disabled={row.state !== 'stopped' || isBusy} onClick={() => onBackup(row.id)}>
                       <Icon name="download" className="icon sm" />{t.mobile.backup}
                     </button>
                     {row.backedUpAt && (
-                      <button type="button" className="btn sm" disabled={row.state !== 'stopped' || isBusy} onClick={() => onRestore(row.id)}>
+                      <button type="button" className="btn sm" disabled={row.state !== 'stopped' || isBusy} onClick={confirmRestore}>
                         <Icon name="refresh" className="icon sm" />{t.mobile.restoreBackup}
                       </button>
                     )}
@@ -452,7 +496,7 @@ export function MobileDrawer({
               <h3>{t.mobile.preset}</h3>
               <label className="field">
                 <select className="select" value={row.preset || 'balanced'} disabled={row.state !== 'stopped' || isBusy} onChange={(e) => choosePreset(e.target.value as Preset)}>
-                  <option value="afk">{t.mobile.presetAfk} ({PRESETS.afk.cpus} CPU · {PRESETS.afk.ram / 1024} GB · Google Play)</option>
+                  <option value="afk">{t.mobile.presetAfk} ({PRESETS.afk.cpus} CPU · {PRESETS.afk.ram / 1024} GB{row.withGms ? ' · Google Play' : ''})</option>
                   <option value="automation">{t.mobile.presetAutomation} ({PRESETS.automation.cpus} CPU · {PRESETS.automation.ram / 1024} GB · {t.mobile.fps60})</option>
                   <option value="balanced">{t.mobile.presetBalanced} ({PRESETS.balanced.cpus} CPU · {PRESETS.balanced.ram / 1024} GB · {t.mobile.fps60})</option>
                   <option value="interactive">{t.mobile.presetInteractive} ({PRESETS.interactive.cpus} CPU · {PRESETS.interactive.ram / 1024} GB · {t.mobile.fps120})</option>
@@ -470,7 +514,7 @@ export function MobileDrawer({
                     ? (row.state === 'running' && oriMode === 'auto')
                     : (oriMode !== 'auto' ? oriMode === ori : (row.state !== 'running' && (ori === 'landscape') === isLand))
                   return (
-                    <button key={ori} type="button" disabled={isBusy} aria-pressed={active} onClick={() => {
+                    <button key={ori} type="button" disabled={isBusy || (ori === 'auto' && row.state !== 'running')} aria-pressed={active} onClick={() => {
                       setOriMode(ori)
                       if (row.state === 'running') {
                         void Api.SetMobileOrientation(row.id, ori).then(() => { toast.success(t.mobile.rotated); onChanged?.() }).catch((e) => toast.error(errorText(e)))
@@ -508,11 +552,18 @@ export function MobileDrawer({
               <label className="field" style={{ marginTop: 8 }}>
                 <span className="label">{t.mobile.screenPreset}</span>
                 <select className="select"
-                  value={SCREEN_CHOICES.find((x) => x.w === row.screenW && x.h === row.screenH)?.key ?? 'iphone2x'}
+                  value={SCREEN_CHOICES.find((x) => (x.w === row.screenW && x.h === row.screenH) || (x.w === row.screenH && x.h === row.screenW))?.key ?? 'iphone2x'}
                   disabled={row.state !== 'stopped' || isBusy}
                   onChange={(e) => {
                     const screen = SCREEN_CHOICES.find((x) => x.key === e.target.value)
-                    if (screen) update({ screenW: screen.w, screenH: screen.h, density: screen.dpi })
+                    if (screen) {
+                      const wasLand = row.screenW > row.screenH
+                      update({
+                        screenW: wasLand ? Math.max(screen.w, screen.h) : Math.min(screen.w, screen.h),
+                        screenH: wasLand ? Math.min(screen.w, screen.h) : Math.max(screen.w, screen.h),
+                        density: screen.dpi,
+                      })
+                    }
                   }}>
                   <option value="iphone2x">{t.mobile.screenIphone2x}</option>
                   <option value="fhd">{t.mobile.screenFhd}</option>
@@ -619,12 +670,7 @@ export function MobileDrawer({
                   <Icon name="download" className="icon sm" />{t.mobile.backupNow}
                 </button>
                 {row.backedUpAt && (
-                  <button type="button" className="btn sm" disabled={row.state !== 'stopped' || isBusy}
-                    onClick={async () => {
-                      if (await confirm({ ...t.confirm.restoreMobile(relativeTime(row.backedUpAt)), danger: true })) {
-                        onRestore(row.id)
-                      }
-                    }}>
+                  <button type="button" className="btn sm" disabled={row.state !== 'stopped' || isBusy} onClick={confirmRestore}>
                     <Icon name="refresh" className="icon sm" />{t.mobile.restoreFromBackup}
                   </button>
                 )}

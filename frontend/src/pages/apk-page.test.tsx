@@ -229,6 +229,7 @@ describe('ApkPage', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: t.mobile.regenIdentity }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: t.confirm.changeMobileIdentity.confirm }))
     await waitFor(() => {
       expect(mockApi.UpdateAPK).toHaveBeenCalledWith(expect.objectContaining({
         package: 'com.supercell.clashofclans',
@@ -393,6 +394,7 @@ describe('ApkPage', () => {
     await waitFor(() => expect(mockApi.StopMobileDevice).toHaveBeenCalledWith('acc-2'))
 
     fireEvent.click(screen.getByRole('button', { name: `${t.common.delete} Farm #1` }))
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: t.common.delete }))
     await waitFor(() => expect(mockApi.TrashAPKAccount).toHaveBeenCalledWith('acc-1'))
     expect(mockApi.DeleteAPKAccount).not.toHaveBeenCalled()
   })

@@ -22,7 +22,9 @@ type Props = {
 export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCreated, initialCount = 1 }: Props) {
   const [name, setName] = useState('')
   const several = initialCount > 1
-  const [count, setCount] = useState(initialCount)
+  const clampCount = (v: string) => Math.max(2, Math.min(100, Math.floor(Number(v)) || 2))
+  const [countText, setCountText] = useState(() => String(initialCount))
+  const count = several ? clampCount(countText) : 1
   const [platforms, setPlatforms] = useState<string[]>(defaultSite && defaultSite !== 'other' ? [defaultSite] : [])
   const [proxyId, setProxyId] = useState<string | null>(null)
   const [lastProxy] = useState(() => readLastProxy())
@@ -34,7 +36,13 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
-  useEffect(() => { Api.ListProxies().then((p) => setProxies(p ?? [])).catch(() => setProxies([])) }, [])
+  useEffect(() => {
+    let cancelled = false
+    Api.ListProxies()
+      .then((p) => { if (!cancelled) setProxies(p ?? []) })
+      .catch((e) => { if (!cancelled) setError(errorText(e)) })
+    return () => { cancelled = true }
+  }, [])
   const chosen = proxyId ?? usableLastProxy(lastProxy, proxies, defaults.proxy === 'auto' ? 'auto' : '')
   const free = proxies === null ? null : freeProxies(proxies)
   const pick = chosen === 'auto' && free === 0 ? '' : chosen
@@ -58,12 +66,14 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
 
   const submit = async () => {
     if (!name.trim() || busy) return
+    const finalCount = several ? clampCount(countText) : 1
+    if (several) setCountText(String(finalCount))
     setBusy(true)
     setError('')
     try {
       if (bulk) {
         await Api.CreateProfiles(service.BulkCreate.createFrom({
-          engine, baseName: name.trim(), count, proxy: bulkProxy, sites: platforms, startUrl: startUrl.trim(), notes: '', tags: parseTags(tags),
+          engine, baseName: name.trim(), count: finalCount, proxy: bulkProxy, sites: platforms, startUrl: startUrl.trim(), notes: '', tags: parseTags(tags),
         }))
       } else {
         await Api.CreateProfile(service.NewProfile.createFrom({
@@ -81,9 +91,9 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
   const preview = nameSeries(name.trim(), count)
 
   return (
-    <Dialog title={several ? t.palette.createSeveral : t.create.title} icon="plus" onClose={onClose} onSubmit={submit}
+    <Dialog title={several ? t.palette.createSeveral : t.create.title} icon="plus" onClose={() => { if (!busy) onClose() }} onSubmit={submit}
       footer={<>
-        <button type="button" className="btn ghost" onClick={onClose}>{t.common.cancel}</button>
+        <button type="button" className="btn ghost" disabled={busy} onClick={onClose}>{t.common.cancel}</button>
         <button type="submit" className="btn primary" disabled={!name.trim() || busy}>{busy ? t.create.creating : t.create.submit}</button>
       </>}>
       <div className={several ? 'grid2' : undefined}>
@@ -94,7 +104,9 @@ export function NewProfileDialog({ defaultSite, defaults, sites, onClose, onCrea
         {several && (
           <label className="field">
             <span className="label">{t.create.count}</span>
-            <input className="input" type="number" min={2} max={100} value={count} onChange={(e) => setCount(Math.max(2, Math.min(100, Number(e.target.value) || 2)))} />
+            <input className="input" type="number" min={2} max={100} value={countText}
+              onChange={(e) => setCountText(e.target.value)}
+              onBlur={() => setCountText(String(clampCount(countText)))} />
           </label>
         )}
       </div>

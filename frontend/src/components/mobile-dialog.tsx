@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useState } from 'react'
 import { Api, service } from '../api'
-import { t } from '../i18n'
+import { language, t } from '../i18n'
 import { errorText } from '../lib/format'
 import { CPU_CHOICES, MODELS, PRESETS, RAM_CHOICES, SCREEN_CHOICES, type Preset } from '../lib/mobile-presets'
 import { Dialog } from './dialog'
 import { Icon } from './icons'
 import { freeProxies, ProxySelect, RealIpWarning } from './proxy-select'
 
-type Props = { existingNames: string[]; onClose: () => void; onSaved: (id: string) => void }
+type Props = { existingNames: string[]; onClose: () => void; onSaved: (id: string, proxyId?: string) => void }
 
 function nextName(names: string[]) {
   const used = new Set(names.map((name) => name.trim().toLowerCase()))
@@ -21,7 +21,8 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
   const [name, setName] = useState(() => nextName(existingNames))
   const [proxyId, setProxyId] = useState('auto')
   const [proxies, setProxies] = useState<service.ProxyRow[] | null>(null)
-  const [proxyError, setProxyError] = useState(false)
+  const [proxyError, setProxyError] = useState('')
+  const [proxySeq, setProxySeq] = useState(0)
   const [preset, setPreset] = useState<Preset>('balanced')
   const [hardware, setHardware] = useState({ ...PRESETS.balanced } as { ram: number; cpus: number; screenW: number; screenH: number; density: number; withGms: boolean })
   const [identityTemplate, setIdentityTemplate] = useState('')
@@ -33,14 +34,29 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
 
   useEffect(() => {
     let active = true
+    setProxyError('')
     Api.ListProxies().then((p) => {
       if (!active) return
       const available = p ?? []
       setProxies(available)
       if (!freeProxies(available)) setProxyId('')
-    }).catch(() => { if (active) setProxyError(true) })
+    }).catch((e) => { if (active) setProxyError(errorText(e) || t.mobile.quickProxyError) })
     return () => { active = false }
-  }, [])
+  }, [proxySeq])
+
+  const applyPreset = (p: Preset) => {
+    const base = PRESETS[p]
+    setPreset(p)
+    setHardware((cur) => {
+      const wasLand = cur.screenW > cur.screenH
+      return {
+        ...base,
+        withGms: cur.withGms,
+        screenW: wasLand ? Math.max(base.screenW, base.screenH) : Math.min(base.screenW, base.screenH),
+        screenH: wasLand ? Math.min(base.screenW, base.screenH) : Math.max(base.screenW, base.screenH),
+      }
+    })
+  }
 
   const close = () => { if (!busy) onClose() }
   const ready = !!name.trim() && (!!proxies || proxyId === '') && !busy
@@ -54,7 +70,7 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
         identityTemplate: withGms ? identityTemplate : '', notes, tags: tags.split(',').map((x) => x.trim()).filter(Boolean),
       })
       const device = await Api.CreateMobileDevice(input)
-      onSaved(device.id)
+      onSaved(device.id, device.proxyId ?? proxyId)
     } catch (e) {
       setError(errorText(e))
       setBusy(false)
@@ -78,22 +94,25 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
       <div className="field">
         <span className="label">{t.mobile.proxy}</span>
         <ProxySelect value={proxyId} onChange={setProxyId} proxies={proxies ?? []} allowAuto disabled={busy || (!proxies && !proxyError)} />
-        {proxyError && proxyId === 'auto' && <span className="hint" role="status">{t.mobile.quickProxyError}</span>}
+        {proxyError && (
+          <div className="row" role="status" style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span className="hint danger">{t.mobile.quickProxyError}</span>
+            <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setProxySeq((n) => n + 1)}>
+              <Icon name="refresh" className="icon xs" />{language === 'vi' ? 'Thử lại' : 'Retry'}
+            </button>
+            {proxyId !== '' && (
+              <button type="button" className="btn sm ghost" disabled={busy} onClick={() => setProxyId('')}>
+                {t.common.direct}
+              </button>
+            )}
+          </div>
+        )}
       </div>
       {proxyId === '' && <RealIpWarning text={t.mobile.realIpWarning} />}
       <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
         <div className="seg" role="group" aria-label={t.mobile.preset}>
           {(['balanced', 'afk', 'automation'] as const).map((p) => (
-            <button key={p} type="button" disabled={busy} aria-pressed={preset === p} onClick={() => {
-              const wasLand = screenW > screenH
-              const base = PRESETS[p]
-              setPreset(p)
-              setHardware({
-                ...base,
-                screenW: wasLand ? Math.max(base.screenW, base.screenH) : Math.min(base.screenW, base.screenH),
-                screenH: wasLand ? Math.min(base.screenW, base.screenH) : Math.max(base.screenW, base.screenH),
-              })
-            }}>
+            <button key={p} type="button" disabled={busy} aria-pressed={preset === p} onClick={() => applyPreset(p)}>
               {p === 'balanced' ? t.mobile.presetBalanced : p === 'afk' ? t.mobile.presetAfk : t.mobile.presetAutomation}
             </button>
           ))}
@@ -138,11 +157,7 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
         <div className="mobile-create-fields">
           <label className="field">
             <span className="label">{t.mobile.preset}</span>
-            <select className="select" value={preset} disabled={busy} onChange={(e) => {
-              const p = e.target.value as Preset
-              setPreset(p)
-              setHardware({ ...PRESETS[p] })
-            }}>
+            <select className="select" value={preset} disabled={busy} onChange={(e) => applyPreset(e.target.value as Preset)}>
               <option value="balanced">{t.mobile.presetBalanced}</option>
               <option value="afk">{t.mobile.presetAfk}</option>
               <option value="automation">{t.mobile.presetAutomation}</option>
@@ -165,10 +180,18 @@ export function MobileDialog({ existingNames, onClose, onSaved }: Props) {
           </div>
           <label className="field">
             <span className="label">{t.mobile.screenPreset}</span>
-            <select className="select" value={SCREEN_CHOICES.find((x) => x.w === screenW && x.h === screenH)?.key} disabled={busy}
+            <select className="select" value={SCREEN_CHOICES.find((x) => (x.w === screenW && x.h === screenH) || (x.w === screenH && x.h === screenW))?.key ?? 'iphone2x'} disabled={busy}
               onChange={(e) => {
                 const screen = SCREEN_CHOICES.find((x) => x.key === e.target.value)
-                if (screen) setHardware({ ...hardware, screenW: screen.w, screenH: screen.h, density: screen.dpi })
+                if (screen) {
+                  const wasLand = screenW > screenH
+                  setHardware({
+                    ...hardware,
+                    screenW: wasLand ? Math.max(screen.w, screen.h) : Math.min(screen.w, screen.h),
+                    screenH: wasLand ? Math.min(screen.w, screen.h) : Math.max(screen.w, screen.h),
+                    density: screen.dpi,
+                  })
+                }
               }}>
               <option value="iphone2x">{t.mobile.screenIphone2x}</option>
               <option value="fhd">{t.mobile.screenFhd}</option>

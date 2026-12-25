@@ -369,6 +369,7 @@ describe('MobilePage', () => {
     expect(screen.getByText(t.profiles.selected(1))).toBeTruthy()
     const delBtn = screen.getByRole('button', { name: t.common.delete })
     fireEvent.click(delBtn)
+    fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: t.common.delete }))
 
     await waitFor(() => expect(api.TrashMobileDevice).toHaveBeenCalledWith('d1'))
   })

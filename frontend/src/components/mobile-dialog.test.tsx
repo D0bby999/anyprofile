@@ -49,7 +49,7 @@ describe('MobileDialog', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onClose).not.toHaveBeenCalled()
     createDeferred.resolve({ id: 'new-device' })
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('new-device'))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('new-device', 'auto'))
   })
 
   it('lets the user switch to Aurora Store (No GMS) directly without opening Advanced', async () => {
@@ -64,6 +64,6 @@ describe('MobileDialog', () => {
 
     expect(createMobileDevice).toHaveBeenCalledWith(expect.objectContaining({ withGms: false }))
     createDeferred.resolve({ id: 'aurora-device' })
-    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('aurora-device'))
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith('aurora-device', 'auto'))
   })
 })
