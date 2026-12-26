@@ -12,7 +12,12 @@ Status: beta. macOS 13+ on Apple Silicon, and Windows 10/11 x64.
 Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 ([Tiếng Việt](https://anytools.world/vi/anyprofile)).
 
-> **v1.2.7 Latest Release:** AnyProfile Core (Web Antidetect + Local MCP) is **100% Free Forever (AGPL-3.0)**. **AnyProfile Pro** adds native **Android 16 virtual phones** with **12 Google Play Protect-certified device profiles** (Pixel, Galaxy, Xiaomi, POCO) — **$8/mo** or **$64/yr** in **Settings → Pro**.
+> **v2.0.0 Latest Release:** AnyProfile Core (Web Antidetect + Local MCP) is **100% Free Forever (AGPL-3.0)**. **AnyProfile Pro** adds ultra-lightweight **Android 12.1 virtual phones & AnyAPK multi-instance** (~1 GiB/VM on Apple Metal GPU; 5 3D game VMs in ~5 GiB RAM on a 16 GiB Mac), **Realtime MCP Engine** (`-75.6%` calls, `-42.3%` latency), and **Hive-Mind 0-Token AI Replay** - **$8/mo** or **$64/yr** in **Settings → Pro**.
+
+### What's New in v2.0.0
+- **Ultra-Light Android 12.1 + Apple Metal GPU:** Run 5 3D Lords Mobile VMs simultaneously on a 16 GiB Mac in **~4.85 - 5.57 GiB RAM**, with automatic Apple Mission Control / Exposé window tiling (`[1, 2, 2]`), direct Google Play login (no manual GSF ID), and zero Bluetooth/ANR/lock-screen popups.
+- **Realtime MCP Engine & Hive-Mind (0 Token AI):** Batched `vm_execute_chunk` cuts MCP calls by **75.6%** and total latency by **42.3%** with `<1.1 ms` emergency cancel (`vm_barge_in_cancel`). Compile repetitive flows once with `hivemind_compile_skill` and replay in parallel across VMs with **0 AI tokens** (`2.8s` for 2 VMs / 8 steps), slashing AI costs by **45% - 77%** (~$0.06/hr).
+- **AnyBrowser + Vault (`vault:*`) & 1-Click APK Updates:** Automate browsers via `browser_execute_chunk` with hidden password/TOTP autofill (`vault:*`), automatic 10-minute idle headless cleanup, and 1-click APK updates in `ApkDrawer` that auto-sync open clones without losing logins.
 
 [![Watch AnyProfile Demo](https://anytools.world/apps/anyprofile-demo-poster.jpg?v=20261111)](https://anytools.world/en/anyprofile#ap-demo)
 
@@ -27,8 +32,8 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 | **Data Privacy** | **100% Local SQLite storage** (cookies/secrets encrypted in Keychain) | Profiles, logins, and cookies stored on vendor's cloud |
 | **Performance** | **Native Go + Wails + Chromium** desktop performance | Heavy Electron wrappers or remote cloud browsers |
 | **Proxy Security** | **Loopback proxy relay (`127.0.0.1`)** with fail-closed protection | Browser exposes credentials or requires third-party plugins |
-| **AI Automation** | **Native MCP protocol** for AI agents (Claude, Codex, Gemini) | Paid proprietary RPA bots or custom scripts |
-| **Mobile Profiles** | **Android VM (macOS) & LDPlayer (Windows)** with proxy isolation | High per-profile mobile device surcharges |
+| **AI Automation** | **Realtime MCP Engine + Hive-Mind 0-Token Replay** (Claude, Codex, Gemini) | Paid proprietary RPA bots or slow vision-only scripts |
+| **Mobile Profiles** | **Android 12.1 VMs (~1 GiB/VM, Apple Metal GPU) & WHPX/LDPlayer** with proxy isolation | High per-profile mobile device surcharges |
 
 ## How it works
 
