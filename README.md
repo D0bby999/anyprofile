@@ -13,6 +13,8 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 ([Tiếng Việt](https://anytools.world/vi/anyprofile)).
 
 > **v2.0.0 Latest Release:** AnyProfile Core (Web Antidetect + Local MCP) is **100% Free Forever (AGPL-3.0)**. **AnyProfile Pro** adds ultra-lightweight **Android 12.1 virtual phones & AnyAPK multi-instance** (~1 GiB/VM on Apple Metal GPU; 5 3D game VMs in ~5 GiB RAM on a 16 GiB Mac), **Realtime MCP Engine** (`-75.6%` calls, `-42.3%` latency), and **Hive-Mind 0-Token AI Replay** - **$8/mo** or **$64/yr** in **Settings → Pro**.
+>
+> **Launch Offer (1 Month Pro Free):** Use code **`ANYPROFILE2`** at checkout to try your first month of **AnyProfile Pro** 100% free (first 500 claims, valid through Jan 31, 2027).
 
 ### What's New in v2.0.0
 - **Ultra-Light Android 12.1 + Apple Metal GPU:** Run 5 3D Lords Mobile VMs simultaneously on a 16 GiB Mac in **~4.85 - 5.57 GiB RAM**, with automatic Apple Mission Control / Exposé window tiling (`[1, 2, 2]`), direct Google Play login (no manual GSF ID), and zero Bluetooth/ANR/lock-screen popups.
