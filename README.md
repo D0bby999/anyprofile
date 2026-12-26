@@ -4,6 +4,7 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-green.svg?style=flat-square)](https://github.com/D0bby999/anyprofile/blob/master/LICENSE)
 [![Platform: macOS & Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey?style=flat-square)](#install)
 [![Language: Go & TypeScript](https://img.shields.io/badge/stack-Go%20%7C%20Wails%20%7C%20React-cyan?style=flat-square)](#build)
+[![Glama MCP Server](https://glama.ai/mcp/servers/D0bby999/anyprofile/badges/score.svg)](https://glama.ai/mcp/servers/D0bby999/anyprofile)
 
 **AnyProfile** is a free, open-source **antidetect browser and multi-profile manager** for creators, marketers, and e-commerce teams on macOS and Windows. Each profile operates as an isolated browser identity with its own cookies, dedicated proxy relay, and consistent hardware fingerprint, allowing multiple TikTok, YouTube, Facebook, Shopee, or Amazon accounts to run side by side without session mixing or detection bans.
 
@@ -165,6 +166,14 @@ repository. Please do not open a public issue for it.
 
 `tools/bench/` holds developer measurement scripts. They use flags the app
 never uses and are not part of the app bundle.
+
+## Glama MCP Registry
+
+Inspect the AnyProfile MCP server listing on [Glama](https://glama.ai/mcp/servers/D0bby999/anyprofile) to browse available tools, check quality scores, or test the server using [MCP Inspector](https://glama.ai/mcp/inspector).
+
+<a href="https://glama.ai/mcp/servers/D0bby999/anyprofile">
+  <img width="380" height="200" src="https://glama.ai/mcp/servers/D0bby999/anyprofile/badge" alt="AnyProfile MCP server" />
+</a>
 
 ## License
 
