@@ -19,9 +19,9 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 - **Realtime MCP Engine & Hive-Mind (0 Token AI):** Batched `vm_execute_chunk` cuts MCP calls by **75.6%** and total latency by **42.3%** with `<1.1 ms` emergency cancel (`vm_barge_in_cancel`). Compile repetitive flows once with `hivemind_compile_skill` and replay in parallel across VMs with **0 AI tokens** (`2.8s` for 2 VMs / 8 steps), slashing AI costs by **45% - 77%** (~$0.06/hr).
 - **AnyBrowser + Vault (`vault:*`) & 1-Click APK Updates:** Automate browsers via `browser_execute_chunk` with hidden password/TOTP autofill (`vault:*`), automatic 10-minute idle headless cleanup, and 1-click APK updates in `ApkDrawer` that auto-sync open clones without losing logins.
 
-[![Watch AnyProfile Demo](https://anytools.world/apps/anyprofile-demo-poster.jpg?v=20261111)](https://anytools.world/en/anyprofile#ap-demo)
+[![Watch AnyProfile v2.0.0 Demo](https://anytools.world/apps/anyprofile-demo-poster.jpg?v=20261111)](https://youtu.be/SKpTa-DHfss)
 
-*Watch the walkthrough demo on [anytools.world/anyprofile](https://anytools.world/en/anyprofile#ap-demo) ([Tiếng Việt](https://anytools.world/vi/anyprofile#ap-demo)), or open the video directly: [16:9 Demo (EN)](https://anytools.world/apps/anyprofile-demo-en.mp4) · [16:9 Demo (VI)](https://anytools.world/apps/anyprofile-demo-vi.mp4) · [9:16 Short (EN)](https://github.com/D0bby999/anyprofile/releases/download/v0.2.2/anyprofile-short-en.mp4) · [9:16 Short (VI)](https://github.com/D0bby999/anyprofile/releases/download/v0.2.2/anyprofile-short-vi.mp4).*
+*Watch the v2.0.0 walkthrough on [YouTube (EN)](https://youtu.be/SKpTa-DHfss) or [anytools.world/anyprofile](https://anytools.world/en/anyprofile#ap-demo) ([Tiếng Việt](https://anytools.world/vi/anyprofile#ap-demo)).*
 
 ## Why AnyProfile?
 
