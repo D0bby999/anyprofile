@@ -1,0 +1,18 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.D0bby999/anyprofile",
+  "title": "AnyProfile",
+  "description": "Local-first antidetect browser, Android 12.1 VMs, and Realtime MCP + Hive-Mind automation",
+  "version": "2.0.3",
+  "websiteUrl": "https://anytools.world/en/anyprofile",
+  "repository": {
+    "url": "https://github.com/D0bby999/anyprofile",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/D0bby999/anyprofile/master/build/appicon.png",
+      "mimeType": "image/png"
+    }
+  ]
+}

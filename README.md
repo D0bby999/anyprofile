@@ -75,7 +75,13 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 
 ## Install
 
-Download the newest release from [the website](https://anytools.world/en/anyprofile)
+On macOS (Apple Silicon) via Homebrew:
+
+```sh
+brew install --cask d0bby999/tap/anyprofile
+```
+
+Or download the newest release from [the website](https://anytools.world/en/anyprofile)
 or [Releases](https://github.com/D0bby999/anyprofile/releases/latest): `AnyProfile-macos-arm64.dmg` (open it,
 drag AnyProfile onto Applications) or `AnyProfile-amd64-installer.exe`.
 Builds from 0.2.0 on macOS are signed with a Developer ID and notarized by
