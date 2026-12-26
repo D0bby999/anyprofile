@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// SPDX-License-Identifier: AGPL-3.0-or-later
-
 package realtime
 
 import (
@@ -24,27 +22,38 @@ const (
 	fittsNoiseSD          = 15.0
 	minGestureDurationMS  = 45
 	maxGestureDurationMS  = 1500
+	maxDelayMS            = 10_000
+	maxTapHoldMS          = 3_000
+	maxWaitMS             = 30_000
 	defaultTapHoldMS      = 42
 	defaultTargetWidthPX  = 48
 	gaussianInnerFraction = 0.70
 )
 
+// StepObserver receives per-step lifecycle callbacks before and after each ChunkStep.
+type StepObserver func(stepIdx int, step ChunkStep, before bool, err error)
+
 type chunkJob struct {
+	id              uint64
+	enqueuedEpoch   uint64
 	ctx             context.Context
 	expectedEpoch   uint64
 	steps           []ChunkStep
 	abortOnMismatch bool
 	checkPrecond    func(ChunkStep) bool
+	observer        StepObserver
 	reply           chan ChunkResult
 }
 
 // Actuator serializes natural touch gestures on a dedicated goroutine per VM,
 // with high-priority barge-in cancellation and speculative finality checks.
 type Actuator struct {
-	driver     TouchDriver
-	ring       *Ring
-	rng        *rand.Rand
-	stateEpoch atomic.Uint64
+	driver      TouchDriver
+	ring        *Ring
+	rng         *rand.Rand
+	stateEpoch  atomic.Uint64
+	nextJobID   atomic.Uint64
+	activeJobID atomic.Uint64
 
 	gestureCh chan chunkJob
 	cancelCh  chan struct{}
@@ -96,12 +105,27 @@ func (a *Actuator) ExecuteChunk(
 	abortOnMismatch bool,
 	checkPrecond func(ChunkStep) bool,
 ) ChunkResult {
+	return a.ExecuteChunkObserved(ctx, expectedEpoch, steps, abortOnMismatch, checkPrecond, nil)
+}
+
+// ExecuteChunkObserved is like ExecuteChunk with an optional per-step lifecycle callback.
+func (a *Actuator) ExecuteChunkObserved(
+	ctx context.Context,
+	expectedEpoch uint64,
+	steps []ChunkStep,
+	abortOnMismatch bool,
+	checkPrecond func(ChunkStep) bool,
+	observer StepObserver,
+) ChunkResult {
 	job := chunkJob{
+		id:              a.nextJobID.Add(1),
+		enqueuedEpoch:   a.stateEpoch.Load(),
 		ctx:             ctx,
 		expectedEpoch:   expectedEpoch,
 		steps:           steps,
 		abortOnMismatch: abortOnMismatch,
 		checkPrecond:    checkPrecond,
+		observer:        observer,
 		reply:           make(chan ChunkResult, 1),
 	}
 	select {
@@ -116,7 +140,10 @@ func (a *Actuator) ExecuteChunk(
 	case res := <-job.reply:
 		return res
 	case <-ctx.Done():
-		_, _ = a.BargeInCancel("context_cancelled")
+		// Only barge-in cancel if this exact job is actively executing; never kill another caller's job.
+		if a.activeJobID.Load() == job.id {
+			_, _ = a.BargeInCancel("context_cancelled")
+		}
 		return ChunkResult{Aborted: true, AbortReason: "context_cancelled", StateEpoch: a.stateEpoch.Load()}
 	case <-a.stopCh:
 		return ChunkResult{Aborted: true, AbortReason: "actuator_closed", StateEpoch: a.stateEpoch.Load()}
@@ -165,9 +192,38 @@ func (a *Actuator) drainCancel() {
 
 func (a *Actuator) execJob(job chunkJob) ChunkResult {
 	start := time.Now()
-	a.drainCancel()
+	if job.ctx.Err() != nil {
+		return ChunkResult{
+			Aborted:     true,
+			AbortReason: "context_cancelled",
+			StateEpoch:  a.stateEpoch.Load(),
+			ElapsedMS:   elapsedMS(start),
+		}
+	}
+	a.activeJobID.Store(job.id)
+	defer a.activeJobID.CompareAndSwap(job.id, 0)
 
 	curEpoch := a.stateEpoch.Load()
+	if curEpoch != job.enqueuedEpoch {
+		// A barge-in arrived while this job was queued; do not swallow it.
+		a.drainCancel()
+		if job.expectedEpoch != 0 && curEpoch != job.expectedEpoch && job.abortOnMismatch {
+			return ChunkResult{
+				Aborted:     true,
+				AbortReason: "epoch_mismatch",
+				StateEpoch:  curEpoch,
+				ElapsedMS:   elapsedMS(start),
+			}
+		}
+		return ChunkResult{
+			Aborted:     true,
+			AbortReason: "cancelled",
+			StateEpoch:  curEpoch,
+			ElapsedMS:   elapsedMS(start),
+		}
+	}
+	a.drainCancel()
+
 	if job.expectedEpoch != 0 && curEpoch != job.expectedEpoch && job.abortOnMismatch {
 		return ChunkResult{
 			Aborted:     true,
@@ -178,7 +234,7 @@ func (a *Actuator) execJob(job chunkJob) ChunkResult {
 	}
 
 	completed := 0
-	for _, step := range job.steps {
+	for i, step := range job.steps {
 		if reason := a.checkInterrupt(job.ctx, job.expectedEpoch, job.abortOnMismatch); reason != "" {
 			return ChunkResult{
 				Completed:   completed,
@@ -208,7 +264,8 @@ func (a *Actuator) execJob(job chunkJob) ChunkResult {
 		}
 
 		if step.DelayMS > 0 {
-			if !a.sleepTicks(job.ctx, time.Duration(step.DelayMS)*time.Millisecond) {
+			delayMS := min(step.DelayMS, maxDelayMS)
+			if !a.sleepTicks(job.ctx, time.Duration(delayMS)*time.Millisecond) {
 				return ChunkResult{
 					Completed:   completed,
 					Aborted:     true,
@@ -219,6 +276,10 @@ func (a *Actuator) execJob(job chunkJob) ChunkResult {
 			}
 		}
 
+		if job.observer != nil {
+			job.observer(i, step, true, nil)
+		}
+
 		var err error
 		switch step.Action {
 		case "tap":
@@ -226,8 +287,11 @@ func (a *Actuator) execJob(job chunkJob) ChunkResult {
 		case "swipe":
 			err = a.execSwipe(job.ctx, step)
 		case "wait":
-			dur := time.Duration(max(0, step.DurationMS)) * time.Millisecond
-			if !a.sleepTicks(job.ctx, dur) {
+			durMS := min(max(0, step.DurationMS), maxWaitMS)
+			if !a.sleepTicks(job.ctx, time.Duration(durMS)*time.Millisecond) {
+				if job.observer != nil {
+					job.observer(i, step, false, context.Canceled)
+				}
 				return ChunkResult{
 					Completed:   completed,
 					Aborted:     true,
@@ -237,6 +301,10 @@ func (a *Actuator) execJob(job chunkJob) ChunkResult {
 				}
 			}
 		default:
+			err = fmt.Errorf("unknown_action:%s", step.Action)
+			if job.observer != nil {
+				job.observer(i, step, false, err)
+			}
 			return ChunkResult{
 				Completed:   completed,
 				Aborted:     true,
@@ -246,7 +314,12 @@ func (a *Actuator) execJob(job chunkJob) ChunkResult {
 			}
 		}
 		if err != nil {
-			_ = a.driver.CancelTouch(context.Background())
+			cctx, ccancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			_ = a.driver.CancelTouch(cctx)
+			ccancel()
+			if job.observer != nil {
+				job.observer(i, step, false, err)
+			}
 			reason := err.Error()
 			if a.isCancelled(job.ctx) {
 				reason = "cancelled"
@@ -258,6 +331,9 @@ func (a *Actuator) execJob(job chunkJob) ChunkResult {
 				StateEpoch:  a.stateEpoch.Load(),
 				ElapsedMS:   elapsedMS(start),
 			}
+		}
+		if job.observer != nil {
+			job.observer(i, step, false, nil)
 		}
 		completed++
 	}
@@ -319,11 +395,11 @@ func (a *Actuator) waitPrecondFinality(ctx context.Context, step ChunkStep, chec
 		case <-ticker.C:
 		}
 		if a.ring != nil {
-			if f, ok := a.ring.Latest(); ok {
-				if f.Seq == lastSeq {
+			if seq := a.ring.LatestSeq(); seq != 0 {
+				if seq == lastSeq {
 					stableCount++
 				} else {
-					lastSeq = f.Seq
+					lastSeq = seq
 					stableCount = 1
 				}
 				if stableCount < 2 {
@@ -382,6 +458,8 @@ func (a *Actuator) execTap(ctx context.Context, step ChunkStep) error {
 	if holdMS <= 0 {
 		holdMS = int(math.Round(float64(defaultTapHoldMS) + a.rng.NormFloat64()*8.0))
 		holdMS = max(24, min(holdMS, 95))
+	} else {
+		holdMS = min(holdMS, maxTapHoldMS)
 	}
 	if !a.sleepTicks(ctx, time.Duration(holdMS)*time.Millisecond) {
 		return context.Canceled
@@ -421,6 +499,20 @@ func (a *Actuator) execSwipe(ctx context.Context, step ChunkStep) error {
 	}
 
 	totalDur := time.Duration(durMS) * time.Millisecond
+	screenW, screenH := a.driver.ScreenSize()
+	clampPt := func(x, y int) (int, int) {
+		if screenW > 0 {
+			x = max(0, min(x, screenW-1))
+		} else {
+			x = max(0, x)
+		}
+		if screenH > 0 {
+			y = max(0, min(y, screenH-1))
+		} else {
+			y = max(0, y)
+		}
+		return x, y
+	}
 	start := time.Now()
 	ticker := time.NewTicker(actuatorTick)
 	defer ticker.Stop()
@@ -442,8 +534,10 @@ func (a *Actuator) execSwipe(ctx context.Context, step ChunkStep) error {
 		// 5th-order minimum-jerk profile: s(t) = 10t^3 - 15t^4 + 6t^5
 		s := minJerk(t)
 		bow := 4.0 * t * (1.0 - t)
-		cx := a.clampX(int(math.Round(float64(x1) + dx*s + perpX*bow)))
-		cy := a.clampY(int(math.Round(float64(y1) + dy*s + perpY*bow)))
+		cx, cy := clampPt(
+			int(math.Round(float64(x1)+dx*s+perpX*bow)),
+			int(math.Round(float64(y1)+dy*s+perpY*bow)),
+		)
 		if err := a.driver.RawTouch(ctx, fmt.Sprintf("0:%d:%d", cx, cy)); err != nil {
 			return err
 		}

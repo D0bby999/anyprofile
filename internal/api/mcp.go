@@ -266,6 +266,7 @@ type whoer interface{ who() string }
 var yes = true
 
 type mcpSessionCtx struct{}
+type allowedOriginsCtx struct{}
 
 func withMCPSession(ctx context.Context, id string) context.Context {
 	if id == "" {
@@ -277,6 +278,36 @@ func withMCPSession(ctx context.Context, id string) context.Context {
 func mcpSession(ctx context.Context) string {
 	id, _ := ctx.Value(mcpSessionCtx{}).(string)
 	return id
+}
+
+func withAllowedOrigins(ctx context.Context, origins []string) context.Context {
+	if len(origins) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, allowedOriginsCtx{}, origins)
+}
+
+func allowedOriginsFromCtx(ctx context.Context) []string {
+	v, _ := ctx.Value(allowedOriginsCtx{}).([]string)
+	return v
+}
+
+func (s *Server) setServerOrigins(srv *mcp.Server, origins []string) {
+	if len(origins) == 0 {
+		return
+	}
+	s.originsMu.Lock()
+	if s.srvOrigins == nil {
+		s.srvOrigins = map[any][]string{}
+	}
+	s.srvOrigins[srv] = append([]string(nil), origins...)
+	s.originsMu.Unlock()
+}
+
+func (s *Server) serverOrigins(srv *mcp.Server) []string {
+	s.originsMu.RLock()
+	defer s.originsMu.RUnlock()
+	return s.srvOrigins[srv]
 }
 
 func add[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly bool, fn func(context.Context, In) (*mcp.CallToolResult, error)) {
@@ -309,6 +340,9 @@ func register[In whoer](s *Server, srv *mcp.Server, name, desc string, readOnly,
 	mcp.AddTool(srv, t, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
 		if req.Session != nil {
 			ctx = withMCPSession(ctx, req.Session.ID())
+		}
+		if origins := s.serverOrigins(srv); len(origins) > 0 {
+			ctx = withAllowedOrigins(ctx, origins)
 		}
 		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor(name))
 		defer cancel()
@@ -545,6 +579,7 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "anyprofile", Title: "AnyProfile", Version: update.Current},
 		&mcp.ServerOptions{Instructions: strings.TrimSpace(ins.String())})
+	s.setServerOrigins(srv, allowedOrigins)
 	if wantMob && s.Mobile != nil {
 		s.addMobileTools(srv)
 		if wantManage && s.AgentManage {
@@ -719,21 +754,44 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			if err != nil {
 				return nil, err
 			}
+			if sid := mcpSession(ctx); sid != "" {
+				if err := agent.CheckURL(in.URL); err != nil {
+					return nil, err
+				}
+				t, err := b.OpenBlankTab(ctx)
+				if err != nil {
+					return nil, err
+				}
+				// Claim before Navigate so concurrent sessions cannot grab the new tab mid-load.
+				if err := (&s.leases).claimTab(p.ID, t.ID, "mcp:"+sid, time.Hour); err != nil {
+					_ = b.CloseTab(ctx, t.ID)
+					return nil, err
+				}
+				t, err = b.Navigate(ctx, t.ID, in.URL, "")
+				if err != nil {
+					return nil, err
+				}
+				if oerr := checkOriginAllowed(allowedOrigins, t.URL); oerr != nil {
+					_ = b.CloseTab(ctx, t.ID)
+					(&s.leases).releaseTab(p.ID, t.ID, "mcp:"+sid)
+					return nil, oerr
+				}
+				return tabLine(t), nil
+			}
 			t, err := b.OpenTab(ctx, in.URL)
 			if err != nil {
 				return nil, err
 			}
-			if sid := mcpSession(ctx); sid != "" {
-				if err := (&s.leases).claimTab(p.ID, t.ID, "mcp:"+sid, time.Hour); err != nil {
-					return nil, err
-				}
+			if oerr := checkOriginAllowed(allowedOrigins, t.URL); oerr != nil {
+				_ = b.CloseTab(ctx, t.ID)
+				return nil, oerr
 			}
 			return tabLine(t), nil
 		})
 
 	add(s, srv, "close_tab", "Close a tab. The profile stays open.", false,
 		func(ctx context.Context, in tabArg) (*mcp.CallToolResult, error) {
-			p, b, tab, err := s.sessionTab(ctx, in.Profile, in.Tab)
+			p, b, tab, err := s.sessionTabUnchecked(ctx, in.Profile, in.Tab)
 			if err != nil {
 				return nil, err
 			}
@@ -753,13 +811,16 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 					return nil, err
 				}
 			}
-			_, b, tab, err := s.sessionTab(ctx, in.Profile, in.Tab)
+			_, b, tab, err := s.sessionTabUnchecked(ctx, in.Profile, in.Tab)
 			if err != nil {
 				return nil, err
 			}
 			t, err := b.Navigate(ctx, tab, in.URL, in.Action)
 			if err != nil {
 				return nil, err
+			}
+			if oerr := checkOriginAllowed(allowedOrigins, t.URL); oerr != nil {
+				return nil, oerr
 			}
 			return tabLine(t), nil
 		})
@@ -947,29 +1008,38 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			if err != nil {
 				return nil, err
 			}
+			fgCtx, fgUnlock, err := b.LockForeground(ctx)
+			if err != nil {
+				return nil, err
+			}
+			defer fgUnlock()
+			curURL := s.tabURL(fgCtx, b, tab)
 			var last agent.Tab
 			for i, f := range in.Fields {
-				ref, err := s.targetRef(ctx, b, tab, f.Ref, f.Target)
+				ref, err := s.targetRef(fgCtx, b, tab, f.Ref, f.Target)
 				if err != nil {
 					return nil, fmt.Errorf("field %d: %w", i+1, err)
 				}
-				val, _, verr := s.resolveSecretText(p.ID, last.URL, f.Value)
+				if last.URL != "" {
+					curURL = last.URL
+				}
+				val, _, verr := s.resolveSecretText(p.ID, curURL, f.Value)
 				if verr != nil {
 					return nil, fmt.Errorf("field %d: %w", i+1, verr)
 				}
 				submitThis := in.Submit && i == len(in.Fields)-1
 				switch strings.ToLower(strings.TrimSpace(f.Kind)) {
 				case "", "text":
-					last, err = b.Type(ctx, tab, ref, val, !f.Keep, submitThis)
+					last, err = b.Type(fgCtx, tab, ref, val, !f.Keep, submitThis)
 				case "select":
-					last, err = b.SelectOption(ctx, tab, ref, val)
+					last, err = b.SelectOption(fgCtx, tab, ref, val)
 					if err == nil && submitThis {
-						last, err = b.PressKey(ctx, tab, "Enter")
+						last, err = b.PressKey(fgCtx, tab, "Enter")
 					}
 				case "click", "checkbox", "radio":
-					last, err = b.Click(ctx, tab, ref)
+					last, err = b.Click(fgCtx, tab, ref)
 					if err == nil && submitThis {
-						last, err = b.PressKey(ctx, tab, "Enter")
+						last, err = b.PressKey(fgCtx, tab, "Enter")
 					}
 				default:
 					return nil, apperr.Newf("agent_bad_form", "field %d: unknown kind %q (use text, select, or click)", i+1, f.Kind).Never()
@@ -978,6 +1048,7 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 					return nil, fmt.Errorf("field %d (%s): %w", i+1, ref, err)
 				}
 			}
+			fgUnlock()
 			if in.ReturnDiff {
 				b.WaitStable(ctx, tab, 1200*time.Millisecond)
 				if diff, derr := b.SnapshotMode(ctx, tab, "", "diff"); derr == nil {
@@ -997,7 +1068,7 @@ func (s *Server) buildMCPServer(wantWeb, wantMob, wantAPK, wantManage bool, allo
 			if err != nil {
 				return nil, err
 			}
-			val, _, verr := s.resolveSecretText(p.ID, "", in.Text)
+			val, _, verr := s.resolveSecretText(p.ID, s.tabURL(ctx, b, tab), in.Text)
 			if verr != nil {
 				return nil, verr
 			}
@@ -1639,7 +1710,42 @@ func (s *Server) assignSessionTab(ctx context.Context, p Profile, b *agent.Brows
 	return nt.ID, nil
 }
 
+func (s *Server) tabURL(ctx context.Context, b *agent.Browser, tabID string) string {
+	ts, err := b.Tabs(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, t := range ts {
+		if (tabID != "" && t.ID == tabID) || (tabID == "" && t.Current) {
+			return t.URL
+		}
+	}
+	if len(ts) > 0 && tabID == "" {
+		return ts[0].URL
+	}
+	return ""
+}
+
+func (s *Server) checkTabOrigin(ctx context.Context, b *agent.Browser, tabID string) error {
+	allowed := allowedOriginsFromCtx(ctx)
+	if len(allowed) == 0 {
+		return nil
+	}
+	return checkOriginAllowed(allowed, s.tabURL(ctx, b, tabID))
+}
+
 func (s *Server) sessionTab(ctx context.Context, profileRef, requestedTab string) (Profile, *agent.Browser, string, error) {
+	p, b, tabID, err := s.sessionTabUnchecked(ctx, profileRef, requestedTab)
+	if err != nil {
+		return Profile{}, nil, "", err
+	}
+	if oerr := s.checkTabOrigin(ctx, b, tabID); oerr != nil {
+		return Profile{}, nil, "", oerr
+	}
+	return p, b, tabID, nil
+}
+
+func (s *Server) sessionTabUnchecked(ctx context.Context, profileRef, requestedTab string) (Profile, *agent.Browser, string, error) {
 	p, b, err := s.browser(profileRef)
 	if err != nil {
 		return Profile{}, nil, "", err

@@ -27,9 +27,32 @@ func TestCheckOriginAllowed(t *testing.T) {
 		"https://evil-tiktok.com/phish",
 		"https://tiktok.com.evil.org/",
 		"https://mail.google.com/mail/u/0/",
+		"file:///etc/passwd",
+		"data:text/html,<script>alert(1)</script>",
+		"javascript:alert(1)",
+		"view-source:https://evil.com",
+		"chrome://newtab-evil",
 	} {
 		if err := checkOriginAllowed(allowed, badURL); err == nil {
 			t.Fatalf("expected %s to be blocked by origins policy", badURL)
+		}
+	}
+}
+
+func TestRegistrableSiteLabelPreventsSubdomainPhishing(t *testing.T) {
+	cases := []struct {
+		url  string
+		want string
+	}{
+		{"https://login.github.com/session", "github"},
+		{"https://github.evil.com/phish", "evil"},
+		{"https://shop.shopee.com.vn/item", "shopee"},
+		{"https://www.amazon.co.uk/dp/123", "amazon"},
+		{"http://localhost:8080/login", "localhost"},
+	}
+	for _, tc := range cases {
+		if got := registrableSiteLabel(tc.url); got != tc.want {
+			t.Fatalf("registrableSiteLabel(%q) = %q, want %q", tc.url, got, tc.want)
 		}
 	}
 }

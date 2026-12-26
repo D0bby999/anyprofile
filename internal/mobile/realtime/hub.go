@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// SPDX-License-Identifier: AGPL-3.0-or-later
-
 package realtime
 
 import (
@@ -55,6 +53,14 @@ func (s *VMSession) Subscribe() (<-chan FrameEvent, func()) {
 		})
 	}
 	return ch, unsub
+}
+
+func (s *VMSession) hasSubscribers() bool {
+	s.subMu.RLock()
+	n := len(s.subs)
+	closed := s.closed
+	s.subMu.RUnlock()
+	return !closed && n > 0
 }
 
 // PushEvent broadcasts a FrameEvent non-blockingly to all active subscribers.
@@ -116,7 +122,7 @@ func NewHub(dataDir string) (*Hub, error) {
 	ledgerPath := ":memory:"
 	hivePath := ":memory:"
 	if dataDir != "" {
-		if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
 			return nil, err
 		}
 		ledgerPath = filepath.Join(dataDir, "realtime_ledger.db")
@@ -155,7 +161,7 @@ func (h *Hub) EnsureSession(vmID, ctrlSock string, drv TouchDriver) (*VMSession,
 		h.mu.RUnlock()
 		return nil, errors.New("realtime: hub is closed")
 	}
-	if sess, ok := h.sessions[vmID]; ok && (ctrlSock == "" || (sess.Ring != nil && sess.Ring.ctrlSock == ctrlSock)) {
+	if sess, ok := h.sessions[vmID]; ok && sess.Ring != nil && sess.Ring.ctrlSock == ctrlSock {
 		h.mu.RUnlock()
 		return sess, nil
 	}
@@ -168,7 +174,7 @@ func (h *Hub) EnsureSession(vmID, ctrlSock string, drv TouchDriver) (*VMSession,
 	}
 	var stale *VMSession
 	if sess, ok := h.sessions[vmID]; ok {
-		if ctrlSock == "" || (sess.Ring != nil && sess.Ring.ctrlSock == ctrlSock) {
+		if sess.Ring != nil && sess.Ring.ctrlSock == ctrlSock {
 			h.mu.Unlock()
 			return sess, nil
 		}
@@ -179,7 +185,14 @@ func (h *Hub) EnsureSession(vmID, ctrlSock string, drv TouchDriver) (*VMSession,
 	var ring *Ring
 	if ctrlSock != "" {
 		ring = NewRing(ctrlSock, 0)
-		_ = ring.Start(context.Background())
+		if err := ring.Start(context.Background()); err != nil {
+			_ = ring.Close()
+			h.mu.Unlock()
+			if stale != nil {
+				_ = stale.Close()
+			}
+			return nil, err
+		}
 	} else {
 		ring = NewMockRing(0, 0)
 	}
@@ -191,6 +204,12 @@ func (h *Hub) EnsureSession(vmID, ctrlSock string, drv TouchDriver) (*VMSession,
 		Actuator:  NewActuator(vmID, drv, ring),
 		subs:      make(map[uint64]chan FrameEvent),
 	}
+	// Pump live HUD change events to WebSocket subscribers only when someone is listening.
+	ring.SetOnFrame(func() {
+		if sess.hasSubscribers() {
+			sess.PushEvent(sess.SnapshotEvent())
+		}
+	})
 	h.sessions[vmID] = sess
 	h.mu.Unlock()
 	if stale != nil {

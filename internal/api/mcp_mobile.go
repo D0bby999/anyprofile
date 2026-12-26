@@ -234,6 +234,7 @@ type deviceBatchStep struct {
 	X2        int                `json:"x2,omitempty"`
 	Y2        int                `json:"y2,omitempty"`
 	Text      string             `json:"text,omitempty"`
+	Secret    bool               `json:"secret,omitempty"`
 	Clear     bool               `json:"clear,omitempty"`
 	Submit    bool               `json:"submit,omitempty"`
 	Direction string             `json:"direction,omitempty"`
@@ -506,67 +507,98 @@ func deviceLogsResult(ctx context.Context, c DeviceControl, buffer, pkg string, 
 	return text("Logs (untrusted content):\n" + out), nil
 }
 
-func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchStep) (string, error) {
-	if len(steps) == 0 || len(steps) > 25 {
-		return "", apperr.New("mobile_batch", "steps must contain between 1 and 25 actions").Never()
+func doubleTapWithFallback(ctx context.Context, c DeviceControl, ref string, x, y int) error {
+	if dt, ok := c.(interface {
+		DoubleTap(context.Context, string, int, int) error
+	}); ok {
+		return dt.DoubleTap(ctx, ref, x, y)
 	}
+	if err := c.Tap(ctx, ref, x, y); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(60 * time.Millisecond):
+	}
+	return c.Tap(ctx, ref, x, y)
+}
+
+func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchStep) (string, error) {
+	out, _, err := (&Server{}).runDeviceBatch(ctx, "", c, steps)
+	return out, err
+}
+
+func (s *Server) runDeviceBatch(ctx context.Context, targetID string, c DeviceControl, steps []deviceBatchStep) (string, bool, error) {
+	if len(steps) == 0 || len(steps) > 25 {
+		return "", false, apperr.New("mobile_batch", "steps must contain between 1 and 25 actions").Never()
+	}
+	hadSecret := false
 	for i, st := range steps {
 		switch strings.ToLower(strings.TrimSpace(st.Action)) {
 		case "tap":
 			ref, err := deviceRef(ctx, c, st.Ref, st.Target)
 			if err != nil {
-				return "", fmt.Errorf("step %d (tap): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (tap): %w", i+1, err)
 			}
 			if err := tapWithOpts(ctx, c, ref, st.X, st.Y, st.Human, st.JitterPX); err != nil {
-				return "", fmt.Errorf("step %d (tap): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (tap): %w", i+1, err)
 			}
 		case "double_tap":
 			ref, err := deviceRef(ctx, c, st.Ref, st.Target)
 			if err != nil {
-				return "", fmt.Errorf("step %d (double_tap): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (double_tap): %w", i+1, err)
 			}
-			if dt, ok := c.(interface {
-				DoubleTap(context.Context, string, int, int) error
-			}); ok {
-				if err := dt.DoubleTap(ctx, ref, st.X, st.Y); err != nil {
-					return "", fmt.Errorf("step %d (double_tap): %w", i+1, err)
-				}
-			} else if err := c.Tap(ctx, ref, st.X, st.Y); err != nil {
-				return "", fmt.Errorf("step %d (double_tap): %w", i+1, err)
+			if err := doubleTapWithFallback(ctx, c, ref, st.X, st.Y); err != nil {
+				return "", hadSecret, fmt.Errorf("step %d (double_tap): %w", i+1, err)
 			}
 		case "long_press":
 			ref, err := deviceRef(ctx, c, st.Ref, st.Target)
 			if err != nil {
-				return "", fmt.Errorf("step %d (long_press): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (long_press): %w", i+1, err)
 			}
 			if err := c.LongPress(ctx, ref, st.X, st.Y, st.MS); err != nil {
-				return "", fmt.Errorf("step %d (long_press): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (long_press): %w", i+1, err)
 			}
 		case "type":
 			ref, err := deviceRef(ctx, c, st.Ref, st.Target)
 			if err != nil {
-				return "", fmt.Errorf("step %d (type): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (type): %w", i+1, err)
+			}
+			txt := st.Text
+			if st.Secret {
+				hadSecret = true
+			}
+			if _, _, isVault := parseSecretPlaceholder(txt); isVault {
+				resolved, usedVault, verr := s.resolveSecretText(targetID, "", txt)
+				if verr != nil {
+					return "", hadSecret, fmt.Errorf("step %d (type): %w", i+1, verr)
+				}
+				txt = resolved
+				if usedVault {
+					hadSecret = true
+				}
 			}
 			if tt, ok := c.(interface {
 				TypeText(context.Context, string, string, bool, bool) error
 			}); ok && st.Clear {
-				if err := tt.TypeText(ctx, ref, st.Text, true, st.Submit); err != nil {
-					return "", fmt.Errorf("step %d (type): %w", i+1, err)
+				if err := tt.TypeText(ctx, ref, txt, true, st.Submit); err != nil {
+					return "", hadSecret, fmt.Errorf("step %d (type): %w", i+1, err)
 				}
-			} else if err := c.Type(ctx, ref, st.Text, st.Submit); err != nil {
-				return "", fmt.Errorf("step %d (type): %w", i+1, err)
+			} else if err := c.Type(ctx, ref, txt, st.Submit); err != nil {
+				return "", hadSecret, fmt.Errorf("step %d (type): %w", i+1, err)
 			}
 		case "swipe":
 			if err := swipeWithOpts(ctx, c, st.Direction, st.X, st.Y, st.X2, st.Y2, st.MS, st.Human, st.JitterPX); err != nil {
-				return "", fmt.Errorf("step %d (swipe): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (swipe): %w", i+1, err)
 			}
 		case "drag":
 			if err := dragWithOpts(ctx, c, st.X, st.Y, st.X2, st.Y2, st.MS, st.Human, st.JitterPX); err != nil {
-				return "", fmt.Errorf("step %d (drag): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (drag): %w", i+1, err)
 			}
 		case "key":
 			if err := c.PressKey(ctx, st.Key); err != nil {
-				return "", fmt.Errorf("step %d (key): %w", i+1, err)
+				return "", hadSecret, fmt.Errorf("step %d (key): %w", i+1, err)
 			}
 		case "wait_ms":
 			ms := st.MS
@@ -578,14 +610,14 @@ func runDeviceBatch(ctx context.Context, c DeviceControl, steps []deviceBatchSte
 			}
 			select {
 			case <-ctx.Done():
-				return "", ctx.Err()
+				return "", hadSecret, ctx.Err()
 			case <-time.After(time.Duration(ms) * time.Millisecond):
 			}
 		default:
-			return "", apperr.Newf("mobile_batch", "step %d: unknown action %q", i+1, st.Action).Never()
+			return "", hadSecret, apperr.Newf("mobile_batch", "step %d: unknown action %q", i+1, st.Action).Never()
 		}
 	}
-	return fmt.Sprintf("Completed %d steps. Call snapshot with mode='diff' to verify.", len(steps)), nil
+	return fmt.Sprintf("Completed %d steps. Call snapshot with mode='diff' to verify.", len(steps)), hadSecret, nil
 }
 
 func snapshotWithMode(ctx context.Context, c DeviceControl, mode string) (string, error) {
@@ -720,9 +752,11 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			if err := s.Mobile.StopMobile(ctx, d.ID); err != nil {
 				return nil, err
 			}
+			s.removeRealtimeSession(d.ID)
 			if sid := mcpSession(ctx); sid != "" {
 				(&s.leases).releaseFor("device:"+d.ID, "mcp:"+sid)
 			}
+			s.ResolveHandoff("device:"+d.ID, true, "device closed")
 			return text(fmt.Sprintf("Closed %q.", d.Name)), nil
 		})
 
@@ -744,6 +778,11 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 				return nil, err
 			}
 			if mode == "hard" {
+				s.removeRealtimeSession(d.ID)
+				if sid := mcpSession(ctx); sid != "" {
+					(&s.leases).releaseFor("device:"+d.ID, "mcp:"+sid)
+				}
+				s.ResolveHandoff("device:"+d.ID, true, "device hard reset")
 				return text("Device restored to its clean state and stopped. Open it again with open_device."), nil
 			}
 			return text("Third-party app data cleared; the device is still running."), nil
@@ -848,13 +887,7 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			if ref == "" && in.X == 0 && in.Y == 0 {
 				return nil, apperr.New("mobile_point", "give a ref, a target, or x and y")
 			}
-			if dt, ok := c.(interface {
-				DoubleTap(context.Context, string, int, int) error
-			}); ok {
-				if err := dt.DoubleTap(ctx, ref, in.X, in.Y); err != nil {
-					return nil, err
-				}
-			} else if err := c.Tap(ctx, ref, in.X, in.Y); err != nil {
+			if err := doubleTapWithFallback(ctx, c, ref, in.X, in.Y); err != nil {
 				return nil, err
 			}
 			return deviceActionResult(ctx, c, "Double-tapped.", in.ReturnDiff), nil
@@ -866,11 +899,11 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			out, err := runDeviceBatch(ctx, c, in.Steps)
+			out, hadSecret, err := s.runDeviceBatch(ctx, d.ID, c, in.Steps)
 			if err != nil {
 				return nil, err
 			}
-			return deviceActionResult(ctx, c, out, in.ReturnDiff), nil
+			return deviceActionResult(ctx, c, out, in.ReturnDiff && !hadSecret), nil
 		})
 
 	addDevice(s, srv, "device_long_press", "Hold a finger on an element to open its context menu (700-900 ms).", false,
@@ -1027,7 +1060,10 @@ func (s *Server) addMobileTools(srv *mcp.Server) {
 			} else if err := c.Type(ctx, ref, txt, in.Submit); err != nil {
 				return nil, err
 			}
-			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(txt))), in.ReturnDiff && !secret), nil
+			if secret {
+				return deviceActionResult(ctx, c, "Typed secret.", false), nil
+			}
+			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(txt))), in.ReturnDiff), nil
 		})
 
 	addDevice(s, srv, "device_press_key", "Press a key: back, home, recents, enter, delete, tab, search, menu, volume_up or volume_down.", false,
@@ -1396,6 +1432,29 @@ type devicePurgeIn struct {
 
 func (devicePurgeIn) who() string { return "" }
 
+func (s *Server) checkDeviceManageGuard(ctx context.Context, ref string) (MobileDevice, error) {
+	if s.Mobile == nil {
+		return MobileDevice{}, nil
+	}
+	d, err := s.device(ref)
+	if err != nil {
+		return MobileDevice{}, nil
+	}
+	if sid := mcpSession(ctx); sid != "" {
+		if o := (&s.leases).ownerOf("device:" + d.ID); o != "" && o != "mcp:"+sid {
+			if d.State == "stopped" && strings.HasPrefix(o, "mcp:") {
+				(&s.leases).releaseFor("device:"+d.ID, o)
+			} else {
+				return MobileDevice{}, apperr.Newf("device_busy", "%q is held by another agent session", d.Name).Safe()
+			}
+		}
+	}
+	if h, ok := (&s.handoffs).active("device:" + d.ID); ok {
+		return MobileDevice{}, apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", d.Name, h.Reason).Safe()
+	}
+	return d, nil
+}
+
 func (s *Server) addMobileManageTools(srv *mcp.Server, mgr MobileManageBackend) {
 	add(s, srv, "device_create", "Create a new Android mobile device with its own hardware fingerprint, disks and optional proxy.", false,
 		func(ctx context.Context, in deviceCreateIn) (*mcp.CallToolResult, error) {
@@ -1415,6 +1474,9 @@ func (s *Server) addMobileManageTools(srv *mcp.Server, mgr MobileManageBackend) 
 
 	add(s, srv, "device_update", "Update fields on a mobile device (name, preset, proxy, identity/regen, GMS, tags, notes). Hardware, identity and proxy changes require the device to be stopped.", false,
 		func(ctx context.Context, in deviceUpdateIn) (*mcp.CallToolResult, error) {
+			if _, err := s.checkDeviceManageGuard(ctx, in.Device); err != nil {
+				return nil, err
+			}
 			d, err := mgr.UpdateMobile(ctx, in.Device, MobilePatch{
 				Name: in.Name, Preset: in.Preset, ProxyID: in.ProxyID,
 				IdentityTemplate: in.IdentityTemplate, WithGMS: in.WithGMS,
@@ -1428,6 +1490,9 @@ func (s *Server) addMobileManageTools(srv *mcp.Server, mgr MobileManageBackend) 
 
 	add(s, srv, "device_proxy_assign", "Assign a proxy to a stopped mobile device, or clear it with an empty proxyId.", false,
 		func(ctx context.Context, in deviceProxyAssignIn) (*mcp.CallToolResult, error) {
+			if _, err := s.checkDeviceManageGuard(ctx, in.Device); err != nil {
+				return nil, err
+			}
 			d, err := mgr.AssignMobileProxy(ctx, in.Device, in.ProxyID)
 			if err != nil {
 				return nil, err
@@ -1440,8 +1505,16 @@ func (s *Server) addMobileManageTools(srv *mcp.Server, mgr MobileManageBackend) 
 			if !in.Confirm {
 				return nil, apperr.New("confirm_required", "moving a device to the trash needs confirm: true").Never()
 			}
+			d, err := s.checkDeviceManageGuard(ctx, in.Device)
+			if err != nil {
+				return nil, err
+			}
 			if err := mgr.TrashMobile(ctx, in.Device); err != nil {
 				return nil, err
+			}
+			if d.ID != "" {
+				s.removeRealtimeSession(d.ID)
+				(&s.leases).releaseKey("device:" + d.ID)
 			}
 			return text("Moved " + in.Device + " to the trash. device_restore brings it back."), nil
 		})
@@ -1460,8 +1533,16 @@ func (s *Server) addMobileManageTools(srv *mcp.Server, mgr MobileManageBackend) 
 			if strings.TrimSpace(in.Confirm) == "" {
 				return nil, apperr.New("confirm_required", "deleting for good needs confirm set to the device's exact name").Never()
 			}
+			d, err := s.checkDeviceManageGuard(ctx, in.Device)
+			if err != nil {
+				return nil, err
+			}
 			if err := mgr.PurgeMobile(ctx, in.Device, in.Confirm); err != nil {
 				return nil, err
+			}
+			if d.ID != "" {
+				s.removeRealtimeSession(d.ID)
+				(&s.leases).releaseKey("device:" + d.ID)
 			}
 			return text("Deleted " + in.Device + " for good."), nil
 		})

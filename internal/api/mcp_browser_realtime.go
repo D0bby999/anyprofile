@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// SPDX-License-Identifier: AGPL-3.0-or-later
-
 package api
 
 import (
@@ -20,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/D0bby999/anyprofile/internal/agent"
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/automation"
 	"github.com/D0bby999/anyprofile/internal/mobile/realtime"
@@ -176,13 +175,20 @@ func (r *browserCancelRegistry) begin(profileID string, parent context.Context) 
 	return ctx, epoch, done
 }
 
-func (r *browserCancelRegistry) cancel(profileID string) (bool, uint64) {
+func browserCancelKey(profileID, tabID string) string {
+	if tabID != "" {
+		return profileID + ":" + tabID
+	}
+	return profileID
+}
+
+func (r *browserCancelRegistry) cancel(key string) (bool, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	e, ok := r.entries[profileID]
+	e, ok := r.entries[key]
 	if !ok {
 		e = &browserCancelEntry{}
-		r.entries[profileID] = e
+		r.entries[key] = e
 	}
 	wasActive := e.active
 	if e.cancel != nil {
@@ -194,10 +200,43 @@ func (r *browserCancelRegistry) cancel(profileID string) (bool, uint64) {
 	return wasActive, e.epoch
 }
 
-func (r *browserCancelRegistry) epoch(profileID string) uint64 {
+func (r *browserCancelRegistry) cancelPrefix(profileID string) (bool, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if e, ok := r.entries[profileID]; ok {
+	prefix := profileID + ":"
+	matched := false
+	wasActive := false
+	var maxEpoch uint64
+	for k, e := range r.entries {
+		if k != profileID && !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		matched = true
+		if e.active {
+			wasActive = true
+		}
+		if e.cancel != nil {
+			e.cancel()
+			e.cancel = nil
+		}
+		e.active = false
+		e.epoch++
+		if e.epoch > maxEpoch {
+			maxEpoch = e.epoch
+		}
+	}
+	if !matched {
+		e := &browserCancelEntry{epoch: 1}
+		r.entries[profileID] = e
+		maxEpoch = 1
+	}
+	return wasActive, maxEpoch
+}
+
+func (r *browserCancelRegistry) epoch(key string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[key]; ok {
 		return e.epoch
 	}
 	return 0
@@ -241,6 +280,7 @@ type browserChunkOut struct {
 
 type browserBargeInIn struct {
 	Profile string `json:"profile" jsonschema:"Browser profile name or ID"`
+	Tab     string `json:"tab,omitempty" jsonschema:"Optional tab ID to cancel; defaults to your current session tab if set"`
 }
 
 func (in browserBargeInIn) who() string { return in.Profile }
@@ -275,8 +315,30 @@ func (s *Server) executeBrowserChunk(ctx context.Context, in browserChunkIn) bro
 		abortOnMismatch = *in.AbortOnMismatch
 	}
 
+	p, b, tab, err := s.sessionTab(ctx, in.Profile, in.Tab)
+	if err != nil {
+		out.Aborted = true
+		out.AbortReason = err.Error()
+		out.ElapsedMS = float64(time.Since(start).Microseconds()) / 1000.0
+		return out
+	}
+	if (&s.leases).hasExclusiveProfileLease(p.ID) {
+		out.Aborted = true
+		out.AbortReason = fmt.Sprintf("%q is held by another session", p.Name)
+		out.ElapsedMS = float64(time.Since(start).Microseconds()) / 1000.0
+		return out
+	}
+	if h, ok := (&s.handoffs).active(p.ID); ok {
+		out.Aborted = true
+		out.AbortReason = fmt.Sprintf("human_takeover: %q is handed off to the user (%s)", p.Name, h.Reason)
+		out.ElapsedMS = float64(time.Since(start).Microseconds()) / 1000.0
+		return out
+	}
+	allowedOrigins := allowedOriginsFromCtx(ctx)
+
+	cancelKey := browserCancelKey(p.ID, tab)
 	if in.ExpectedEpoch != 0 {
-		if cur := browserCancels.epoch(in.Profile); cur != in.ExpectedEpoch {
+		if cur := browserCancels.epoch(cancelKey); cur != in.ExpectedEpoch {
 			out.StateEpoch = cur
 			if abortOnMismatch {
 				out.Aborted = true
@@ -287,15 +349,7 @@ func (s *Server) executeBrowserChunk(ctx context.Context, in browserChunkIn) bro
 		}
 	}
 
-	p, b, tab, err := s.sessionTab(ctx, in.Profile, in.Tab)
-	if err != nil {
-		out.Aborted = true
-		out.AbortReason = err.Error()
-		out.ElapsedMS = float64(time.Since(start).Microseconds()) / 1000.0
-		return out
-	}
-
-	runCtx, epoch, done := browserCancels.begin(in.Profile, ctx)
+	runCtx, epoch, done := browserCancels.begin(cancelKey, ctx)
 	defer done()
 	out.StateEpoch = epoch
 
@@ -327,6 +381,33 @@ func (s *Server) executeBrowserChunk(ctx context.Context, in browserChunkIn) bro
 		beforeSnap, _ = b.Snapshot(runCtx, tab, "")
 	}
 
+	// Hold foreground lock across contiguous interactive steps so another session on the
+	// same profile cannot steal focus mid-sequence; release during passive waits.
+	var (
+		stepCtx  = runCtx
+		fgUnlock func()
+	)
+	releaseFG := func() {
+		if fgUnlock != nil {
+			fgUnlock()
+			fgUnlock = nil
+			stepCtx = runCtx
+		}
+	}
+	defer releaseFG()
+	acquireFG := func() error {
+		if fgUnlock != nil {
+			return nil
+		}
+		lockedCtx, unlock, lerr := b.LockForeground(runCtx)
+		if lerr != nil {
+			return lerr
+		}
+		stepCtx = lockedCtx
+		fgUnlock = unlock
+		return nil
+	}
+
 	for i, step := range in.Steps {
 		if runCtx.Err() != nil {
 			out.Aborted = true
@@ -341,49 +422,70 @@ func (s *Server) executeBrowserChunk(ctx context.Context, in browserChunkIn) bro
 			}
 		}
 
+		action := strings.ToLower(strings.TrimSpace(step.Action))
 		var stepErr error
-		switch strings.ToLower(strings.TrimSpace(step.Action)) {
-		case "click":
-			_, stepErr = b.Click(runCtx, tab, step.Ref)
-		case "click_text":
-			m, ferr := b.FindOne(runCtx, tab, automation.Target{Text: step.Text})
-			if ferr != nil {
-				stepErr = ferr
-			} else {
-				_, stepErr = b.Click(runCtx, tab, m.Ref)
+		switch action {
+		case "click", "click_text", "click_at", "type", "press_key", "scroll":
+			if stepErr = acquireFG(); stepErr != nil {
+				break
 			}
-		case "click_at":
-			_, stepErr = b.ClickAt(runCtx, tab, step.X, step.Y, "left", false)
-		case "type":
-			val, _, verr := s.resolveSecretText(p.ID, "", step.Text)
-			if verr != nil {
-				stepErr = verr
-			} else {
-				_, stepErr = b.Type(runCtx, tab, step.Ref, val, true, false)
+			switch action {
+			case "click":
+				_, stepErr = b.Click(stepCtx, tab, step.Ref)
+			case "click_text":
+				m, ferr := b.FindOne(stepCtx, tab, automation.Target{Text: step.Text})
+				if ferr != nil {
+					stepErr = ferr
+				} else {
+					_, stepErr = b.Click(stepCtx, tab, m.Ref)
+				}
+			case "click_at":
+				_, stepErr = b.ClickAt(stepCtx, tab, step.X, step.Y, "left", false)
+			case "type":
+				val, _, verr := s.resolveSecretText(p.ID, s.tabURL(stepCtx, b, tab), step.Text)
+				if verr != nil {
+					stepErr = verr
+				} else {
+					_, stepErr = b.Type(stepCtx, tab, step.Ref, val, true, false)
+				}
+			case "press_key":
+				_, stepErr = b.PressKey(stepCtx, tab, step.Key)
+			case "scroll":
+				pages := float64(step.Amount)
+				if pages == 0 {
+					pages = 1
+				} else if pages > 10 || pages < -10 {
+					pages = pages / 500.0
+				}
+				if strings.EqualFold(step.Direction, "up") && pages > 0 {
+					pages = -pages
+				}
+				_, stepErr = b.Scroll(stepCtx, tab, step.Ref, pages)
 			}
-		case "press_key":
-			_, stepErr = b.PressKey(runCtx, tab, step.Key)
-		case "scroll":
-			pages := float64(step.Amount)
-			if pages == 0 {
-				pages = 1
-			} else if pages > 10 || pages < -10 {
-				pages = pages / 500.0
-			}
-			if strings.EqualFold(step.Direction, "up") && pages > 0 {
-				pages = -pages
-			}
-			_, stepErr = b.Scroll(runCtx, tab, step.Ref, pages)
 		case "navigate":
-			_, stepErr = b.Navigate(runCtx, tab, step.URL, "")
+			releaseFG()
+			if oerr := checkOriginAllowed(allowedOrigins, step.URL); oerr != nil {
+				stepErr = oerr
+				break
+			}
+			var nt agent.Tab
+			nt, stepErr = b.Navigate(runCtx, tab, step.URL, "")
+			if stepErr == nil {
+				stepErr = checkOriginAllowed(allowedOrigins, nt.URL)
+			}
 		case "wait_for":
+			releaseFG()
 			timeout := time.Duration(step.WaitMS) * time.Millisecond
 			if timeout <= 0 {
 				timeout = 5 * time.Second
+			} else if timeout > 30*time.Second {
+				timeout = 30 * time.Second
 			}
 			_, stepErr = b.WaitFor(runCtx, tab, step.Text, false, "", timeout)
 		case "sleep":
-			dur := time.Duration(step.WaitMS) * time.Millisecond
+			releaseFG()
+			ms := min(step.WaitMS, 30_000)
+			dur := time.Duration(ms) * time.Millisecond
 			if dur > 0 {
 				timer := time.NewTimer(dur)
 				select {
@@ -412,10 +514,15 @@ func (s *Server) executeBrowserChunk(ctx context.Context, in browserChunkIn) bro
 		}
 		out.Completed++
 	}
+	releaseFG()
 
-	if in.ReturnDiff {
-		afterSnap, _ := b.Snapshot(runCtx, tab, "")
-		out.Diff = snapshotLineDiff(beforeSnap, afterSnap)
+	if in.ReturnDiff && ctx.Err() == nil {
+		snapCtx, snapCancel := context.WithTimeout(ctx, 2*time.Second)
+		afterSnap, serr := b.Snapshot(snapCtx, tab, "")
+		snapCancel()
+		if serr == nil {
+			out.Diff = snapshotLineDiff(beforeSnap, afterSnap)
+		}
 	}
 
 	elapsed := time.Since(start)
@@ -423,9 +530,9 @@ func (s *Server) executeBrowserChunk(ctx context.Context, in browserChunkIn) bro
 
 	if hub, herr := s.realtimeHub(); herr == nil && hub != nil {
 		if hub.Ledger != nil {
-			actJSON, _ := json.Marshal(in.Steps)
+			actJSON, _ := json.Marshal(redactBrowserSteps(in.Steps))
 			_ = hub.Ledger.AppendReceipt(realtime.Receipt{
-				VMID:       "browser:" + in.Profile,
+				VMID:       "browser:" + p.ID,
 				StateEpoch: int64(epoch),
 				ActionJSON: string(actJSON),
 				OK:         !out.Aborted,
@@ -435,6 +542,19 @@ func (s *Server) executeBrowserChunk(ctx context.Context, in browserChunkIn) bro
 		hub.Metrics.RecordS0(elapsed)
 	}
 
+	return out
+}
+
+func redactBrowserSteps(steps []browserChunkStep) []browserChunkStep {
+	out := make([]browserChunkStep, len(steps))
+	copy(out, steps)
+	for i := range out {
+		if strings.EqualFold(strings.TrimSpace(out[i].Action), "type") && out[i].Text != "" {
+			if _, _, isVault := parseSecretPlaceholder(out[i].Text); !isVault {
+				out[i].Text = "[redacted]"
+			}
+		}
+	}
 	return out
 }
 
@@ -509,21 +629,80 @@ func (s *Server) addBrowserRealtimeTools(srv *mcp.Server) {
 		})
 
 	add(s, srv, "browser_barge_in_cancel",
-		"Immediately cancel any in-flight browser_execute_chunk on a profile and bump its state_epoch.",
+		"Immediately cancel any in-flight browser_execute_chunk on a profile (scoped to your session's tab when sharing a profile) and bump its state_epoch.",
 		false,
-		func(_ context.Context, in browserBargeInIn) (*mcp.CallToolResult, error) {
+		func(ctx context.Context, in browserBargeInIn) (*mcp.CallToolResult, error) {
 			if in.Profile == "" {
 				return nil, apperr.New("profile_required", "profile is required").Never()
 			}
-			cancelled, epoch := browserCancels.cancel(in.Profile)
+			profileID := in.Profile
+			if p, err := s.profile(in.Profile); err == nil {
+				profileID = p.ID
+			}
+			var (
+				cancelled bool
+				epoch     uint64
+				tab       string
+			)
+			sid := mcpSession(ctx)
+			switch {
+			case in.Tab != "":
+				if p, _, resolvedTab, err := s.sessionTabUnchecked(ctx, in.Profile, in.Tab); err == nil {
+					profileID = p.ID
+					tab = resolvedTab
+				} else if sid != "" {
+					var ae *apperr.Error
+					if errors.As(err, &ae) && (ae.Code == "tab_busy" || ae.Code == "profile_busy") {
+						return nil, err
+					}
+					if _, b, berr := s.browser(in.Profile); berr == nil {
+						if rt, rerr := b.ResolveTab(ctx, in.Tab); rerr == nil {
+							tab = rt
+						} else {
+							tab = in.Tab
+						}
+					} else {
+						tab = in.Tab
+					}
+				} else {
+					if _, b, berr := s.browser(in.Profile); berr == nil {
+						if rt, rerr := b.ResolveTab(ctx, in.Tab); rerr == nil {
+							tab = rt
+						} else {
+							tab = in.Tab
+						}
+					} else {
+						tab = in.Tab
+					}
+				}
+				cancelled, epoch = browserCancels.cancel(browserCancelKey(profileID, tab))
+			case sid != "":
+				owner := "mcp:" + sid
+				if curTab := (&s.leases).currentTab(owner, profileID); curTab != "" {
+					tab = curTab
+					cancelled, epoch = browserCancels.cancel(browserCancelKey(profileID, curTab))
+				} else {
+					isHolder, others := (&s.leases).profileHoldStatus(profileID, owner)
+					if !isHolder && others > 0 {
+						return nil, apperr.Newf("profile_busy", "%q is held by another agent session", in.Profile).Safe()
+					}
+					cancelled, epoch = browserCancels.cancelPrefix(profileID)
+				}
+			default:
+				cancelled, epoch = browserCancels.cancelPrefix(profileID)
+			}
 			if hub, err := s.realtimeHub(); err == nil && hub != nil {
 				hub.Metrics.BargeInCount.Add(1)
 			}
-			b, err := json.Marshal(map[string]any{
+			resp := map[string]any{
 				"profile":     in.Profile,
 				"cancelled":   cancelled,
 				"state_epoch": epoch,
-			})
+			}
+			if tab != "" {
+				resp["tab"] = tab
+			}
+			b, err := json.Marshal(resp)
 			if err != nil {
 				return nil, err
 			}
@@ -541,12 +720,27 @@ func (s *Server) addBrowserRealtimeTools(srv *mcp.Server) {
 				return nil, apperr.New("chunk_steps", "steps must contain between 1 and 15 actions").Never()
 			}
 
-			results := make([]browserHiveMindTargetResult, len(in.Profiles))
+			// Deduplicate resolved profile IDs so aliases of the same profile don't self-cancel.
+			seenPID := make(map[string]bool, len(in.Profiles))
+			uniqueProfiles := make([]string, 0, len(in.Profiles))
+			for _, prof := range in.Profiles {
+				key := strings.TrimSpace(prof)
+				if p, perr := s.profile(prof); perr == nil {
+					key = p.ID
+				}
+				if seenPID[key] {
+					continue
+				}
+				seenPID[key] = true
+				uniqueProfiles = append(uniqueProfiles, prof)
+			}
+
+			results := make([]browserHiveMindTargetResult, len(uniqueProfiles))
 			sem := make(chan struct{}, 6)
 			var wg sync.WaitGroup
 			halt := true
 
-			for i, prof := range in.Profiles {
+			for i, prof := range uniqueProfiles {
 				wg.Add(1)
 				go func(idx int, profile string) {
 					defer wg.Done()

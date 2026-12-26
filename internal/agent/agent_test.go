@@ -443,3 +443,39 @@ func TestOpenBlankTabResolveAndForegroundSerialization(t *testing.T) {
 		t.Fatalf("max concurrent foreground inputs = %d, want 1", maxSeen)
 	}
 }
+
+func TestLockForegroundReEntrantAndIdempotent(t *testing.T) {
+	f := newFake()
+	h := NewHub(time.Minute)
+	defer h.Close()
+	b := h.For("p1", f)
+
+	ctx, unlock, err := b.LockForeground(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Nested LockForeground on the same context must succeed without deadlock.
+	ctx2, unlock2, err := b.LockForeground(ctx)
+	if err != nil || ctx2 != ctx {
+		t.Fatalf("re-entrant LockForeground: ctx=%v err=%v", ctx2, err)
+	}
+	unlock2()
+
+	// Independent context must block while outer lock is held.
+	shortCtx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	if _, _, err := b.LockForeground(shortCtx); err == nil {
+		t.Fatal("expected independent context to block while foreground lock held")
+	}
+
+	// Double unlock must be safe/idempotent.
+	unlock()
+	unlock()
+
+	// Now independent context acquires cleanly.
+	_, unlock3, err := b.LockForeground(context.Background())
+	if err != nil {
+		t.Fatalf("re-acquire after unlock failed: %v", err)
+	}
+	unlock3()
+}

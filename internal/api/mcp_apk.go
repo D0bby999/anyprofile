@@ -398,21 +398,29 @@ func (s *Server) resolveAPKTarget(apkRef, accountRef string) (apkTargetCtx, erro
 		if !ok {
 			return apkTargetCtx{}, apperr.New("apk_unsupported", "APK accounts are not supported by this backend")
 		}
-		acc, err := resolveAPKAccount(accs, accountRef)
-		if err != nil {
-			return apkTargetCtx{}, err
-		}
-		var app APKApp
+		var (
+			app       APKApp
+			pkgFilter string
+			err       error
+		)
 		if apkRef != "" {
 			app, err = s.apk(apkRef)
 			if err != nil {
 				return apkTargetCtx{}, err
 			}
-			if app.Package != acc.Package {
-				return apkTargetCtx{}, apperr.Newf("apk_account_mismatch", "account %q belongs to %s, not %s", acc.Name, acc.Package, app.Package)
+			pkgFilter = app.Package
+		}
+		acc, err := resolveAPKAccountFiltered(accs, pkgFilter, accountRef)
+		if err != nil {
+			return apkTargetCtx{}, err
+		}
+		if pkgFilter != "" && app.Package != acc.Package {
+			return apkTargetCtx{}, apperr.Newf("apk_account_mismatch", "account %q belongs to %s, not %s", acc.Name, acc.Package, app.Package)
+		}
+		if pkgFilter == "" {
+			if a, aerr := s.apk(acc.Package); aerr == nil {
+				app = a
 			}
-		} else if a, aerr := s.apk(acc.Package); aerr == nil {
-			app = a
 		}
 		accCopy := acc
 		return apkTargetCtx{
@@ -592,17 +600,23 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 				if err := accs.CloseAPKAccount(ctx, t.Account.ID); err != nil {
 					return nil, err
 				}
+				s.removeRealtimeSession(t.Account.ID)
 				if sid := mcpSession(ctx); sid != "" {
 					(&s.leases).releaseFor(t.LeaseKey, "mcp:"+sid)
 				}
+				s.ResolveHandoff(t.HandoffKey, true, "apk account closed")
 				return text(fmt.Sprintf("Closed %s (%s).", t.Account.Name, t.Account.ID)), nil
 			}
+			hostID := s.apkHostVMID(t.Package)
 			if err := s.APK.CloseAPK(ctx, t.Package, in.StopHost); err != nil {
 				return nil, err
 			}
+			s.removeRealtimeSession(hostID)
+			s.removeRealtimeSession(t.Package)
 			if sid := mcpSession(ctx); sid != "" {
 				(&s.leases).releaseFor(t.LeaseKey, "mcp:"+sid)
 			}
+			s.ResolveHandoff(t.HandoffKey, true, "apk closed")
 			return text(fmt.Sprintf("Closed %q.", t.Label)), nil
 		})
 
@@ -698,13 +712,7 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			if ref == "" && in.X == 0 && in.Y == 0 {
 				return nil, apperr.New("mobile_point", "give a ref, a target, or x and y")
 			}
-			if dt, ok := c.(interface {
-				DoubleTap(context.Context, string, int, int) error
-			}); ok {
-				if err := dt.DoubleTap(ctx, ref, in.X, in.Y); err != nil {
-					return nil, err
-				}
-			} else if err := c.Tap(ctx, ref, in.X, in.Y); err != nil {
+			if err := doubleTapWithFallback(ctx, c, ref, in.X, in.Y); err != nil {
 				return nil, err
 			}
 			return deviceActionResult(ctx, c, "Double-tapped.", in.ReturnDiff), nil
@@ -716,11 +724,11 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			if err != nil {
 				return nil, err
 			}
-			out, err := runDeviceBatch(ctx, c, in.Steps)
+			out, hadSecret, err := s.runDeviceBatch(ctx, t.TraceID, c, in.Steps)
 			if err != nil {
 				return nil, err
 			}
-			return deviceActionResult(ctx, c, out, in.ReturnDiff), nil
+			return deviceActionResult(ctx, c, out, in.ReturnDiff && !hadSecret), nil
 		})
 
 	addAPK(s, srv, "apk_tap_text", "Tap the one element whose visible text matches. Fails with candidates when several match.", false,
@@ -816,7 +824,10 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			} else if err := c.Type(ctx, ref, txt, in.Submit); err != nil {
 				return nil, err
 			}
-			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(txt))), in.ReturnDiff && !secret), nil
+			if secret {
+				return deviceActionResult(ctx, c, "Typed secret.", false), nil
+			}
+			return deviceActionResult(ctx, c, fmt.Sprintf("Typed %d characters.", len([]rune(txt))), in.ReturnDiff), nil
 		})
 
 	addAPK(s, srv, "apk_press_key", "Press a key: back, home, recents, enter, delete, tab, search, menu, volume_up or volume_down.", false,
@@ -873,15 +884,29 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			return text(fmt.Sprintf("package=%s activity=%s screen=%dx%d orientation=%s", st.Package, st.Activity, st.Width, st.Height, st.Orientation)), nil
 		})
 
-	addAPK(s, srv, "apk_rotate", "Rotate the running APK's display and orientation to portrait, landscape, or toggle.", false,
+	addAPK(s, srv, "apk_rotate", "Rotate the running APK's (or APK account's) display and orientation to portrait, landscape, or toggle.", false,
 		func(ctx context.Context, t apkTargetCtx, in apkRotateIn) (*mcp.CallToolResult, error) {
-			rb, ok := s.APK.(interface {
-				RotateAPK(ctx context.Context, pkg, orientation string) (bool, error)
-			})
-			if !ok {
-				return nil, apperr.New("mobile_unsupported", "rotation is not supported by this backend")
+			var (
+				landscape bool
+				err       error
+			)
+			if t.Account != nil && s.Mobile != nil {
+				rm, ok := s.Mobile.(interface {
+					RotateMobile(ctx context.Context, id, orientation string) (bool, error)
+				})
+				if !ok {
+					return nil, apperr.New("mobile_unsupported", "rotation is not supported for APK accounts by this backend")
+				}
+				landscape, err = rm.RotateMobile(ctx, t.Account.ID, in.Orientation)
+			} else {
+				rb, ok := s.APK.(interface {
+					RotateAPK(ctx context.Context, pkg, orientation string) (bool, error)
+				})
+				if !ok {
+					return nil, apperr.New("mobile_unsupported", "rotation is not supported by this backend")
+				}
+				landscape, err = rb.RotateAPK(ctx, t.Package, in.Orientation)
 			}
-			landscape, err := rb.RotateAPK(ctx, t.Package, in.Orientation)
 			if err != nil {
 				return nil, err
 			}
@@ -1019,12 +1044,13 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			}
 			if t.Account != nil && s.Mobile != nil {
 				if cfg, ok := s.Mobile.(interface {
-					ConfigureMobileAFK(ctx context.Context, id, perfMode string, keepAlive *bool, hideToAFK bool) error
+					ConfigureMobileAFK(ctx context.Context, id, perfMode string, keepAlive *bool, hideToAFK bool) (string, error)
 				}); ok {
-					if err := cfg.ConfigureMobileAFK(ctx, t.Account.ID, in.PerfMode, in.KeepAlive, in.HideToAFK); err != nil {
+					msg, err := cfg.ConfigureMobileAFK(ctx, t.Account.ID, in.PerfMode, in.KeepAlive, in.HideToAFK)
+					if err != nil {
 						return nil, err
 					}
-					return text("AFK settings updated."), nil
+					return text(msg), nil
 				}
 			}
 			return nil, apperr.New("mobile_unsupported", "AFK configuration is not supported by this driver")
@@ -1035,6 +1061,21 @@ func (s *Server) addAPKTools(srv *mcp.Server) {
 			c, err := s.apkTargetControl(t)
 			if err != nil {
 				return nil, err
+			}
+			if p, ok := c.(interface {
+				EnablePortal(context.Context, string) error
+				DisablePortal(context.Context) error
+			}); ok {
+				if in.Enable {
+					if err := p.EnablePortal(ctx, ""); err != nil {
+						return nil, err
+					}
+					return text("Portal enabled."), nil
+				}
+				if err := p.DisablePortal(ctx); err != nil {
+					return nil, err
+				}
+				return text("Portal disabled."), nil
 			}
 			pr, ok := c.(interface {
 				SetPortal(context.Context, bool) error
@@ -1138,17 +1179,32 @@ func apkAccountLine(a APKAccount) string {
 }
 
 func resolveAPKAccount(accs APKAccountBackend, ref string) (APKAccount, error) {
-	list, err := accs.APKAccounts("")
+	return resolveAPKAccountFiltered(accs, "", ref)
+}
+
+func resolveAPKAccountFiltered(accs APKAccountBackend, pkgFilter, ref string) (APKAccount, error) {
+	list, err := accs.APKAccounts(pkgFilter)
 	if err != nil {
 		return APKAccount{}, err
 	}
 	q := strings.TrimSpace(ref)
+	var byName []APKAccount
 	for _, a := range list {
-		if a.ID == q || strings.EqualFold(a.Name, q) {
+		if a.ID == q {
 			return a, nil
 		}
+		if strings.EqualFold(a.Name, q) {
+			byName = append(byName, a)
+		}
 	}
-	return APKAccount{}, apperr.Newf("apk_account_not_found", "no APK account %q; see list_apk_accounts", ref)
+	switch len(byName) {
+	case 1:
+		return byName[0], nil
+	case 0:
+		return APKAccount{}, apperr.Newf("apk_account_not_found", "no APK account %q; see list_apk_accounts", ref)
+	default:
+		return APKAccount{}, apperr.Newf("agent_ambiguous", "%d APK accounts are named %q; pass apk or use the account id", len(byName), ref)
+	}
 }
 
 type apkAccountsListIn struct {
@@ -1247,6 +1303,10 @@ func (s *Server) addAPKAccountTools(srv *mcp.Server, accs APKAccountBackend) {
 			if err != nil {
 				return nil, err
 			}
+			handoffKey := "apk_account:" + a.ID
+			if h, ok := (&s.handoffs).active(handoffKey); ok {
+				return nil, apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", a.Name, h.Reason).Safe()
+			}
 			leaseKey := "apk_account:" + a.ID
 			sid := mcpSession(ctx)
 			acquired := false
@@ -1282,6 +1342,10 @@ func (s *Server) addAPKAccountTools(srv *mcp.Server, accs APKAccountBackend) {
 			if err != nil {
 				return nil, err
 			}
+			handoffKey := "apk_account:" + a.ID
+			if h, ok := (&s.handoffs).active(handoffKey); ok {
+				return nil, apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", a.Name, h.Reason).Safe()
+			}
 			leaseKey := "apk_account:" + a.ID
 			if sid := mcpSession(ctx); sid != "" {
 				if o := (&s.leases).ownerOf(leaseKey); o != "" && o != "mcp:"+sid {
@@ -1291,9 +1355,11 @@ func (s *Server) addAPKAccountTools(srv *mcp.Server, accs APKAccountBackend) {
 			if err := accs.CloseAPKAccount(ctx, a.ID); err != nil {
 				return nil, err
 			}
+			s.removeRealtimeSession(a.ID)
 			if sid := mcpSession(ctx); sid != "" {
 				(&s.leases).releaseFor(leaseKey, "mcp:"+sid)
 			}
+			s.ResolveHandoff(handoffKey, true, "apk account closed")
 			return text(fmt.Sprintf("Closed %s (%s).", a.Name, a.ID)), nil
 		})
 
@@ -1359,6 +1425,9 @@ func (s *Server) addAPKManageTools(srv *mcp.Server, mgr APKManageBackend) {
 		func(ctx context.Context, in apkUpdateIn) (*mcp.CallToolResult, error) {
 			cur, err := s.apk(in.APK)
 			if err != nil {
+				return nil, err
+			}
+			if err := s.checkAPKManageGuard(ctx, cur); err != nil {
 				return nil, err
 			}
 			a, err := mgr.UpdateAPK(ctx, cur.Package, APKPatch{
@@ -1427,9 +1496,61 @@ func (s *Server) addAPKManageTools(srv *mcp.Server, mgr APKManageBackend) {
 			if err != nil {
 				return nil, err
 			}
+			if err := s.checkAPKManageGuard(ctx, cur); err != nil {
+				return nil, err
+			}
+			var accIDs []string
+			if accs, ok := s.APK.(APKAccountBackend); ok {
+				if list, lerr := accs.APKAccounts(cur.Package); lerr == nil {
+					for _, a := range list {
+						if err := s.checkAPKAccountManageGuard(ctx, a); err != nil {
+							return nil, err
+						}
+						accIDs = append(accIDs, a.ID)
+					}
+				}
+			}
 			if err := mgr.DeleteAPK(ctx, cur.Package, in.Uninstall); err != nil {
 				return nil, err
 			}
+			for _, id := range accIDs {
+				s.removeRealtimeSession(id)
+				(&s.leases).releaseKey("apk_account:" + id)
+			}
+			s.removeRealtimeSession(cur.Package)
 			return text("Deleted " + cur.Package + "."), nil
 		})
+}
+
+func (s *Server) checkAPKManageGuard(ctx context.Context, cur APKApp) error {
+	if sid := mcpSession(ctx); sid != "" {
+		if o := (&s.leases).ownerOf(apkLeaseKey); o != "" && o != "mcp:"+sid {
+			if !cur.Running && strings.HasPrefix(o, "mcp:") {
+				(&s.leases).releaseFor(apkLeaseKey, o)
+			} else {
+				return apperr.New("apk_busy", "the APK runner is held by another agent session").Safe()
+			}
+		}
+	}
+	if h, ok := (&s.handoffs).active("apk:" + cur.Package); ok {
+		return apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", cur.Label, h.Reason).Safe()
+	}
+	return nil
+}
+
+func (s *Server) checkAPKAccountManageGuard(ctx context.Context, a APKAccount) error {
+	key := "apk_account:" + a.ID
+	if sid := mcpSession(ctx); sid != "" {
+		if o := (&s.leases).ownerOf(key); o != "" && o != "mcp:"+sid {
+			if a.State == "stopped" && strings.HasPrefix(o, "mcp:") {
+				(&s.leases).releaseFor(key, o)
+			} else {
+				return apperr.Newf("apk_busy", "APK account %q is held by another agent session", a.Name).Safe()
+			}
+		}
+	}
+	if h, ok := (&s.handoffs).active(key); ok {
+		return apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", a.Name, h.Reason).Safe()
+	}
+	return nil
 }

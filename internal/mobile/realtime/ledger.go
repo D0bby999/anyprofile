@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -271,6 +272,7 @@ func (l *Ledger) CompactPromptContext(vmID string) string {
 			}
 		}
 		if len(activeCD) > 0 {
+			slices.Sort(activeCD)
 			fmt.Fprintf(&b, "Cooldowns: %s\n", truncateStr(strings.Join(activeCD, ", "), 200))
 		}
 	}
@@ -307,11 +309,12 @@ func (l *Ledger) Close() error {
 }
 
 func truncateStr(s string, maxLen int) string {
-	if len(s) <= maxLen {
+	runes := []rune(s)
+	if len(runes) <= maxLen {
 		return s
 	}
 	if maxLen <= 3 {
-		return s[:maxLen]
+		return string(runes[:maxLen])
 	}
-	return s[:maxLen-3] + "..."
+	return string(runes[:maxLen-3]) + "..."
 }

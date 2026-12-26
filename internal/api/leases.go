@@ -235,8 +235,9 @@ func (l *leaseStore) releaseProfileForLocked(profileID, owner string) {
 		}
 	}
 	prefix := "tab:" + profileID + ":"
+	recPrefix := "record:profile:" + profileID + ":"
 	for id, x := range l.byID {
-		if x.owner == owner && strings.HasPrefix(x.key, prefix) {
+		if x.owner == owner && (strings.HasPrefix(x.key, prefix) || strings.HasPrefix(x.key, recPrefix)) {
 			delete(l.byID, id)
 			if l.byKey[x.key] == x {
 				delete(l.byKey, x.key)
@@ -700,9 +701,14 @@ func (l *leaseStore) flowForOwner(owner string) (map[string]any, bool) {
 			continue
 		}
 		flow := map[string]any{"version": 1, "steps": append([]actRequest(nil), x.steps...)}
-		if strings.HasPrefix(x.key, "device:") {
+		switch {
+		case strings.HasPrefix(x.key, "device:"):
 			flow["device"] = x.surface
-		} else {
+		case strings.HasPrefix(x.key, "apk_account:"):
+			flow["account"] = x.surface
+		case strings.HasPrefix(x.key, "apk:"):
+			flow["apk"] = x.surface
+		default:
 			flow["profile"] = x.surface
 		}
 		return flow, true

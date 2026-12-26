@@ -129,3 +129,61 @@ func TestHiveMindAutoPruneRemovesDetoursAndNoOps(t *testing.T) {
 		t.Fatalf("expected system2 pruner bump version=2 & tip, got v=%d tips=%v", cap.Version, cap.Tips)
 	}
 }
+
+func TestActuatorQueuedCancelDoesNotKillActiveJob(t *testing.T) {
+	drv := &mockTouchDriver{w: 640, h: 360}
+	act := NewActuator("vm-queue-test", drv, nil)
+	defer act.Close()
+
+	// Start Job 1 (200ms wait) on the actuator.
+	job1Done := make(chan ChunkResult, 1)
+	go func() {
+		job1Done <- act.ExecuteChunk(context.Background(), 0, []ChunkStep{{Action: "wait", DurationMS: 200}}, false, nil)
+	}()
+	time.Sleep(30 * time.Millisecond)
+
+	// Queue Job 2 with a 40ms timeout while Job 1 is actively running.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel2()
+	res2 := act.ExecuteChunk(ctx2, 0, []ChunkStep{{Action: "wait", DurationMS: 50}}, false, nil)
+	if !res2.Aborted || res2.AbortReason != "context_cancelled" {
+		t.Fatalf("expected queued job2 to abort on context_cancelled, got %+v", res2)
+	}
+
+	// Job 1 MUST finish normally and NOT be killed by job2's timeout.
+	res1 := <-job1Done
+	if res1.Aborted || res1.Completed != 1 {
+		t.Fatalf("queued job2 cancel killed active job1: %+v", res1)
+	}
+}
+
+func TestHubPumpsRingFramesToSubscribers(t *testing.T) {
+	hub, err := NewHub("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+
+	drv := &mockTouchDriver{w: 640, h: 360}
+	sess, err := hub.EnsureSession("vm-sub-test", "", drv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evCh, unsub := sess.Subscribe()
+	defer unsub()
+
+	y := make([]byte, defaultRingW*defaultRingH)
+	for i := range y {
+		y[i] = byte(i % 251)
+	}
+	sess.Ring.PushSynthetic(y, nil)
+
+	select {
+	case ev := <-evCh:
+		if ev.Seq == 0 {
+			t.Fatalf("expected pumped FrameEvent with seq > 0, got %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for Hub to pump FrameEvent to subscriber")
+	}
+}

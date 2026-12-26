@@ -43,12 +43,13 @@ type Browser struct {
 	profileID string
 	conn      Conn
 
-	mu      sync.Mutex
-	tabs    map[string]*tab
-	current string
-	lastUse time.Time
-	active  bool
-	fg      chan struct{}
+	mu       sync.Mutex
+	attachMu sync.Mutex
+	tabs     map[string]*tab
+	current  string
+	lastUse  time.Time
+	active   bool
+	fg       chan struct{}
 }
 
 type tab struct {
@@ -136,8 +137,28 @@ func (h *Hub) report(profileID string, active bool) {
 	}
 }
 
+type fgHeldKey struct{ b *Browser }
+
+// LockForeground holds the browser's foreground tab/input lock across a multi-step
+// sequence so concurrent sessions cannot steal tab focus mid-sequence. Nested calls
+// on the returned context are re-entrant, and the returned unlock is idempotent.
+func (b *Browser) LockForeground(ctx context.Context) (context.Context, func(), error) {
+	if ctx.Value(fgHeldKey{b}) != nil {
+		return ctx, func() {}, nil
+	}
+	unlock, err := b.lockForeground(ctx)
+	if err != nil {
+		return ctx, nil, err
+	}
+	var once sync.Once
+	return context.WithValue(ctx, fgHeldKey{b}, true), func() { once.Do(unlock) }, nil
+}
+
 // lockForeground serializes tab activation and input/capture across concurrent sessions on one browser.
 func (b *Browser) lockForeground(ctx context.Context) (func(), error) {
+	if ctx.Value(fgHeldKey{b}) != nil {
+		return func() {}, nil
+	}
 	b.mu.Lock()
 	if b.fg == nil {
 		b.fg = make(chan struct{}, 1)

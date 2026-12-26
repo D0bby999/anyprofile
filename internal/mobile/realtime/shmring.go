@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// SPDX-License-Identifier: AGPL-3.0-or-later
-
 package realtime
 
 import (
@@ -49,6 +47,14 @@ type Ring struct {
 	count    int
 	synthSeq uint64
 
+	// Scratch buffers owned solely by the single ingestRaw producer goroutine
+	// so pixel downscaling runs without holding r.mu.
+	yScratch    []byte
+	rgbaScratch []byte
+
+	onFrameMu sync.RWMutex
+	onFrame   func()
+
 	closed atomic.Bool
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -78,10 +84,12 @@ func NewMockRing(w, h int) *Ring {
 
 func newRingSized(ctrlSock string, scanout, w, h int) *Ring {
 	r := &Ring{
-		ctrlSock: ctrlSock,
-		scanout:  scanout,
-		width:    w,
-		height:   h,
+		ctrlSock:    ctrlSock,
+		scanout:     scanout,
+		width:       w,
+		height:      h,
+		yScratch:    make([]byte, w*h),
+		rgbaScratch: make([]byte, w*h*4),
 	}
 	yLen := w * h
 	rgbaLen := yLen * 4
@@ -98,10 +106,25 @@ func newRingSized(ctrlSock string, scanout, w, h int) *Ring {
 	return r
 }
 
+// SetOnFrame registers a callback invoked whenever a new frame is ingested.
+func (r *Ring) SetOnFrame(fn func()) {
+	r.onFrameMu.Lock()
+	r.onFrame = fn
+	r.onFrameMu.Unlock()
+}
+
+func (r *Ring) notifyFrame() {
+	r.onFrameMu.RLock()
+	fn := r.onFrame
+	r.onFrameMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // PushSynthetic appends a synthetic frame into the ring for testing.
 func (r *Ring) PushSynthetic(yPlane []byte, rgba []byte) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	r.synthSeq++
 	idx := r.head
@@ -126,21 +149,20 @@ func (r *Ring) PushSynthetic(yPlane []byte, rgba []byte) {
 	if r.count < ringSlots {
 		r.count++
 	}
+	r.mu.Unlock()
+	r.notifyFrame()
 }
 
-// ingestRaw downscales a raw BGRA/RGBA SHM buffer directly into the next
-// pre-allocated ring slot without heap allocations.
+// ingestRaw downscales a raw BGRA/RGBA SHM buffer into scratch buffers outside
+// the lock, then swaps pointers into the next ring slot under r.mu.
 func (r *Ring) ingestRaw(seq uint64, ptsNS int64, raw []byte, srcW, srcH, stride int, isBGRA bool) {
 	if srcW <= 0 || srcH <= 0 || stride < srcW*4 || len(raw) < stride*srcH {
 		return
 	}
 
-	r.mu.Lock()
-	idx := r.head
-	slot := &r.slots[idx]
 	dstW, dstH := r.width, r.height
-	yBuf := slot.yBuf
-	rgbaBuf := slot.rgba
+	yBuf := r.yScratch
+	rgbaBuf := r.rgbaScratch
 
 	for dy := 0; dy < dstH; dy++ {
 		sy := (dy * srcH) / dstH
@@ -170,20 +192,38 @@ func (r *Ring) ingestRaw(seq uint64, ptsNS int64, raw []byte, srcW, srcH, stride
 		}
 	}
 
+	r.mu.Lock()
+	idx := r.head
+	slot := &r.slots[idx]
+	// Swap scratch slices with the slot's buffers (zero allocations, sub-microsecond lock hold).
+	slot.yBuf, r.yScratch = yBuf, slot.yBuf
+	slot.rgba, r.rgbaScratch = rgbaBuf, slot.rgba
 	slot.sample.Seq = seq
 	slot.sample.PtsNS = ptsNS
 	slot.sample.Width = dstW
 	slot.sample.Height = dstH
 	slot.sample.SrcW = srcW
 	slot.sample.SrcH = srcH
-	slot.sample.YPlane = yBuf
-	slot.sample.RGBA = rgbaBuf
+	slot.sample.YPlane = slot.yBuf
+	slot.sample.RGBA = slot.rgba
 
 	r.head = (r.head + 1) % ringSlots
 	if r.count < ringSlots {
 		r.count++
 	}
 	r.mu.Unlock()
+	r.notifyFrame()
+}
+
+// LatestSeq returns the sequence number of the newest frame without copying pixel buffers.
+func (r *Ring) LatestSeq() uint64 {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.count == 0 {
+		return 0
+	}
+	idx := (r.head - 1 + ringSlots) % ringSlots
+	return r.slots[idx].sample.Seq
 }
 
 // Latest returns a snapshot copy of the most recent frame in the ring.

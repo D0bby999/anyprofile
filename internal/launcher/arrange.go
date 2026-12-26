@@ -152,3 +152,61 @@ func placeWindow(ctx context.Context, c *cdppipe.Conn, r Rect) error {
 		"bounds": map[string]any{"left": r.X, "top": r.Y, "width": r.W, "height": r.H}})
 	return err
 }
+
+const (
+	minHeadlessW = 900
+	minHeadlessH = 600
+)
+
+// ensureHeadlessMinWindow rescues headless profiles whose persisted Chrome
+// Preferences saved a tiny window (e.g. 500x288), where --window-size is ignored.
+func ensureHeadlessMinWindow(ctx context.Context, c *cdppipe.Conn, w, h int) {
+	if c == nil || w <= 0 || h <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ts, err := pageTargets(ctx, c)
+	for err == nil && len(ts) == 0 {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+		ts, err = pageTargets(ctx, c)
+	}
+	if err != nil || len(ts) == 0 {
+		return
+	}
+	seen := map[int]bool{}
+	for _, tgt := range ts {
+		raw, err := c.Call(ctx, "", "Browser.getWindowForTarget", map[string]any{"targetId": tgt.TargetID})
+		if err != nil {
+			continue
+		}
+		var win struct {
+			WindowID int `json:"windowId"`
+			Bounds   struct {
+				Width       int    `json:"width"`
+				Height      int    `json:"height"`
+				WindowState string `json:"windowState"`
+			} `json:"bounds"`
+		}
+		if err := json.Unmarshal(raw, &win); err != nil || win.WindowID == 0 || seen[win.WindowID] {
+			continue
+		}
+		seen[win.WindowID] = true
+		tooSmall := win.Bounds.Width < minHeadlessW || win.Bounds.Height < minHeadlessH
+		if !tooSmall && win.Bounds.WindowState != "minimized" {
+			continue
+		}
+		_, _ = c.Call(ctx, "", "Browser.setWindowBounds", map[string]any{
+			"windowId": win.WindowID,
+			"bounds":   map[string]any{"windowState": "normal"},
+		})
+		_, _ = c.Call(ctx, "", "Browser.setWindowBounds", map[string]any{
+			"windowId": win.WindowID,
+			"bounds":   map[string]any{"width": w, "height": h},
+		})
+	}
+}

@@ -38,9 +38,27 @@ func (s *Server) runSavedFlow(ctx context.Context, f *automation.SavedFlow, prof
 	flowPID := ""
 	if profile != "" {
 		if p, err := s.profile(profile); err == nil {
+			if (&s.leases).hasExclusiveProfileLease(p.ID) {
+				res.FailedAt = 1
+				res.Error = fmt.Sprintf("%q is held by another session", p.Name)
+				return res
+			}
+			if h, ok := (&s.handoffs).active(p.ID); ok {
+				res.FailedAt = 1
+				res.Error = fmt.Sprintf("human_takeover: %q is handed off to the user (%s)", p.Name, h.Reason)
+				return res
+			}
 			flowOwner = ephemeralOwner("flow")
 			flowPID = p.ID
 			defer (&s.leases).releaseProfileFor(flowPID, flowOwner)
+		}
+	} else if device != "" && s.Mobile != nil {
+		if d, err := s.device(device); err == nil {
+			if h, ok := (&s.handoffs).active("device:" + d.ID); ok {
+				res.FailedAt = 1
+				res.Error = fmt.Sprintf("human_takeover: %q is handed off to the user (%s)", d.Name, h.Reason)
+				return res
+			}
 		}
 	}
 	dirty := false

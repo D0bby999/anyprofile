@@ -9,9 +9,10 @@ import (
 	"fmt"
 	"math/bits"
 	"net/http"
-	"os"
+	"net/url"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,16 +40,34 @@ func (s *Server) realtimeHub() (*realtime.Hub, error) {
 	if s.Realtime != nil {
 		return s.Realtime, nil
 	}
-	dir := filepath.Join(os.TempDir(), "anyprofile-realtime")
+	dir := ""
+	if s.Flows != "" {
+		dir = filepath.Join(filepath.Dir(s.Flows), "realtime")
+	}
 	hub, err := realtime.NewHub(dir)
 	if err != nil {
-		hub, err = realtime.NewHub("")
-		if err != nil {
-			return nil, err
-		}
+		return nil, err
 	}
 	s.Realtime = hub
 	return s.Realtime, nil
+}
+
+func (s *Server) removeRealtimeSession(vmID string) {
+	if vmID == "" || s.Realtime == nil {
+		return
+	}
+	s.Realtime.RemoveSession(vmID)
+}
+
+func (s *Server) apkHostVMID(pkg string) string {
+	if s.APK != nil {
+		if h, ok := s.APK.(interface{ APKHostDeviceID(string) string }); ok {
+			if id := h.APKHostDeviceID(pkg); id != "" {
+				return id
+			}
+		}
+	}
+	return pkg
 }
 
 type mobileTouchDriver struct {
@@ -96,49 +115,114 @@ func (s *Server) ensureRealtimeSession(vmID string) (*realtime.Hub, *realtime.VM
 	return hub, sess, nil
 }
 
-func (s *Server) resolveRealtimeVM(target, account string) (vmID string, dev DeviceControl, err error) {
-	resolveAPK := func() (string, DeviceControl, error) {
+type realtimeTarget struct {
+	vmID       string
+	label      string
+	leaseKey   string
+	handoffKey string
+	stopped    bool
+}
+
+func (s *Server) resolveRealtimeTarget(target, account string, requireRunning bool) (realtimeTarget, error) {
+	resolveAPK := func() (realtimeTarget, error) {
 		t, aerr := s.resolveAPKTarget(target, account)
 		if aerr != nil {
-			return "", nil, aerr
+			return realtimeTarget{}, aerr
 		}
-		d, cerr := s.apkTargetControl(t)
-		if cerr != nil {
-			return "", nil, cerr
+		stopped := !t.App.Running
+		vmID := s.apkHostVMID(t.Package)
+		if t.Account != nil {
+			stopped = t.Account.State == "stopped"
+			if t.Account.ID != "" {
+				vmID = t.Account.ID
+			}
 		}
-		id := t.TraceID
-		if t.Account != nil && t.Account.ID != "" {
-			id = t.Account.ID
+		if requireRunning {
+			if _, cerr := s.apkTargetControl(t); cerr != nil {
+				return realtimeTarget{}, cerr
+			}
 		}
-		return id, d, nil
+		return realtimeTarget{
+			vmID:       vmID,
+			label:      t.Label,
+			leaseKey:   t.LeaseKey,
+			handoffKey: t.HandoffKey,
+			stopped:    stopped,
+		}, nil
 	}
 	if account != "" {
 		return resolveAPK()
 	}
 	if s.APK != nil {
-		if id, d, aerr := resolveAPK(); aerr == nil {
-			return id, d, nil
+		tgt, aerr := resolveAPK()
+		if aerr == nil {
+			return tgt, nil
+		}
+		// Only fall through to Mobile devices if no APK matched by name/package.
+		var ae *apperr.Error
+		if !errors.As(aerr, &ae) || ae.Code != "api_not_found" {
+			return realtimeTarget{}, aerr
 		}
 	}
 	if s.Mobile == nil {
-		return "", nil, apperr.New("mobile_unavailable", "mobile backend not configured")
+		return realtimeTarget{}, apperr.New("mobile_unavailable", "mobile backend not configured")
 	}
 	d, err := s.device(target)
 	if err != nil {
-		return "", nil, err
+		return realtimeTarget{}, err
 	}
-	dev, err = s.control(d)
-	if err != nil {
-		return "", nil, err
+	if requireRunning {
+		if _, err = s.control(d); err != nil {
+			return realtimeTarget{}, err
+		}
 	}
-	return d.ID, dev, nil
+	return realtimeTarget{
+		vmID:       d.ID,
+		label:      d.Name,
+		leaseKey:   "device:" + d.ID,
+		handoffKey: "device:" + d.ID,
+		stopped:    d.State == "stopped",
+	}, nil
+}
+
+func (s *Server) checkRealtimeAccess(ctx context.Context, tgt realtimeTarget, readOnly bool) error {
+	if sid := mcpSession(ctx); sid != "" {
+		owner := "mcp:" + sid
+		if o := (&s.leases).ownerOf(tgt.leaseKey); o != "" && o != owner {
+			if tgt.stopped && strings.HasPrefix(o, "mcp:") {
+				(&s.leases).releaseFor(tgt.leaseKey, o)
+			} else {
+				code := "device_busy"
+				if strings.HasPrefix(tgt.leaseKey, "apk") {
+					code = "apk_busy"
+				}
+				return apperr.Newf(code, "%q is held by another agent session", tgt.label).Safe()
+			}
+		}
+	}
+	if !readOnly {
+		if h, ok := (&s.handoffs).active(tgt.handoffKey); ok {
+			return apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", tgt.label, h.Reason).Safe()
+		}
+	}
+	return nil
 }
 
 // mobileStreamWS handles GET /v1/mobile/{id}/stream WebSocket connections,
 // streaming HUD FrameEvent updates and accepting ping / barge_in_cancel commands.
 func (s *Server) mobileStreamWS(w http.ResponseWriter, r *http.Request) {
-	vmID := r.PathValue("id")
-	hub, sess, err := s.ensureRealtimeSession(vmID)
+	rawID := r.PathValue("id")
+	tgt, err := s.resolveRealtimeTarget(rawID, "", false)
+	if err != nil {
+		status := actStatus(err)
+		var ae *apperr.Error
+		if errors.As(err, &ae) && (ae.Code == "api_not_found" || ae.Code == "mobile_not_found" || ae.Code == "apk_account_not_found") {
+			status = http.StatusNotFound
+		}
+		writeErr(w, status, err)
+		return
+	}
+	hub, sess, err := s.ensureRealtimeSession(tgt.vmID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
@@ -161,7 +245,9 @@ func (s *Server) mobileStreamWS(w http.ResponseWriter, r *http.Request) {
 		}
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		return conn.Write(ctx, websocket.MessageText, payload)
+		wctx, wcancel := context.WithTimeout(ctx, 5*time.Second)
+		defer wcancel()
+		return conn.Write(wctx, websocket.MessageText, payload)
 	}
 
 	evCh, unsub := sess.Subscribe()
@@ -187,6 +273,7 @@ func (s *Server) mobileStreamWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	wsSession := strings.TrimSpace(r.URL.Query().Get("session"))
 	for {
 		_, data, rerr := conn.Read(ctx)
 		if rerr != nil {
@@ -209,6 +296,16 @@ func (s *Server) mobileStreamWS(w http.ResponseWriter, r *http.Request) {
 				"state_epoch": sess.Actuator.StateEpoch(),
 			})
 		case "barge_in_cancel":
+			if h, ok := (&s.handoffs).active(tgt.handoffKey); ok {
+				_ = writeMsg(map[string]any{"ok": false, "cmd": "barge_in_cancel", "error": "human_takeover: " + h.Reason})
+				continue
+			}
+			if owner := (&s.leases).ownerOf(tgt.leaseKey); owner != "" {
+				if wsSession == "" || (owner != wsSession && owner != "mcp:"+wsSession && owner != "http:"+wsSession) {
+					_ = writeMsg(map[string]any{"ok": false, "cmd": "barge_in_cancel", "error": "held by another session"})
+					continue
+				}
+			}
 			mode := cmd.Mode
 			if mode == "" {
 				mode = "ACTION_CANCEL"
@@ -253,7 +350,7 @@ type vmExecuteChunkInput struct {
 	Account         string               `json:"account,omitempty" jsonschema:"Optional account name for APK target resolution"`
 	ExpectedEpoch   uint64               `json:"expected_epoch,omitempty" jsonschema:"Expected actuator state epoch; 0 skips epoch check"`
 	AbortOnMismatch bool                 `json:"abort_on_mismatch,omitempty" jsonschema:"Abort chunk if state epoch mismatches"`
-	Steps           []realtime.ChunkStep `json:"steps" jsonschema:"2 to 6 atomic touch/wait primitives"`
+	Steps           []realtime.ChunkStep `json:"steps" jsonschema:"1 to 6 atomic touch/wait primitives"`
 }
 
 type vmExecuteChunkOutput struct {
@@ -317,27 +414,43 @@ type hiveMindRunOutput struct {
 }
 
 func (s *Server) addRealtimeTools(srv *mcp.Server) {
+	no := false
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "vm_subscribe_events",
 		Description: "Snapshot current HUD zone hashes for a VM and return its realtime WebSocket event stream URL.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in vmSubscribeInput) (*mcp.CallToolResult, vmSubscribeOutput, error) {
-		vmID, _, err := s.resolveRealtimeVM(in.Target, in.Account)
-		if err != nil {
-			return nil, vmSubscribeOutput{}, err
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &yes},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in vmSubscribeInput) (*mcp.CallToolResult, vmSubscribeOutput, error) {
+		if req != nil && req.Session != nil {
+			ctx = withMCPSession(ctx, req.Session.ID())
 		}
-		_, sess, err := s.ensureRealtimeSession(vmID)
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor("vm_subscribe_events"))
+		defer cancel()
+		start := time.Now()
+		tgt, err := s.resolveRealtimeTarget(in.Target, in.Account, true)
+		if err != nil {
+			return nil, vmSubscribeOutput{}, retryHint(err)
+		}
+		if err := s.checkRealtimeAccess(ctx, tgt, true); err != nil {
+			return nil, vmSubscribeOutput{}, retryHint(err)
+		}
+		_, sess, err := s.ensureRealtimeSession(tgt.vmID)
 		if err != nil {
 			return nil, vmSubscribeOutput{}, err
 		}
 		ev := sess.SnapshotEvent()
 		// Give a newly-started SHM subscriber up to 250ms to ingest its initial frame.
 		for deadline := time.Now().Add(250 * time.Millisecond); ev.Seq == 0 && time.Now().Before(deadline); {
-			time.Sleep(15 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return nil, vmSubscribeOutput{}, ctx.Err()
+			case <-time.After(15 * time.Millisecond):
+			}
 			ev = sess.SnapshotEvent()
 		}
+		s.log.Info("mcp", "tool", "vm_subscribe_events", "vm", tgt.vmID, "ms", time.Since(start).Milliseconds(), "ok", true)
 		return nil, vmSubscribeOutput{
-			VMID:         vmID,
-			StreamURL:    fmt.Sprintf("ws://127.0.0.1:%d/v1/mobile/%s/stream", s.port, vmID),
+			VMID:         tgt.vmID,
+			StreamURL:    fmt.Sprintf("ws://127.0.0.1:%d/v1/mobile/%s/stream", s.port, url.PathEscape(tgt.vmID)),
 			StateEpoch:   sess.Actuator.StateEpoch(),
 			Seq:          ev.Seq,
 			ZoneHashes:   ev.ZoneHashes,
@@ -349,21 +462,30 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "vm_execute_chunk",
-		Description: "Execute 2-6 atomic touch/wait primitives via the realtime actuator with visual preconditions and ledger receipts.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in vmExecuteChunkInput) (*mcp.CallToolResult, vmExecuteChunkOutput, error) {
+		Description: "Execute 1-6 atomic touch/wait primitives via the realtime actuator with visual preconditions and per-step ledger receipts.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &yes},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in vmExecuteChunkInput) (*mcp.CallToolResult, vmExecuteChunkOutput, error) {
+		if req != nil && req.Session != nil {
+			ctx = withMCPSession(ctx, req.Session.ID())
+		}
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor("vm_execute_chunk"))
+		defer cancel()
+		start := time.Now()
 		if len(in.Steps) == 0 || len(in.Steps) > 6 {
 			return nil, vmExecuteChunkOutput{}, errors.New("steps must contain between 1 and 6 primitives")
 		}
-		vmID, _, err := s.resolveRealtimeVM(in.Target, in.Account)
+		tgt, err := s.resolveRealtimeTarget(in.Target, in.Account, true)
 		if err != nil {
-			return nil, vmExecuteChunkOutput{}, err
+			return nil, vmExecuteChunkOutput{}, retryHint(err)
 		}
-		hub, sess, err := s.ensureRealtimeSession(vmID)
+		if err := s.checkRealtimeAccess(ctx, tgt, false); err != nil {
+			return nil, vmExecuteChunkOutput{}, retryHint(err)
+		}
+		hub, sess, err := s.ensureRealtimeSession(tgt.vmID)
 		if err != nil {
 			return nil, vmExecuteChunkOutput{}, err
 		}
 
-		preEv := sess.SnapshotEvent()
 		checkPrecond := func(step realtime.ChunkStep) bool {
 			if step.PrecondZone == "" || step.PrecondHash == 0 {
 				return true
@@ -377,43 +499,51 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 			return bits.OnesCount64(cur^step.PrecondHash) <= maxH
 		}
 
-		res := sess.Actuator.ExecuteChunk(ctx, in.ExpectedEpoch, in.Steps, in.AbortOnMismatch, checkPrecond)
-		postEv := sess.SnapshotEvent()
-
-		perStepMS := int64(res.ElapsedMS)
-		if res.Completed > 0 {
-			perStepMS = int64(res.ElapsedMS / float64(res.Completed))
+		type stepTrace struct {
+			preHash uint64
+			preSeq  uint64
+			start   time.Time
 		}
-		for i := 0; i < res.Completed && i < len(in.Steps); i++ {
-			actJSON, _ := json.Marshal(in.Steps[i])
+		traces := make([]stepTrace, len(in.Steps))
+		observer := func(stepIdx int, step realtime.ChunkStep, before bool, stepErr error) {
+			if stepIdx < 0 || stepIdx >= len(traces) {
+				return
+			}
+			if before {
+				preEv := sess.SnapshotEvent()
+				traces[stepIdx] = stepTrace{
+					preHash: preEv.ZoneHashes[realtime.ZoneFullHUD],
+					preSeq:  preEv.Seq,
+					start:   time.Now(),
+				}
+				return
+			}
+			// Give the VM briefly (up to 40ms) to emit a fresh frame after an action when live.
+			tr := traces[stepIdx]
+			if tr.preSeq > 0 && sess.Ring != nil {
+				for dl := time.Now().Add(40 * time.Millisecond); sess.Ring.LatestSeq() == tr.preSeq && time.Now().Before(dl); {
+					time.Sleep(8 * time.Millisecond)
+				}
+			}
+			postEv := sess.SnapshotEvent()
+			actJSON, _ := json.Marshal(step)
 			_ = hub.Ledger.AppendReceipt(realtime.Receipt{
-				VMID:       vmID,
+				VMID:       tgt.vmID,
 				Seq:        int64(postEv.Seq),
-				StateEpoch: int64(res.StateEpoch),
-				ScreenHash: preEv.ZoneHashes[realtime.ZoneFullHUD],
+				StateEpoch: int64(sess.Actuator.StateEpoch()),
+				ScreenHash: tr.preHash,
 				ActionJSON: string(actJSON),
 				PostHash:   postEv.ZoneHashes[realtime.ZoneFullHUD],
-				OK:         true,
-				ElapsedMS:  perStepMS,
-			})
-		}
-		if res.Aborted && res.Completed < len(in.Steps) {
-			actJSON, _ := json.Marshal(in.Steps[res.Completed])
-			_ = hub.Ledger.AppendReceipt(realtime.Receipt{
-				VMID:       vmID,
-				Seq:        int64(postEv.Seq),
-				StateEpoch: int64(res.StateEpoch),
-				ScreenHash: preEv.ZoneHashes[realtime.ZoneFullHUD],
-				ActionJSON: string(actJSON),
-				PostHash:   postEv.ZoneHashes[realtime.ZoneFullHUD],
-				OK:         false,
-				ElapsedMS:  int64(res.ElapsedMS),
+				OK:         stepErr == nil,
+				ElapsedMS:  time.Since(tr.start).Milliseconds(),
 			})
 		}
 
+		res := sess.Actuator.ExecuteChunkObserved(ctx, in.ExpectedEpoch, in.Steps, in.AbortOnMismatch, checkPrecond, observer)
 		hub.Metrics.RecordS0(time.Duration(res.ElapsedMS * float64(time.Millisecond)))
+		s.log.Info("mcp", "tool", "vm_execute_chunk", "vm", tgt.vmID, "completed", res.Completed, "aborted", res.Aborted, "ms", time.Since(start).Milliseconds(), "ok", !res.Aborted)
 		return nil, vmExecuteChunkOutput{
-			VMID:        vmID,
+			VMID:        tgt.vmID,
 			Completed:   res.Completed,
 			Aborted:     res.Aborted,
 			AbortReason: res.AbortReason,
@@ -425,12 +555,22 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "vm_barge_in_cancel",
 		Description: "Immediately bump state epoch and cancel any active touch gesture on a VM.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in vmBargeInInput) (*mcp.CallToolResult, vmBargeInOutput, error) {
-		vmID, _, err := s.resolveRealtimeVM(in.Target, in.Account)
-		if err != nil {
-			return nil, vmBargeInOutput{}, err
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &yes},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in vmBargeInInput) (*mcp.CallToolResult, vmBargeInOutput, error) {
+		if req != nil && req.Session != nil {
+			ctx = withMCPSession(ctx, req.Session.ID())
 		}
-		hub, sess, err := s.ensureRealtimeSession(vmID)
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor("vm_barge_in_cancel"))
+		defer cancel()
+		start := time.Now()
+		tgt, err := s.resolveRealtimeTarget(in.Target, in.Account, true)
+		if err != nil {
+			return nil, vmBargeInOutput{}, retryHint(err)
+		}
+		if err := s.checkRealtimeAccess(ctx, tgt, false); err != nil {
+			return nil, vmBargeInOutput{}, retryHint(err)
+		}
+		hub, sess, err := s.ensureRealtimeSession(tgt.vmID)
 		if err != nil {
 			return nil, vmBargeInOutput{}, err
 		}
@@ -440,11 +580,12 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 		}
 		elapsedMS, err := sess.Actuator.BargeInCancel(mode)
 		hub.Metrics.BargeInCount.Add(1)
+		s.log.Info("mcp", "tool", "vm_barge_in_cancel", "vm", tgt.vmID, "ms", time.Since(start).Milliseconds(), "ok", err == nil)
 		if err != nil {
 			return nil, vmBargeInOutput{}, err
 		}
 		return nil, vmBargeInOutput{
-			VMID:       vmID,
+			VMID:       tgt.vmID,
 			Mode:       mode,
 			ElapsedMS:  elapsedMS,
 			StateEpoch: sess.Actuator.StateEpoch(),
@@ -453,11 +594,21 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "hivemind_compile_skill",
-		Description: "Compile recent successful ledger receipts from a source VM into a replayable HiveMind SkillCapsule.",
-	}, func(_ context.Context, _ *mcp.CallToolRequest, in hiveMindCompileInput) (*mcp.CallToolResult, hiveMindCompileOutput, error) {
-		vmID, _, err := s.resolveRealtimeVM(in.SourceTarget, in.Account)
+		Description: "Prune no-ops/detours and compile recent successful ledger receipts from a source VM into a replayable HiveMind SkillCapsule.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &yes},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in hiveMindCompileInput) (*mcp.CallToolResult, hiveMindCompileOutput, error) {
+		if req != nil && req.Session != nil {
+			ctx = withMCPSession(ctx, req.Session.ID())
+		}
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor("hivemind_compile_skill"))
+		defer cancel()
+		start := time.Now()
+		tgt, err := s.resolveRealtimeTarget(in.SourceTarget, in.Account, false)
 		if err != nil {
-			return nil, hiveMindCompileOutput{}, err
+			return nil, hiveMindCompileOutput{}, retryHint(err)
+		}
+		if err := s.checkRealtimeAccess(ctx, tgt, true); err != nil {
+			return nil, hiveMindCompileOutput{}, retryHint(err)
 		}
 		hub, err := s.realtimeHub()
 		if err != nil {
@@ -467,14 +618,28 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 		if limit <= 0 {
 			limit = 20
 		}
-		receipts, err := hub.Ledger.RecentReceipts(vmID, limit)
+		receipts, err := hub.Ledger.RecentReceipts(tgt.vmID, limit)
 		if err != nil {
 			return nil, hiveMindCompileOutput{}, err
 		}
-		cap, err := hub.HiveMind.CompileFromReceipts(in.Name, in.AppPackage, receipts, in.Tips)
+		cap, err := hub.HiveMind.PruneAndCompile(ctx, in.Name, in.AppPackage, receipts, in.Tips, nil)
 		if err != nil {
-			return nil, hiveMindCompileOutput{}, err
+			// Fall back to raw receipts only when all frames were mock/unhashed (hash == 0).
+			allZero := len(receipts) > 0
+			for _, r := range receipts {
+				if r.ScreenHash != 0 || r.PostHash != 0 {
+					allZero = false
+					break
+				}
+			}
+			if allZero {
+				cap, err = hub.HiveMind.CompileFromReceipts(in.Name, in.AppPackage, receipts, in.Tips)
+			}
+			if err != nil {
+				return nil, hiveMindCompileOutput{}, err
+			}
 		}
+		s.log.Info("mcp", "tool", "hivemind_compile_skill", "vm", tgt.vmID, "skill", cap.ID, "steps", len(cap.Steps), "ms", time.Since(start).Milliseconds(), "ok", true)
 		return nil, hiveMindCompileOutput{
 			SkillID:    cap.ID,
 			Name:       cap.Name,
@@ -486,8 +651,15 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "hivemind_run_skill",
-		Description: "Execute a compiled HiveMind SkillCapsule concurrently across one or more target VMs.",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in hiveMindRunInput) (*mcp.CallToolResult, hiveMindRunOutput, error) {
+		Description: "Execute a compiled HiveMind SkillCapsule concurrently across one or more target VMs (max 6 in flight).",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &no, OpenWorldHint: &yes},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in hiveMindRunInput) (*mcp.CallToolResult, hiveMindRunOutput, error) {
+		if req != nil && req.Session != nil {
+			ctx = withMCPSession(ctx, req.Session.ID())
+		}
+		ctx, cancel := context.WithTimeout(ctx, toolTimeoutFor("hivemind_run_skill"))
+		defer cancel()
+		start := time.Now()
 		if in.SkillID == "" {
 			return nil, hiveMindRunOutput{}, errors.New("skill_id is required")
 		}
@@ -499,24 +671,48 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 			return nil, hiveMindRunOutput{}, err
 		}
 
-		results := make([]hiveMindRunTargetResult, len(in.Targets))
-		var wg sync.WaitGroup
-		for i, target := range in.Targets {
-			wg.Add(1)
-			go func(idx int, tgt string) {
-				defer wg.Done()
-				res := hiveMindRunTargetResult{Target: tgt}
-				vmID, _, rerr := s.resolveRealtimeVM(tgt, in.Account)
-				if rerr != nil {
-					res.Error = rerr.Error()
-					results[idx] = res
-					return
+		// Resolve & deduplicate by vmID before fan-out so two aliases of the same VM never collide.
+		type workItem struct {
+			idx    int
+			target string
+			tgt    realtimeTarget
+			err    error
+		}
+		results := make([]hiveMindRunTargetResult, 0, len(in.Targets))
+		seenVM := make(map[string]bool, len(in.Targets))
+		var work []workItem
+		for _, target := range in.Targets {
+			tgt, rerr := s.resolveRealtimeTarget(target, in.Account, true)
+			if rerr == nil {
+				if seenVM[tgt.vmID] {
+					continue
 				}
-				res.VMID = vmID
-				_, sess, serr := s.ensureRealtimeSession(vmID)
+				seenVM[tgt.vmID] = true
+				rerr = s.checkRealtimeAccess(ctx, tgt, false)
+			}
+			idx := len(results)
+			results = append(results, hiveMindRunTargetResult{Target: target, VMID: tgt.vmID})
+			work = append(work, workItem{idx: idx, target: target, tgt: tgt, err: rerr})
+		}
+
+		sem := make(chan struct{}, 6)
+		var wg sync.WaitGroup
+		for _, item := range work {
+			if item.err != nil {
+				results[item.idx].Error = item.err.Error()
+				continue
+			}
+			wg.Add(1)
+			go func(w workItem) {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
+				res := results[w.idx]
+				_, sess, serr := s.ensureRealtimeSession(w.tgt.vmID)
 				if serr != nil {
 					res.Error = serr.Error()
-					results[idx] = res
+					results[w.idx] = res
 					return
 				}
 				completed, fbUsed, elapsedMS, runErr := hub.HiveMind.RunSkill(
@@ -534,14 +730,16 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 				} else {
 					hub.Metrics.RecordS0(time.Duration(elapsedMS * float64(time.Millisecond)))
 				}
-				results[idx] = res
-			}(i, target)
+				results[w.idx] = res
+			}(item)
 		}
 		wg.Wait()
 
 		latencies := make([]float64, 0, len(results))
 		for _, r := range results {
-			latencies = append(latencies, r.ElapsedMS)
+			if r.ElapsedMS > 0 {
+				latencies = append(latencies, r.ElapsedMS)
+			}
 		}
 		slices.Sort(latencies)
 		var median float64
@@ -552,7 +750,7 @@ func (s *Server) addRealtimeTools(srv *mcp.Server) {
 				median = (latencies[n/2-1] + latencies[n/2]) / 2.0
 			}
 		}
-
+		s.log.Info("mcp", "tool", "hivemind_run_skill", "skill", in.SkillID, "targets", len(results), "ms", time.Since(start).Milliseconds(), "ok", true)
 		return nil, hiveMindRunOutput{
 			SkillID:         in.SkillID,
 			Results:         results,

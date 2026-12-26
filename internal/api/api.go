@@ -68,6 +68,8 @@ type Server struct {
 	handoffs         handoffStore
 	openMu           sync.Mutex
 	profileOpenLocks map[string]*sync.Mutex
+	originsMu        sync.RWMutex
+	srvOrigins       map[any][]string
 	OnHandoff        func()
 }
 

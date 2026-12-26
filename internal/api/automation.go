@@ -304,6 +304,12 @@ func (s *Server) browserAct(ctx context.Context, in actRequest, owner string, tt
 		return nil, err
 	}
 	action := strings.ToLower(in.Action)
+	allowedOrigins := allowedOriginsFromCtx(ctx)
+	if !browserActReadOnly(action) {
+		if h, ok := (&s.handoffs).active(p.ID); ok {
+			return nil, apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", p.Name, h.Reason).Safe()
+		}
+	}
 	switch action {
 	case "tabs", "list_tabs":
 		ts, err := b.Tabs(ctx)
@@ -335,21 +341,53 @@ func (s *Server) browserAct(ctx context.Context, in actRequest, owner string, tt
 			t   agent.Tab
 			err error
 		)
-		if strings.TrimSpace(in.URL) == "" {
-			t, err = b.OpenBlankTab(ctx)
-		} else {
-			t, err = b.OpenTab(ctx, in.URL)
-		}
-		if err != nil {
-			return nil, err
+		rawURL := strings.TrimSpace(in.URL)
+		if rawURL != "" {
+			if err := checkOriginAllowed(allowedOrigins, rawURL); err != nil {
+				return nil, err
+			}
 		}
 		if owner != "" {
 			if ttl <= 0 {
 				ttl = 60 * time.Second
 			}
-			if err := (&s.leases).claimTab(p.ID, t.ID, owner, ttl); err != nil {
+			if rawURL != "" {
+				if err := agent.CheckURL(rawURL); err != nil {
+					return nil, err
+				}
+			}
+			t, err = b.OpenBlankTab(ctx)
+			if err != nil {
 				return nil, err
 			}
+			if err := (&s.leases).claimTab(p.ID, t.ID, owner, ttl); err != nil {
+				_ = b.CloseTab(ctx, t.ID)
+				return nil, err
+			}
+			if rawURL != "" {
+				t, err = b.Navigate(ctx, t.ID, rawURL, "")
+				if err != nil {
+					return nil, err
+				}
+				if oerr := checkOriginAllowed(allowedOrigins, t.URL); oerr != nil {
+					_ = b.CloseTab(ctx, t.ID)
+					(&s.leases).releaseTab(p.ID, t.ID, owner)
+					return nil, oerr
+				}
+			}
+			return t, nil
+		}
+		if rawURL == "" {
+			t, err = b.OpenBlankTab(ctx)
+		} else {
+			t, err = b.OpenTab(ctx, rawURL)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if oerr := checkOriginAllowed(allowedOrigins, t.URL); oerr != nil {
+			_ = b.CloseTab(ctx, t.ID)
+			return nil, oerr
 		}
 		return t, nil
 	case "close_tab":
@@ -372,12 +410,31 @@ func (s *Server) browserAct(ctx context.Context, in actRequest, owner string, tt
 	}
 	switch action {
 	case "navigate", "goto":
-		return b.Navigate(ctx, tab, in.URL, "")
+		if err := checkOriginAllowed(allowedOrigins, in.URL); err != nil {
+			return nil, err
+		}
+		t, err := b.Navigate(ctx, tab, in.URL, "")
+		if err != nil {
+			return nil, err
+		}
+		if oerr := checkOriginAllowed(allowedOrigins, t.URL); oerr != nil {
+			return nil, oerr
+		}
+		return t, nil
 	case "find":
+		if oerr := s.checkTabOrigin(ctx, b, tab); oerr != nil {
+			return nil, oerr
+		}
 		if in.Target == nil {
 			return nil, apperr.New("api_target", "find needs a target")
 		}
 		return b.Find(ctx, tab, *in.Target, in.Limit)
+	default:
+		if oerr := s.checkTabOrigin(ctx, b, tab); oerr != nil {
+			return nil, oerr
+		}
+	}
+	switch action {
 	case "click":
 		ref, err := s.targetRef(ctx, b, tab, in.Ref, in.Target)
 		if err != nil {
@@ -497,6 +554,22 @@ func (s *Server) browserAct(ctx context.Context, in actRequest, owner string, tt
 	}
 }
 
+func browserActReadOnly(action string) bool {
+	switch action {
+	case "tabs", "list_tabs", "find", "snapshot", "read", "read_page", "extract", "console_errors", "network", "body", "screenshot", "wait", "wait_for":
+		return true
+	}
+	return false
+}
+
+func deviceActReadOnly(action string) bool {
+	switch action {
+	case "find", "snapshot", "screenshot", "wait", "wait_for", "clipboard_get", "notifications":
+		return true
+	}
+	return false
+}
+
 func (s *Server) deviceAct(ctx context.Context, in actRequest) (any, error) {
 	if s.Mobile == nil {
 		return nil, apperr.New("mobile_unsupported", "this app has no mobile driver")
@@ -505,11 +578,17 @@ func (s *Server) deviceAct(ctx context.Context, in actRequest) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	action := strings.ToLower(in.Action)
+	if !deviceActReadOnly(action) {
+		if h, ok := (&s.handoffs).active("device:" + d.ID); ok {
+			return nil, apperr.Newf("human_takeover", "%q is handed off to the user (%s); wait for them to finish or call resume_from_human", d.Name, h.Reason).Safe()
+		}
+	}
 	c, err := s.control(d)
 	if err != nil {
 		return nil, err
 	}
-	switch strings.ToLower(in.Action) {
+	switch action {
 	case "find":
 		if in.Target == nil {
 			return nil, apperr.New("api_target", "find needs a target")

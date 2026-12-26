@@ -5,12 +5,15 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/D0bby999/anyprofile/internal/mobile/realtime"
 	"github.com/coder/websocket"
@@ -178,5 +181,243 @@ func TestBrowserRealtimeDeltaAndTools(t *testing.T) {
 		if !seen {
 			t.Fatalf("missing browser realtime MCP tool: %s", name)
 		}
+	}
+}
+
+func TestBrowserChunkConcurrentSessionsIsolated(t *testing.T) {
+	_, _, srv := mcpSetup(t)
+	one, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer one.Close()
+	two, err := connect(t, srv, rewrite{token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer two.Close()
+
+	if out, isErr := call(t, one, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("one open_profile: %s", out)
+	}
+	if out, isErr := call(t, two, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("two open_profile: %s", out)
+	}
+
+	// 1. Concurrent browser_execute_chunk on two isolated tabs of the same profile
+	// (even mixing profile name and ID) must NOT cancel each other.
+	var wg sync.WaitGroup
+	outs := make([]browserChunkOut, 2)
+	callErrs := make([]string, 2)
+	profiles := []string{"Kênh", "p1"}
+	for i, cs := range []*mcp.ClientSession{one, two} {
+		wg.Add(1)
+		go func(idx int, sess *mcp.ClientSession, prof string) {
+			defer wg.Done()
+			raw, isErr := call(t, sess, "browser_execute_chunk", map[string]any{
+				"profile":         prof,
+				"halt_on_captcha": false,
+				"steps":           []map[string]any{{"action": "sleep", "wait_ms": 120}},
+			})
+			if isErr {
+				callErrs[idx] = raw
+				return
+			}
+			_ = json.Unmarshal([]byte(raw), &outs[idx])
+		}(i, cs, profiles[i])
+	}
+	wg.Wait()
+	for i := range 2 {
+		if callErrs[i] != "" {
+			t.Fatalf("session %d chunk tool error: %s", i, callErrs[i])
+		}
+		if outs[i].Aborted || outs[i].Completed != 1 {
+			t.Fatalf("session %d chunk unexpectedly aborted: %+v", i, outs[i])
+		}
+	}
+
+	// 2. Session two calling browser_barge_in_cancel must NOT cancel session one's chunk,
+	// and explicitly targeting session one's tab must fail with tab_busy.
+	done1 := make(chan browserChunkOut, 1)
+	go func() {
+		raw, _ := call(t, one, "browser_execute_chunk", map[string]any{
+			"profile":         "Kênh",
+			"halt_on_captcha": false,
+			"steps":           []map[string]any{{"action": "sleep", "wait_ms": 2000}},
+		})
+		var o browserChunkOut
+		_ = json.Unmarshal([]byte(raw), &o)
+		done1 <- o
+	}()
+	time.Sleep(80 * time.Millisecond)
+
+	if out, isErr := call(t, two, "browser_barge_in_cancel", map[string]any{"profile": "Kênh"}); isErr || strings.Contains(out, `"cancelled":true`) {
+		t.Fatalf("session two barge-in should not cancel session one: isErr=%v out=%s", isErr, out)
+	}
+	if out, isErr := call(t, two, "browser_barge_in_cancel", map[string]any{"profile": "Kênh", "tab": "T1234567"}); !isErr || !strings.Contains(out, "tab_busy") {
+		t.Fatalf("session two cancelling foreign tab = isErr=%v out=%s, want tab_busy", isErr, out)
+	}
+
+	// 3. Session one cancelling via canonical ID alias "p1" cancels its own chunk started on "Kênh".
+	if out, isErr := call(t, one, "browser_barge_in_cancel", map[string]any{"profile": "p1"}); isErr || !strings.Contains(out, `"cancelled":true`) {
+		t.Fatalf("session one canonical barge-in failed: isErr=%v out=%s", isErr, out)
+	}
+	res1 := <-done1
+	if !res1.Aborted || res1.AbortReason != "barge_in_cancelled" {
+		t.Fatalf("expected session one chunk to abort via barge_in_cancelled, got %+v", res1)
+	}
+}
+
+func TestRealtimeOwnershipHandoffAndWSRejectUnknown(t *testing.T) {
+	hub, err := realtime.NewHub(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+
+	fm := &fakeRealtimeMobile{fakeMobile: &fakeMobile{
+		devices: []MobileDevice{{ID: "vm1", Name: "Lords1", State: "running"}},
+		ctl:     &fakeControl{},
+	}}
+	s, ts := apkSetup(t, &fakeAPK{}, false)
+	s.Mobile = fm
+	s.Realtime = hub
+	ctx := context.Background()
+
+	// 1. Unknown VM ID over WebSocket must be rejected and NOT allocate a VMSession.
+	badWS := "ws" + strings.TrimPrefix(ts.URL, "http") + "/v1/mobile/nonexistent-id/stream"
+	if _, resp, err := websocket.Dial(ctx, badWS, &websocket.DialOptions{
+		Host:       "127.0.0.1:51525",
+		HTTPHeader: http.Header{"Authorization": []string{"Bearer " + token}},
+	}); err == nil {
+		t.Fatal("expected unknown VM WS dial to fail")
+	} else if resp != nil && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("want 404 for unknown VM, got %d", resp.StatusCode)
+	}
+	if _, exists := hub.GetSession("nonexistent-id"); exists {
+		t.Fatal("unknown VM WS request leaked a VMSession")
+	}
+
+	// 2. Two mobile MCP sessions: A holds vm1 via open_device -> B is blocked on vm_barge_in_cancel & vm_execute_chunk.
+	clientA := mcp.NewClient(&mcp.Implementation{Name: "a", Version: "1"}, nil)
+	sessA, err := clientA.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   ts.URL + "/mcp?scope=mobile",
+		HTTPClient: &http.Client{Transport: rewrite{token: token}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sessA.Close()
+	clientB := mcp.NewClient(&mcp.Implementation{Name: "b", Version: "1"}, nil)
+	sessB, err := clientB.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   ts.URL + "/mcp?scope=mobile",
+		HTTPClient: &http.Client{Transport: rewrite{token: token}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sessB.Close()
+
+	if out, isErr := call(t, sessA, "open_device", map[string]any{"device": "vm1"}); isErr {
+		t.Fatalf("A open_device: %s", out)
+	}
+	if out, isErr := call(t, sessB, "vm_barge_in_cancel", map[string]any{"target": "vm1"}); !isErr || !strings.Contains(out, "held by another agent session") {
+		t.Fatalf("B vm_barge_in_cancel should fail with device_busy, got isErr=%v out=%s", isErr, out)
+	}
+	if out, isErr := call(t, sessB, "vm_execute_chunk", map[string]any{
+		"target": "vm1",
+		"steps":  []map[string]any{{"action": "wait", "duration_ms": 10}},
+	}); !isErr || !strings.Contains(out, "held by another agent session") {
+		t.Fatalf("B vm_execute_chunk should fail with device_busy, got isErr=%v out=%s", isErr, out)
+	}
+
+	// 3. Human takeover blocks even lease holder A on vm_execute_chunk.
+	(&s.handoffs).start(Handoff{ProfileID: "device:vm1", ProfileName: "Lords1", Reason: "2FA"})
+	if out, isErr := call(t, sessA, "vm_execute_chunk", map[string]any{
+		"target": "vm1",
+		"steps":  []map[string]any{{"action": "wait", "duration_ms": 10}},
+	}); !isErr || !strings.Contains(out, "handed off to the user") {
+		t.Fatalf("A vm_execute_chunk should fail during handoff, got isErr=%v out=%s", isErr, out)
+	}
+	s.ResolveHandoff("device:vm1", false, "done")
+
+	// 4. Create session via vm_execute_chunk, then close_device must clean up hub VMSession.
+	if out, isErr := call(t, sessA, "vm_execute_chunk", map[string]any{
+		"target": "vm1",
+		"steps":  []map[string]any{{"action": "wait", "duration_ms": 10}},
+	}); isErr {
+		t.Fatalf("A vm_execute_chunk after handoff: %s", out)
+	}
+	if _, ok := hub.GetSession("vm1"); !ok {
+		t.Fatal("expected realtime session for vm1 to exist")
+	}
+	if out, isErr := call(t, sessA, "close_device", map[string]any{"device": "vm1"}); isErr {
+		t.Fatalf("A close_device: %s", out)
+	}
+	if _, ok := hub.GetSession("vm1"); ok {
+		t.Fatal("close_device leaked realtime VMSession for vm1")
+	}
+}
+
+func TestBrowserChunkEnforcesOriginsHandoffAndRedactsLedger(t *testing.T) {
+	_, s, srv := mcpSetup(t)
+	hub, err := realtime.NewHub(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hub.Close()
+	s.Realtime = hub
+
+	ctx := context.Background()
+	c := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := c.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint:   srv.URL + "/mcp?origins=shop.example",
+		HTTPClient: &http.Client{Transport: rewrite{token: token}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	if out, isErr := call(t, cs, "open_profile", map[string]any{"profile": "Kênh"}); isErr {
+		t.Fatalf("open_profile: %s", out)
+	}
+
+	// 1. Navigate to disallowed origin inside browser_execute_chunk must abort with origin_blocked.
+	raw, isErr := call(t, cs, "browser_execute_chunk", map[string]any{
+		"profile":         "Kênh",
+		"halt_on_captcha": false,
+		"steps":           []map[string]any{{"action": "navigate", "url": "https://evil.com/steal"}},
+	})
+	if isErr {
+		t.Fatalf("unexpected tool error: %s", raw)
+	}
+	var out browserChunkOut
+	_ = json.Unmarshal([]byte(raw), &out)
+	if !out.Aborted || !strings.Contains(out.AbortReason, "outside allowed origins") {
+		t.Fatalf("expected origin_blocked abort, got %+v", out)
+	}
+
+	// 2. Redaction helper must scrub literal type text while keeping vault:* placeholders.
+	redacted := redactBrowserSteps([]browserChunkStep{
+		{Action: "type", Ref: "e1", Text: "SuperSecretPassword123!"},
+		{Action: "type", Ref: "e2", Text: "vault:password"},
+	})
+	if redacted[0].Text != "[redacted]" || redacted[1].Text != "vault:password" {
+		t.Fatalf("unexpected redaction result: %+v", redacted)
+	}
+
+	// 3. Human takeover blocks browser_hivemind_run too.
+	(&s.handoffs).start(Handoff{ProfileID: "p1", ProfileName: "Kênh", Reason: "CAPTCHA"})
+	defer s.ResolveHandoff("p1", false, "done")
+	hraw, hisErr := call(t, cs, "browser_hivemind_run", map[string]any{
+		"profiles": []string{"Kênh"},
+		"steps":    []map[string]any{{"action": "sleep", "wait_ms": 10}},
+	})
+	if hisErr {
+		t.Fatalf("unexpected tool error: %s", hraw)
+	}
+	if !strings.Contains(hraw, "human_takeover") {
+		t.Fatalf("expected browser_hivemind_run to abort with human_takeover, got %s", hraw)
 	}
 }

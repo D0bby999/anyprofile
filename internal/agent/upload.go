@@ -157,26 +157,34 @@ func (b *Browser) UploadFile(ctx context.Context, id, ref string, files []string
 	if err := b.callOn(ctx, t, ref, `function() { return this.tagName === 'INPUT' && this.type === 'file' }`, nil, &isInput); err != nil {
 		return Tab{}, err
 	}
-	node, f, _ := b.resolve(t, ref)
+	node, f, err := b.resolve(t, ref)
+	if err != nil {
+		return Tab{}, err
+	}
+	sess := sessionOf(t, f)
 	if !isInput {
-		if node, err = b.chooserInput(ctx, t, ref, len(files)); err != nil {
+		if node, err = b.chooserInput(ctx, t, sess, ref, len(files)); err != nil {
 			return Tab{}, err
 		}
 	}
-	if err := b.call(ctx, sessionOf(t, f), "DOM.setFileInputFiles", map[string]any{"files": files, "backendNodeId": node}, nil); err != nil {
+	if err := b.call(ctx, sess, "DOM.setFileInputFiles", map[string]any{"files": files, "backendNodeId": node}, nil); err != nil {
 		return Tab{}, err
 	}
 	pause(500*time.Millisecond, 900*time.Millisecond)
 	return b.describe(ctx, t), nil
 }
 
-func (b *Browser) chooserInput(ctx context.Context, t *tab, ref string, count int) (int64, error) {
+func (b *Browser) chooserInput(ctx context.Context, t *tab, sess, ref string, count int) (int64, error) {
 	events, cancel := b.conn.Subscribe(64)
 	defer cancel()
-	if err := b.call(ctx, t.session, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil); err != nil {
+	if err := b.call(ctx, sess, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": true}, nil); err != nil {
 		return 0, err
 	}
-	defer b.call(context.Background(), t.session, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": false}, nil)
+	defer func() {
+		dctx, dcancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer dcancel()
+		_ = b.call(dctx, sess, "Page.setInterceptFileChooserDialog", map[string]any{"enabled": false}, nil)
+	}()
 	if err := b.clickRef(ctx, t, ref); err != nil {
 		return 0, err
 	}
@@ -187,7 +195,7 @@ func (b *Browser) chooserInput(ctx context.Context, t *tab, ref string, count in
 			if !ok {
 				return 0, apperr.New("agent_upload", "the browser closed")
 			}
-			if ev.Method != "Page.fileChooserOpened" || ev.SessionID != t.session {
+			if ev.Method != "Page.fileChooserOpened" || (ev.SessionID != sess && ev.SessionID != t.session) {
 				continue
 			}
 			var p struct {

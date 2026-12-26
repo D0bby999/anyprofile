@@ -3,6 +3,13 @@
 The notes of each release tag are shown in the app's update prompt; this file
 keeps them together.
 
+## 2.0.3 (2026-12-27)
+
+- **Multi-agent isolation & concurrency**: Scoped `browser_execute_chunk` and `browser_barge_in_cancel` cancellations per canonical `profileID:tabID` with ownership checks, added re-entrant `Browser.LockForeground` across `fill_form` and contiguous interactive chunk steps, eliminated the `open_tab` tab-claim race (`OpenBlankTab -> claimTab -> Navigate`), and deduplicated target aliases in `browser_hivemind_run` and `hivemind_run_skill`.
+- **Browser security & guardrails**: Enforced `?origins=` across `browser_execute_chunk`, `browser_hivemind_run`, `open_tab`, `navigate` (including `back`/`forward`/redirects), and blocked unsafe schemes (`file://`, `data:`, `javascript:`, `view-source:`). Hardened `vault:*` site matching with eTLD+1 `registrableSiteLabel` to prevent subdomain phishing, passed real tab URLs to `resolveSecretText`, redacted non-vault `type` text in the realtime ledger, and enforced `human_takeover` handoff guards on HTTP `/v1/act`, `flow_run`, `browser_execute_chunk`, and `browser_hivemind_run`.
+- **Browser core & headless UX**: Serialized CDP `attach` with `attachMu` and rollback detach on enable failure, made `activate` respect `ctx.Done()` during barge-in, fixed OOPIF file chooser handling and stale ref checks in `upload_file`, and expanded `ensureHeadlessMinWindow` to rescue `0x0` and secondary headless windows.
+- **Mobile, APK & Realtime Engine**: Enforced lease, handoff, timeout, and audit logging across all `vm_*` and `hivemind_*` MCP tools and `/v1/mobile/{id}/stream` WebSocket (returning `404` for unknown VM IDs and adding 5s write deadlines). Added `RemoveSession` cleanup on close/reset/trash/purge, pumped live `Ring` frames to WebSocket subscribers, moved fallback realtime DB out of `/tmp` (`0700`), added per-step Hive-Mind receipts with `PruneAndCompile`, fixed `Actuator` cancel isolation/timeouts/clamping, and fixed `apk_afk`, `apk_portal`, `apk_rotate` (per-account), `resolveAPKAccountFiltered`, `double_tap` fallback, and `vault:*`/secret handling in `device_batch`/`apk_batch`.
+
 ## 2.0.2 (2026-12-25)
 
 - Added in-modal version updater inside the What's New dialog: check for updates directly in the modal and seamlessly switch to the download, progress, install, and restart flow when a newer version is available.

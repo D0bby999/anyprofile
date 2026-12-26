@@ -104,9 +104,11 @@ func (l *Launcher) start(ctx context.Context, p *proc) error {
 		l.log.Warn("profile identity clamped for this machine", "profile", prof.ID, "detail", spec.Warning)
 	}
 	spec.Args = append(spec.Args, l.TestArgs...)
+	var headlessW, headlessH int
 	if p.headless {
 		base, _ := l.st.FingerprintBaseline(prof.ID)
 		muteAudio, _ := l.st.GetSetting(store.SettingAgentMuteAudio)
+		headlessW, headlessH = headlessWindowSize(l.Screen, baselineScreen(base))
 		spec.Args = applyHeadlessArgs(spec.Args, l.Screen, baselineScreen(base), muteAudio != "0")
 	}
 	if !p.headless && prof.LastOpenAt == "" && l.Screen != nil {
@@ -146,6 +148,9 @@ func (l *Launcher) start(ctx context.Context, p *proc) error {
 	p.cdp = conn
 	if err := l.waitReady(ctx, udd, pid, wait); err != nil {
 		return err
+	}
+	if p.headless && p.cdp != nil {
+		ensureHeadlessMinWindow(ctx, p.cdp, headlessW, headlessH)
 	}
 	startTime, err := pidStartTime(pid)
 	if err != nil {
@@ -309,6 +314,19 @@ func (l *Launcher) keepBehind(pid, front int, d time.Duration, epoch int64, done
 	}
 }
 
+func headlessWindowSize(screen func() (Rect, bool), profileScreen Rect) (int, int) {
+	w, h := 1280, 720
+	if profileScreen.W >= 800 && profileScreen.H >= 600 {
+		w, h = min(1280, profileScreen.W), min(800, profileScreen.H)
+	}
+	if screen != nil {
+		if area, ok := screen(); ok && area.W > 0 && area.H > 0 {
+			w, h = min(w, area.W), min(h, area.H)
+		}
+	}
+	return w, h
+}
+
 func applyHeadlessArgs(args []string, screen func() (Rect, bool), profileScreen Rect, muteAudio bool) []string {
 	hasPrefix := func(prefix string) bool {
 		return slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, prefix) })
@@ -320,15 +338,7 @@ func applyHeadlessArgs(args []string, screen func() (Rect, bool), profileScreen 
 		args = append(args, "--mute-audio")
 	}
 	if !hasPrefix("--window-size") {
-		w, h := 1280, 720
-		if profileScreen.W >= 800 && profileScreen.H >= 600 {
-			w, h = min(1280, profileScreen.W), min(800, profileScreen.H)
-		}
-		if screen != nil {
-			if area, ok := screen(); ok && area.W > 0 && area.H > 0 {
-				w, h = min(w, area.W), min(h, area.H)
-			}
-		}
+		w, h := headlessWindowSize(screen, profileScreen)
 		args = append(args, fmt.Sprintf("--window-size=%d,%d", w, h))
 	}
 	if runtime.GOOS == "darwin" && !hasPrefix("--force-device-scale-factor") {

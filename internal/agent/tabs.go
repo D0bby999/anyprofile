@@ -188,6 +188,14 @@ func (b *Browser) attach(ctx context.Context, targetID string) (*tab, error) {
 	if t != nil {
 		return t, nil
 	}
+	b.attachMu.Lock()
+	defer b.attachMu.Unlock()
+	b.mu.Lock()
+	t = b.tabs[targetID]
+	b.mu.Unlock()
+	if t != nil {
+		return t, nil
+	}
 	var r struct {
 		SessionID string `json:"sessionId"`
 	}
@@ -195,16 +203,23 @@ func (b *Browser) attach(ctx context.Context, targetID string) (*tab, error) {
 		return nil, err
 	}
 	t = &tab{targetID: targetID, session: r.SessionID, net: newNetLog(maxRequests), logs: newConsoleLog(100)}
-	b.mu.Lock()
-	b.tabs[targetID] = t
-	b.mu.Unlock()
+	detach := func() {
+		dctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = b.call(dctx, "", "Target.detachFromTarget", map[string]any{"sessionId": r.SessionID}, nil)
+	}
 	if err := b.call(ctx, t.session, "Network.enable", map[string]any{}, nil); err != nil {
+		detach()
 		return nil, err
 	}
 	if err := b.call(ctx, t.session, "Page.enable", map[string]any{}, nil); err != nil {
+		detach()
 		return nil, err
 	}
 	_ = b.call(ctx, t.session, "Log.enable", map[string]any{}, nil)
+	b.mu.Lock()
+	b.tabs[targetID] = t
+	b.mu.Unlock()
 	return t, nil
 }
 
@@ -222,9 +237,18 @@ func (b *Browser) activate(ctx context.Context, t *tab) error {
 	if err != nil {
 		return err
 	}
-	for end := time.Now().Add(2 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if b.evalJSON(ctx, t, "document.visibilityState", &state) == nil && state == "visible" {
 			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(50 * time.Millisecond):
 		}
 	}
 	return nil
@@ -255,7 +279,7 @@ func (b *Browser) OpenBlankTab(ctx context.Context) (Tab, error) {
 
 func (b *Browser) OpenTab(ctx context.Context, rawURL string) (Tab, error) {
 	b.touch()
-	if err := checkURL(rawURL); err != nil {
+	if err := CheckURL(rawURL); err != nil {
 		return Tab{}, err
 	}
 	var r struct {
@@ -300,7 +324,7 @@ func (b *Browser) CloseTab(ctx context.Context, id string) error {
 	return nil
 }
 
-func checkURL(raw string) error {
+func CheckURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return apperr.New("agent_bad_url", "only http and https addresses can be opened")
@@ -315,7 +339,7 @@ func (b *Browser) Navigate(ctx context.Context, id, rawURL, action string) (Tab,
 	}
 	switch {
 	case rawURL != "":
-		if err := checkURL(rawURL); err != nil {
+		if err := CheckURL(rawURL); err != nil {
 			return Tab{}, err
 		}
 		return b.goTo(ctx, t, rawURL)

@@ -22,16 +22,16 @@ import (
 
 // VisualAnchor defines a fast S0 visual precondition for a skill step.
 type VisualAnchor struct {
-	Zone       string  `json:"zone"`
-	ZoneHash   uint64  `json:"zone_hash"`
-	MaxHamming int     `json:"max_hamming"`
-	Template   []byte  `json:"template,omitempty"`
-	TplW       int     `json:"tpl_w,omitempty"`
-	TplH       int     `json:"tpl_h,omitempty"`
-	NormX      float64 `json:"norm_x"`
-	NormY      float64 `json:"norm_y"`
-	NormW      float64 `json:"norm_w"`
-	NormH      float64 `json:"norm_h"`
+	Zone       string           `json:"zone"`
+	ZoneHash   uint64           `json:"zone_hash"`
+	MaxHamming int              `json:"max_hamming"`
+	Template   []byte           `json:"template,omitempty"`
+	TplW       int              `json:"tpl_w,omitempty"`
+	TplH       int              `json:"tpl_h,omitempty"`
+	NormX      float64          `json:"norm_x"`
+	NormY      float64          `json:"norm_y"`
+	NormW      float64          `json:"norm_w"`
+	NormH      float64          `json:"norm_h"`
 	OCRText    string           `json:"ocr_text,omitempty"`
 	Keypoints  *AnchorKeypoints `json:"keypoints,omitempty"`
 }
@@ -217,16 +217,24 @@ func (hm *HiveMind) PruneAndCompile(
 	}
 	if sys2Pruner != nil {
 		prunedSteps, extraTips, perr := sys2Pruner(ctx, cap.Steps, clean)
-		if perr == nil && len(prunedSteps) > 0 {
+		if perr != nil {
+			return nil, perr
+		}
+		if len(prunedSteps) > 0 {
 			hm.writeMu.Lock()
-			cap.Steps = prunedSteps
-			cap.Tips = append(cap.Tips, extraTips...)
-			cap.Version++
-			err = hm.saveCapsuleLocked(cap)
+			latest := cap
+			if cur, ok := (*hm.cache.Load())[cap.ID]; ok {
+				latest = cloneCapsule(cur)
+			}
+			latest.Steps = prunedSteps
+			latest.Tips = append(latest.Tips, extraTips...)
+			latest.Version++
+			err = hm.saveCapsuleLocked(latest)
 			hm.writeMu.Unlock()
 			if err != nil {
 				return nil, err
 			}
+			cap = cloneCapsule(latest)
 		}
 	}
 	return cap, nil
@@ -383,6 +391,16 @@ func (hm *HiveMind) RunSkill(
 
 		var stepErr error
 		for attempt := 0; attempt < retries; attempt++ {
+			if attempt > 0 {
+				// Avoid 0ms double-tap on transient UI lag.
+				timer := time.NewTimer(80 * time.Millisecond)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return completed, fallbackUsed, 0, ctx.Err()
+				case <-timer.C:
+				}
+			}
 			preHash, matched, gateErr := verifyAnchor(ctx, perceptor, step.Gate)
 			if gateErr != nil {
 				stepErr = gateErr
@@ -403,7 +421,26 @@ func (hm *HiveMind) RunSkill(
 				if zone == "" {
 					zone = step.Gate.Zone
 				}
-				postHash, postErr := perceptor.ZoneHash(ctx, zone, step.Gate.NormX, step.Gate.NormY, step.Gate.NormW, step.Gate.NormH)
+				var (
+					postHash uint64
+					postErr  error
+				)
+				// Poll briefly (up to ~120ms) for Android to present the post-action frame.
+				for poll := 0; poll < 5; poll++ {
+					if poll > 0 {
+						t := time.NewTimer(30 * time.Millisecond)
+						select {
+						case <-ctx.Done():
+							t.Stop()
+							return completed, fallbackUsed, 0, ctx.Err()
+						case <-t.C:
+						}
+					}
+					postHash, postErr = perceptor.ZoneHash(ctx, zone, step.Gate.NormX, step.Gate.NormY, step.Gate.NormW, step.Gate.NormH)
+					if postErr != nil || postHash != preHash {
+						break
+					}
+				}
 				if postErr != nil {
 					stepErr = fmt.Errorf("step %d (%s): post hash: %w", idx, step.Name, postErr)
 					continue
@@ -482,6 +519,11 @@ func cloneCapsule(src *SkillCapsule) *SkillCapsule {
 	for i := range cp.Steps {
 		if len(src.Steps[i].Gate.Template) > 0 {
 			cp.Steps[i].Gate.Template = slices.Clone(src.Steps[i].Gate.Template)
+		}
+		if kp := src.Steps[i].Gate.Keypoints; kp != nil {
+			kpCopy := *kp
+			kpCopy.Points = slices.Clone(kp.Points)
+			cp.Steps[i].Gate.Keypoints = &kpCopy
 		}
 	}
 	cp.Tips = slices.Clone(src.Tips)

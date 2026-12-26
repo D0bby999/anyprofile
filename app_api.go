@@ -16,9 +16,9 @@ import (
 
 	"github.com/D0bby999/anyprofile/internal/agent"
 	"github.com/D0bby999/anyprofile/internal/api"
-	"github.com/D0bby999/anyprofile/internal/mobile/realtime"
 	"github.com/D0bby999/anyprofile/internal/apperr"
 	"github.com/D0bby999/anyprofile/internal/mobile"
+	"github.com/D0bby999/anyprofile/internal/mobile/realtime"
 	"github.com/D0bby999/anyprofile/internal/mobile/vm"
 	"github.com/D0bby999/anyprofile/internal/pro"
 	"github.com/D0bby999/anyprofile/internal/service"
@@ -481,6 +481,13 @@ func (a apiAPK) ShowAPK(ctx context.Context, pkg string) error {
 
 func (a apiAPK) APKControl(pkg string) (api.DeviceControl, error) {
 	return a.svc.APKControl(pkg)
+}
+
+func (a apiAPK) APKHostDeviceID(pkg string) string {
+	if rec, err := a.svc.Store.GetMobileAPK(pkg); err == nil && rec.DeviceID != "" {
+		return rec.DeviceID
+	}
+	return a.svc.APKHostStatus().HostID
 }
 
 func (a apiAPK) RotateAPK(ctx context.Context, pkg, orientation string) (bool, error) {
