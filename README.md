@@ -5,6 +5,8 @@
 [![Platform: macOS & Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey?style=flat-square)](#install)
 [![Language: Go & TypeScript](https://img.shields.io/badge/stack-Go%20%7C%20Wails%20%7C%20React-cyan?style=flat-square)](#build)
 [![Glama MCP Server](https://glama.ai/mcp/servers/D0bby999/anyprofile/badges/score.svg)](https://glama.ai/mcp/servers/D0bby999/anyprofile)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-d0bby999-anyprofile-687e7688/badge.svg)](https://www.tensorblock.co/mcp/servers/github-d0bby999-anyprofile-687e7688)
+
 
 **AnyProfile** is a free, open-source **antidetect browser and multi-profile manager** for creators, marketers, and e-commerce teams on macOS and Windows. Each profile operates as an isolated browser identity with its own cookies, dedicated proxy relay, and consistent hardware fingerprint, allowing multiple TikTok, YouTube, Facebook, Shopee, or Amazon accounts to run side by side without session mixing or detection bans.
 
