@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+// @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import { machineLabel, personaLabel } from './persona'
 import { t } from '../i18n'
-import { readTheme, resolveTheme } from './theme'
+import { DEFAULT_APPEARANCE, applyAppearance, readTheme, resolveSeeds, resolveTheme } from './theme'
 
 describe('personaLabel', () => {
   it('reads Fury macOS persona ids', () => {
@@ -33,5 +34,24 @@ describe('theme', () => {
     expect(resolveTheme('system', true)).toBe('dark')
     expect(resolveTheme('system', false)).toBe('light')
     expect(resolveTheme('light', true)).toBe('light')
+  })
+  it('defaults to the original light and dark palette without inline overrides', () => {
+    expect(resolveSeeds(DEFAULT_APPEARANCE, 'light')).toEqual({
+      background: '#ecebe7',
+      foreground: '#1b1a18',
+      accent: '#3366e6',
+    })
+    expect(resolveSeeds(DEFAULT_APPEARANCE, 'dark')).toEqual({
+      background: '#0c0f14',
+      foreground: '#eef2f6',
+      accent: '#5e88f0',
+    })
+
+    applyAppearance({ ...DEFAULT_APPEARANCE, darkPreset: 'calm-carbon' }, 'dark')
+    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('#000000')
+
+    applyAppearance(DEFAULT_APPEARANCE, 'dark')
+    expect(document.documentElement.style.getPropertyValue('--bg')).toBe('')
+    expect(document.documentElement.dataset.preset).toBe('default-dark')
   })
 })

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
 export const STORAGE_PREFIX = 'anyprofile';
 
 const THEME_STORAGE_KEY = `${STORAGE_PREFIX}.theme`;
@@ -37,20 +38,23 @@ const DEFAULT_DARK_PRESET: ThemePreset = {
   id: 'default-dark',
   label: 'Default Dark',
   mode: 'dark',
-  seeds: { background: '#000000', foreground: '#f4f4f5', accent: '#60a5fa' },
-  sidebar: '#111114',
-  surface: '#111114',
+  seeds: { background: '#0c0f14', foreground: '#eef2f6', accent: '#5e88f0' },
+  sidebar: '#131820',
+  surface: '#131820',
+  success: '#2dd48f',
+  danger: '#f0584d',
+  warn: '#e59a3d',
 };
 
 export const DARK_PRESETS: readonly [ThemePreset, ...ThemePreset[]] = [
   DEFAULT_DARK_PRESET,
   {
-    id: 'legacy-dark',
-    label: 'Legacy Dark',
+    id: 'calm-carbon',
+    label: 'Calm Carbon',
     mode: 'dark',
-    seeds: { background: '#141418', foreground: '#ececf0', accent: '#60a5fa' },
-    sidebar: '#1c1c22',
-    surface: '#1c1c22',
+    seeds: { background: '#000000', foreground: '#f4f4f5', accent: '#60a5fa' },
+    sidebar: '#111114',
+    surface: '#111114',
   },
   {
     id: 'catppuccin-dark',
@@ -168,18 +172,21 @@ const DEFAULT_LIGHT_PRESET: ThemePreset = {
   id: 'default-light',
   label: 'Default Light',
   mode: 'light',
-  seeds: { background: '#f7f7f8', foreground: '#111113', accent: '#2563eb' },
+  seeds: { background: '#ecebe7', foreground: '#1b1a18', accent: '#3366e6' },
   sidebar: '#ffffff',
   surface: '#ffffff',
+  success: '#12a150',
+  danger: '#dc3b32',
+  warn: '#d98324',
 };
 
 export const LIGHT_PRESETS: readonly [ThemePreset, ...ThemePreset[]] = [
   DEFAULT_LIGHT_PRESET,
   {
-    id: 'legacy-light',
-    label: 'Legacy Light',
+    id: 'clean-light',
+    label: 'Clean Light',
     mode: 'light',
-    seeds: { background: '#ecebe7', foreground: '#1b1a18', accent: '#3366e6' },
+    seeds: { background: '#f7f7f8', foreground: '#111113', accent: '#2563eb' },
     sidebar: '#ffffff',
     surface: '#ffffff',
   },
@@ -448,6 +455,20 @@ function setSemanticTokens(
   );
 }
 
+const MANAGED_CSS_VARS = [
+  '--bg', '--sidebar', '--surface', '--surface-sunken', '--surface-hover', '--surface-active', '--raised',
+  '--ink', '--ink-soft', '--muted', '--faint',
+  '--line', '--line-soft', '--line-strong',
+  '--accent', '--accent-hover', '--accent-fill', '--accent-fill-hover', '--accent-fill-press',
+  '--accent-soft', '--accent-soft-hover', '--accent-line', '--accent-selection', '--accent-ink', '--on-fill',
+  '--ctl', '--ctl-hover', '--ctl-border', '--scroll-thumb', '--ring',
+  '--success', '--success-soft', '--success-line', '--success-ink',
+  '--danger', '--danger-soft', '--danger-line', '--danger-ink',
+  '--warn', '--warn-soft', '--warn-line', '--warn-ink',
+  '--running-row', '--running-row-hover', '--agent-row', '--agent-row-hover', '--agent-row-pulse',
+  '--success-fill', '--success-fill-hover', '--danger-fill', '--danger-fill-hover',
+] as const;
+
 export function applyAppearance(prefs: AppearancePrefs, modeOverride?: ResolvedTheme): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
@@ -461,6 +482,17 @@ export function applyAppearance(prefs: AppearancePrefs, modeOverride?: ResolvedT
   const isDark = mode === 'dark';
   const strong = prefs.contrast === 'strong';
   const preset = getPresetById(mode, isDark ? prefs.darkPreset : prefs.lightPreset);
+  const style = root.style;
+  root.dataset.contrast = prefs.contrast;
+  root.dataset.preset = preset.id;
+
+  // Let tokens.css drive the exact original palette unless a preset, contrast, or seed override is active.
+  const defaultId = isDark ? DEFAULT_DARK_PRESET.id : DEFAULT_LIGHT_PRESET.id;
+  if (preset.id === defaultId && !strong && !hasCustomSeeds(prefs, mode)) {
+    for (const prop of MANAGED_CSS_VARS) style.removeProperty(prop);
+    return;
+  }
+
   const seeds = resolveSeeds(prefs, mode);
 
   const bg = seeds.background;
@@ -479,10 +511,6 @@ export function applyAppearance(prefs: AppearancePrefs, modeOverride?: ResolvedT
   const surfaceHover = rgba(fg, isDark ? (strong ? 0.095 : 0.06) : (strong ? 0.07 : 0.045));
   const surfaceActive = rgba(fg, isDark ? (strong ? 0.15 : 0.1) : (strong ? 0.11 : 0.08));
   const raised = isDark ? mixHex(baseSurface, fg, 0.055) : '#ffffff';
-
-  const style = root.style;
-  root.dataset.contrast = prefs.contrast;
-  root.dataset.preset = preset.id;
 
   style.setProperty('--bg', bg);
   style.setProperty('--sidebar', sidebar);
