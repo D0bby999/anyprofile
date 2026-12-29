@@ -81,10 +81,10 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 brew install --cask d0bby999/tap/anyprofile
 ```
 
-**Windows (x64, Microsoft-signed)** via [Microsoft Store](https://apps.microsoft.com/detail/9P6H445G5012) or `winget`:
+**Windows (x64, Microsoft-signed)** via [Microsoft Store](https://apps.microsoft.com/detail/9NLSM4CH46LS) or `winget`:
 
 ```powershell
-winget install 9P6H445G5012
+winget install 9NLSM4CH46LS
 ```
 
 Or download directly from [the website](https://anytools.world/en/anyprofile)
