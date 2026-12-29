@@ -157,6 +157,18 @@ pub(crate) async fn dispatch_tool(
     name: &str,
     args: &Value,
 ) -> Result<Vec<Value>, String> {
+    dispatch_tool_depth(st, name, args, 0).await
+}
+
+async fn dispatch_tool_depth(
+    st: &Arc<ServerState>,
+    name: &str,
+    args: &Value,
+    depth: u8,
+) -> Result<Vec<Value>, String> {
+    if depth >= 4 {
+        return Err("nested tool dispatch depth limit exceeded".into());
+    }
     match name {
         // --- Legacy meta-dispatcher & realtime/hivemind tools ---
         "anyprofile" => {
@@ -164,8 +176,11 @@ pub(crate) async fn dispatch_tool(
             if action.is_empty() {
                 return Err("action is required".into());
             }
+            if action == "anyprofile" {
+                return Err("recursive anyprofile dispatch is not allowed".into());
+            }
             let sub_args = args.get("args").cloned().unwrap_or_else(|| args.clone());
-            Box::pin(dispatch_tool(st, action, &sub_args)).await
+            Box::pin(dispatch_tool_depth(st, action, &sub_args, depth + 1)).await
         }
         "vm_execute_chunk" => {
             let id = resolve_device_id(st, str_arg(args, "device"))?;
@@ -194,12 +209,13 @@ pub(crate) async fn dispatch_tool(
                 match op {
                     "tap" => ctl.tap(i32_arg(&step, "x"), i32_arg(&step, "y")).await?,
                     "swipe" => {
+                        let dur = i32_arg(&step, "duration_ms").clamp(1, 60_000) as u32;
                         ctl.swipe(
                             i32_arg(&step, "x1"),
                             i32_arg(&step, "y1"),
                             i32_arg(&step, "x2"),
                             i32_arg(&step, "y2"),
-                            i32_arg(&step, "duration_ms") as u32,
+                            dur,
                         )
                         .await?
                     }
@@ -249,7 +265,7 @@ pub(crate) async fn dispatch_tool(
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let params = step.get("params").cloned().unwrap_or_else(|| step.clone());
-                let _ = Box::pin(dispatch_tool(st, op, &params)).await?;
+                let _ = Box::pin(dispatch_tool_depth(st, op, &params, depth + 1)).await?;
                 ran += 1;
             }
             json_result(&json!({"skill": flow.name, "stepsRun": ran}))
@@ -287,7 +303,7 @@ pub(crate) async fn dispatch_tool(
                 {
                     obj.insert("profile".into(), json!(profile));
                 }
-                let _ = Box::pin(dispatch_tool(st, op, &params)).await?;
+                let _ = Box::pin(dispatch_tool_depth(st, op, &params, depth + 1)).await?;
                 ran += 1;
             }
             json_result(&json!({"flow": flow.name, "stepsRun": ran}))
@@ -387,17 +403,32 @@ pub(crate) async fn dispatch_tool(
             json_result(&b.console_errors(str_arg(args, "tab")))
         }
         "request_human" => {
-            let id = str_arg(args, "profile")
+            let raw_id = str_arg(args, "profile")
                 .if_empty_then(|| str_arg(args, "device"))
                 .if_empty_then(|| str_arg(args, "apk"));
+            let (id, name) = if let Ok(pid) = st.svc.resolve_profile_id(raw_id) {
+                let pname = st
+                    .svc
+                    .store
+                    .get_profile(&pid)
+                    .map(|p| p.name)
+                    .unwrap_or_else(|_| pid.clone());
+                (pid, pname)
+            } else if let Ok(did) = resolve_device_id(st, raw_id) {
+                let dname = st
+                    .svc
+                    .store
+                    .get_mobile_device(&did)
+                    .map(|d| d.name)
+                    .unwrap_or_else(|_| did.clone());
+                (did, dname)
+            } else {
+                (raw_id.to_string(), raw_id.to_string())
+            };
             let reason = str_arg(args, "reason").to_string();
+            let url = str_arg(args, "url").to_string();
             let wait = args.get("wait").and_then(Value::as_bool).unwrap_or(true);
-            let rx = st.start_handoff(
-                id.to_string(),
-                id.to_string(),
-                reason.clone(),
-                String::new(),
-            );
+            let rx = st.start_handoff(id.clone(), name, reason.clone(), url);
             if !wait {
                 return text_result(format!("handoff requested for {id}: {reason}"));
             }
@@ -413,16 +444,22 @@ pub(crate) async fn dispatch_tool(
             }
         }
         "resume_from_human" => {
-            let id = str_arg(args, "profile")
+            let raw_id = str_arg(args, "profile")
                 .if_empty_then(|| str_arg(args, "device"))
                 .if_empty_then(|| str_arg(args, "apk"));
-            st.resolve_handoff(id, true);
+            let canon = st
+                .svc
+                .resolve_profile_id(raw_id)
+                .or_else(|_| resolve_device_id(st, raw_id))
+                .unwrap_or_else(|_| raw_id.to_string());
+            st.resolve_handoff(&canon, true);
             text_result("resumed")
         }
 
         // --- Mobile Devices & APKs ---
         "list_devices" => json_result(&st.svc.list_mobile_devices(&ProfileFilter::default())?),
         "open_device" => {
+            st.svc.require_pro()?;
             let id = resolve_device_id(st, str_arg(args, "device"))?;
             let run = st.svc.start_mobile_device(&id).await?;
             json_result(&run)
@@ -453,24 +490,22 @@ pub(crate) async fn dispatch_tool(
         }
         "device_long_press" => {
             let adb = device_adb(st, args)?;
+            let dur = i32_arg(args, "duration_ms").clamp(1, 60_000) as u32;
             Control::new(&adb)
-                .long_press(
-                    i32_arg(args, "x"),
-                    i32_arg(args, "y"),
-                    i32_arg(args, "duration_ms") as u32,
-                )
+                .long_press(i32_arg(args, "x"), i32_arg(args, "y"), dur)
                 .await?;
             text_result("long pressed")
         }
         "device_swipe" => {
             let adb = device_adb(st, args)?;
+            let dur = i32_arg(args, "duration_ms").clamp(1, 60_000) as u32;
             Control::new(&adb)
                 .swipe(
                     i32_arg(args, "x1"),
                     i32_arg(args, "y1"),
                     i32_arg(args, "x2"),
                     i32_arg(args, "y2"),
-                    i32_arg(args, "duration_ms") as u32,
+                    dur,
                 )
                 .await?;
             text_result("swiped")
@@ -525,6 +560,7 @@ pub(crate) async fn dispatch_tool(
         }
         "list_apks" => json_result(&st.svc.store.list_mobile_apks().map_err(|e| e.to_string())?),
         "open_apk" => {
+            st.svc.require_pro()?;
             st.svc
                 .launch_apk(str_arg(args, "package"), str_arg(args, "device"))
                 .await?;
@@ -537,11 +573,17 @@ pub(crate) async fn dispatch_tool(
         }
         "list_apk_accounts" => json_result(&st.svc.list_apk_accounts(str_arg(args, "package"))?),
         "apk_create_accounts" => {
+            st.svc.require_pro()?;
             let pkg = str_arg(args, "package");
             let base_name = str_arg(args, "name");
             let count = (i32_arg(args, "count").max(1)) as usize;
             let with_gms = args.get("with_gms").and_then(Value::as_bool).unwrap_or(true);
-            json_result(&st.svc.clone_apk_to_mobile(pkg, base_name, count, with_gms)?)
+            let mode = str_arg(args, "mode");
+            let auto_proxy = args
+                .get("auto_proxy")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            json_result(&st.svc.clone_apk_to_mobile(pkg, base_name, count, with_gms, mode, auto_proxy)?)
         }
         other => Err(format!("unknown tool: {other}")),
     }

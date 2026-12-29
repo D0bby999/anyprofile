@@ -15,7 +15,9 @@ tauri-build = { workspace = true }
 [dependencies]
 api-server = { path = "../../../crates/api-server" }
 browser-engine = { path = "../../../crates/browser-engine" }
+chrono = { workspace = true }
 core-service = { path = "../../../crates/core-service" }
+futures-util = { workspace = true }
 mobile-engine = { path = "../../../crates/mobile-engine" }
 native-bridge = { path = "../../../crates/native-bridge" }
 serde = { workspace = true }
@@ -28,6 +30,7 @@ tauri-plugin-opener = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+url = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

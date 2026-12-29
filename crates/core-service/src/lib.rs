@@ -43,17 +43,27 @@ mod tests {
             .list_profiles_page(ProfileFilter::default(), 20, 0)
             .unwrap();
         assert_eq!(page.total, 1);
-        assert_eq!(page.items[0].state, "stopped");
+        assert_eq!(page.rows[0].state, "stopped");
 
-        // Verify APK multi-account defaults (Phase 1+2 Lords Mobile: 480x854 @ 180 dpi, afk preset)
+        // Verify APK multi-account requires Pro at CoreService level, then creates 480x854 @ 180 dpi afk accounts.
         let mut apk = storage_core::store::MobileAPK {
             package: "com.igg.android.lordsmobile".into(),
             label: "Lords Mobile".into(),
             ..Default::default()
         };
         svc.store.upsert_mobile_apk(&mut apk).unwrap();
+        assert!(
+            svc.clone_apk_to_mobile("com.igg.android.lordsmobile", "LordsMobile", 2, true, "fresh", false)
+                .is_err()
+        );
+        svc.secrets
+            .set(crate::pro::PRO_VAULT, crate::pro::PRO_ACCOUNT_LICENSE, b"APRO-TEST-1234-5678")
+            .unwrap();
+        svc.store
+            .set_setting("pro_state", r#"{"state":"active"}"#)
+            .unwrap();
         let cloned = svc
-            .clone_apk_to_mobile("com.igg.android.lordsmobile", "LordsMobile", 2, true)
+            .clone_apk_to_mobile("com.igg.android.lordsmobile", "LordsMobile", 2, true, "fresh", false)
             .unwrap();
         assert_eq!(cloned.len(), 2);
         assert_eq!(cloned[0].screen_w, 480);
@@ -64,5 +74,255 @@ mod tests {
         let tok1 = svc.ensure_api_token().unwrap();
         assert!(tok1.starts_with("ap_"));
         assert_eq!(svc.ensure_api_token().unwrap(), tok1);
+    }
+
+    #[test]
+    fn dto_contracts_bulk_duplicate_proxy_and_purge_invariants() {
+        let tmp = tempdir().unwrap();
+        let dirs = Dirs::new(tmp.path());
+        dirs.ensure().unwrap();
+        let st = Arc::new(Store::open(dirs.db(), dirs.backups()).unwrap());
+        let sec = Arc::new(MemorySecretStore::new());
+        let svc = CoreService::new(st, sec, dirs.clone(), "2.0.3", None, None);
+
+        // Seed 3 checked proxies so BulkCreate / DuplicateProfile can assign distinct proxies.
+        for i in 1..=3 {
+            let mut px = storage_core::store::Proxy {
+                id: format!("px{i}"),
+                label: format!("Proxy {i}"),
+                scheme: "socks5".into(),
+                host: format!("10.0.0.{i}"),
+                port: 1080,
+                exit_ip: format!("198.51.100.{i}"),
+                country: "US".into(),
+                timezone: "America/New_York".into(),
+                checked_at: "2026-01-01T00:00:00Z".into(),
+                ..Default::default()
+            };
+            svc.store.create_proxy(&mut px).unwrap();
+            svc.store.save_proxy_check(&px).unwrap();
+            svc.secrets
+                .set(storage_core::secrets::SERVICE_PROXY, &px.id, b"keep-me-secret")
+                .unwrap();
+        }
+
+        // UpdateProxy omitting password MUST NOT wipe the stored password.
+        let meta: crate::ProxyMeta =
+            serde_json::from_value(serde_json::json!({"label": "Renamed 1", "note": "n", "expiresOn": ""}))
+                .unwrap();
+        svc.update_proxy("px1", &meta).unwrap();
+        assert_eq!(
+            svc.secrets
+                .get(storage_core::secrets::SERVICE_PROXY, "px1")
+                .unwrap(),
+            b"keep-me-secret"
+        );
+
+        // Defaults deserialize with "proxy" field (matches frontend api-types.ts).
+        let defs: crate::Defaults = serde_json::from_value(
+            serde_json::json!({"engine": "anybrowser", "site": "meta", "proxy": "auto", "onOpen": "start"}),
+        )
+        .unwrap();
+        svc.set_defaults(&defs).unwrap();
+        let defs_json = serde_json::to_value(svc.defaults()).unwrap();
+        assert_eq!(defs_json["proxy"], "auto");
+
+        // BulkCreate allocates distinct proxies and fresh seeds.
+        let bulk = svc
+            .create_profiles(&crate::BulkCreate {
+                engine: "anybrowser".into(),
+                base_name: "Shop".into(),
+                count: 2,
+                proxy: "auto".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(bulk.len(), 2);
+        assert_ne!(bulk[0].proxy_id, bulk[1].proxy_id);
+        assert_ne!(bulk[0].seed_hex, bulk[1].seed_hex);
+        assert_eq!(bulk[0].timezone, "America/New_York");
+
+        // DuplicateProfile allocates a distinct free proxy & fresh seed.
+        let dups = svc
+            .duplicate_profile_full(&crate::DuplicateInput {
+                source_id: bulk[0].id.clone(),
+                base_name: "Clone".into(),
+                count: 1,
+                proxy: "auto".into(),
+                engine: "anybrowser".into(),
+            })
+            .unwrap();
+        assert_eq!(dups.len(), 1);
+        assert_ne!(dups[0].proxy_id, bulk[0].proxy_id);
+        assert_ne!(dups[0].seed_hex, bulk[0].seed_hex);
+
+        // ProfilePage JSON has "rows", ProfileRow has "proxyExitIp"/"stateError"/"flags"/"position".
+        let page_json =
+            serde_json::to_value(svc.list_profiles_page(ProfileFilter::default(), 10, 0).unwrap())
+                .unwrap();
+        assert!(page_json["rows"].is_array());
+        assert!(
+            page_json["rows"][0]["proxyExitIp"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("198.51.100.")
+        );
+        assert!(page_json["rows"][0]["flags"].is_array());
+
+        // ProxyRow JSON has "assignable" and "expiry".
+        let proxies_json = serde_json::to_value(svc.list_proxies().unwrap()).unwrap();
+        assert_eq!(proxies_json[0]["assignable"], true);
+
+        // Active profile cannot be purged or deleted via delete_orphans.
+        std::fs::create_dir_all(dirs.profile(&bulk[0].id)).unwrap();
+        svc.delete_orphans(std::slice::from_ref(&bulk[0].id)).unwrap();
+        assert!(dirs.profile(&bulk[0].id).exists());
+        assert!(svc.purge_profile(&bulk[0].id).is_err());
+
+        // Trash then purge succeeds and cleans profile dir + account secrets.
+        svc.set_account_password(&bulk[0].id, "meta", "hunter2").unwrap();
+        svc.trash_profile(&bulk[0].id).unwrap();
+        svc.purge_profile(&bulk[0].id).unwrap();
+        assert!(!dirs.profile(&bulk[0].id).exists());
+
+        // TotpCode JSON uses "secondsLeft".
+        svc.set_totp(&bulk[1].id, "meta", "JBSWY3DPEHPK3PXP").unwrap();
+        let totp_json = serde_json::to_value(svc.totp_code(&bulk[1].id, "meta").unwrap()).unwrap();
+        assert!(totp_json["secondsLeft"].as_i64().unwrap() > 0);
+
+        // StorageInfo orphans are {id, bytes} objects.
+        std::fs::create_dir_all(dirs.profile("orphan-xyz")).unwrap();
+        std::fs::write(dirs.profile("orphan-xyz").join("a.bin"), vec![1u8; 64]).unwrap();
+        let storage_json = serde_json::to_value(svc.storage_info()).unwrap();
+        assert_eq!(storage_json["orphans"][0]["id"], "orphan-xyz");
+        assert!(storage_json["orphans"][0]["bytes"].as_i64().unwrap() >= 64);
+        assert!(storage_json["apkCacheBytes"].is_number());
+        assert!(storage_json["logsBytes"].is_number());
+        assert!(storage_json["mobileRuntimeBytes"].is_number());
+    }
+
+    #[test]
+    fn encrypted_apbackup1_roundtrip_and_apk_isolation() {
+        let tmp1 = tempdir().unwrap();
+        let dirs1 = Dirs::new(tmp1.path());
+        dirs1.ensure().unwrap();
+        let st1 = Arc::new(Store::open(dirs1.db(), dirs1.backups()).unwrap());
+        let sec1 = Arc::new(MemorySecretStore::new());
+        let svc1 = CoreService::new(st1, sec1, dirs1, "2.0.3", None, None);
+
+        let p = svc1
+            .create_profile(&NewProfile {
+                name: "VaultTest".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        svc1.set_account_password(&p.id, "github", "SuperSecretPass!99")
+            .unwrap();
+
+        let bak_path = tmp1.path().join("test.apbackup");
+        assert!(svc1.export_backup(&bak_path, "short").is_err());
+        let exp = svc1.export_backup(&bak_path, "StrongPassphrase123").unwrap();
+        assert_eq!(exp.profiles, 1);
+        assert_eq!(exp.accounts, 1);
+
+        // Ensure archive starts with APBACKUP1\n and does NOT contain plaintext password.
+        let raw = std::fs::read(&bak_path).unwrap();
+        assert!(raw.starts_with(b"APBACKUP1\n"));
+        assert!(!raw.windows(18).any(|w| w == b"SuperSecretPass!99"));
+
+        // Import into a brand-new instance: wrong password fails, right password restores profile + secret.
+        let tmp2 = tempdir().unwrap();
+        let dirs2 = Dirs::new(tmp2.path());
+        dirs2.ensure().unwrap();
+        let st2 = Arc::new(Store::open(dirs2.db(), dirs2.backups()).unwrap());
+        let sec2 = Arc::new(MemorySecretStore::new());
+        let svc2 = CoreService::new(st2, sec2, dirs2, "2.0.3", None, None);
+
+        assert!(svc2.import_backup(&bak_path, "WrongPassphrase999").is_err());
+        let imp = svc2.import_backup(&bak_path, "StrongPassphrase123").unwrap();
+        assert_eq!(imp.profiles, 1);
+        assert_eq!(
+            svc2.get_account_password(&p.id, "github").unwrap(),
+            "SuperSecretPass!99"
+        );
+
+        // APK Host isolation & package name shell-injection guard.
+        assert!(CoreService::validate_package_name("com.a;rm -rf /").is_err());
+        assert!(CoreService::validate_package_name("com.igg.android.lordsmobile").is_ok());
+        let mut apk = storage_core::store::MobileAPK {
+            package: "com.igg.android.lordsmobile".into(),
+            label: "Lords Mobile".into(),
+            ..Default::default()
+        };
+        svc2.store.upsert_mobile_apk(&mut apk).unwrap();
+        svc2.secrets
+            .set(crate::pro::PRO_VAULT, crate::pro::PRO_ACCOUNT_LICENSE, b"APRO-TEST-1234-5678")
+            .unwrap();
+        svc2.store
+            .set_setting("pro_state", r#"{"state":"active"}"#)
+            .unwrap();
+        let cloned = svc2
+            .clone_apk_to_mobile("com.igg.android.lordsmobile", "Lords", 2, true, "fresh", false)
+            .unwrap();
+        assert_eq!(cloned.len(), 2);
+        // Cloned APK accounts must NEVER be mistaken for the shared APK Host!
+        assert!(svc2.apk_host_device_id().is_none());
+        // Cloned APK accounts must NOT pollute ListMobileDevices, and MUST appear in ListAPKAccounts with "package".
+        assert!(svc2.list_mobile_devices(&ProfileFilter::default()).unwrap().is_empty());
+        let apk_accs_json =
+            serde_json::to_value(svc2.list_apk_accounts("com.igg.android.lordsmobile").unwrap())
+                .unwrap();
+        assert_eq!(apk_accs_json.as_array().unwrap().len(), 2);
+        assert_eq!(apk_accs_json[0]["package"], "com.igg.android.lordsmobile");
+    }
+
+    #[tokio::test]
+    async fn media_download_blocks_argument_injection() {
+        let tmp = tempdir().unwrap();
+        let dirs = Dirs::new(tmp.path());
+        dirs.ensure().unwrap();
+        let st = Arc::new(Store::open(dirs.db(), dirs.backups()).unwrap());
+        let sec = Arc::new(MemorySecretStore::new());
+        let svc = CoreService::new(st, sec, dirs, "2.0.3", None, None);
+
+        let err = svc
+            .download_media(&crate::MediaDownloadRequest {
+                url: "--exec id".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert!(err.contains("http"));
+
+        // Pro gate blocks Mobile/APK mutations when no Pro certificate is present.
+        assert!(svc.require_pro().is_err());
+
+        // Macro recorder converts pointer down/up into tap and swipe steps with coordinates & duration.
+        svc.start_macro_record("dev1", "Farm");
+        svc.record_macro_input(
+            "dev1",
+            &mobile_engine::types::ViewInputEvent {
+                kind: "touch".into(),
+                phase: "down".into(),
+                rx: 0.2,
+                ry: 0.3,
+                ..Default::default()
+            },
+        );
+        svc.record_macro_input(
+            "dev1",
+            &mobile_engine::types::ViewInputEvent {
+                kind: "touch".into(),
+                phase: "up".into(),
+                rx: 0.8,
+                ry: 0.3,
+                ..Default::default()
+            },
+        );
+        let script = svc.stop_macro_record().unwrap();
+        assert_eq!(script.steps.len(), 1);
+        assert_eq!(script.steps[0].kind, "swipe");
+        assert_eq!(script.steps[0].rx, Some(0.2));
+        assert_eq!(script.steps[0].rx2, Some(0.8));
     }
 }

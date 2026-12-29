@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -13,15 +12,17 @@ use browser_agent::hub::Hub;
 use browser_engine::engine::{AnyBrowserEngine, BrowserEngine};
 use browser_engine::launcher::{self, Launcher};
 use browser_engine::{bookmarks, cookies, extension, netproxy, site, snapshot};
+use futures_util::stream::{self, StreamExt};
 use mobile_engine::apk;
-use mobile_engine::avo::AvoDriver;
+use mobile_engine::avo::{AvoDriver, StartOptions};
 use mobile_engine::drivers::{PhysicalDriver, SyncCoordinator};
 use mobile_engine::realtime::RealtimeHub;
-use mobile_engine::types::Device;
+use mobile_engine::types::{Device, ViewBadge};
 use native_bridge::{disk, sys};
+use storage_core::error::StorageError;
 use storage_core::secrets::{
-    SERVICE_ACCOUNT_PASSWORD, SERVICE_API_TOKEN, SERVICE_PROXY, SERVICE_SNAPSHOT_KEY, SERVICE_TOTP,
-    SecretStore,
+    SERVICE_ACCOUNT_PASSWORD, SERVICE_API_TOKEN, SERVICE_COOKIE_KEY, SERVICE_PROXY,
+    SERVICE_SNAPSHOT_KEY, SERVICE_TOTP, SecretStore,
 };
 use storage_core::store::{
     Account, CustomSite, Extension, Folder, MobileAPK, MobileDevice, Profile, ProfileFilter, Proxy,
@@ -29,9 +30,11 @@ use storage_core::store::{
     SETTING_PROFILE_ORDER, Snapshot, Template,
 };
 use storage_core::{Dirs, Store, totp};
+use zeroize::Zeroize;
 
 use crate::dto::*;
 
+pub const APK_HOST_NOTES: &str = "__anyprofile_apk_runner__";
 pub const APK_ACCOUNT_SCREEN_W: i32 = 480;
 pub const APK_ACCOUNT_SCREEN_H: i32 = 854;
 pub const APK_ACCOUNT_DENSITY: i32 = 180;
@@ -45,7 +48,8 @@ pub struct RecordingMacroState {
     pub name: String,
     pub device_id: String,
     pub last_event_at: Instant,
-    pub steps: Vec<crate::ops::MacroStep>,
+    pub pending_down: Option<(Instant, f64, f64)>,
+    pub steps: Vec<MacroStep>,
 }
 
 pub struct CoreService {
@@ -162,6 +166,103 @@ impl CoreService {
         hex::encode(b)
     }
 
+    pub fn random_u64() -> u64 {
+        let mut b = [0u8; 8];
+        let _ = getrandom::getrandom(&mut b);
+        u64::from_le_bytes(b)
+    }
+
+    pub fn proxy_expiry_state(expires_on: &str) -> String {
+        let trimmed = expires_on.trim();
+        if trimmed.is_empty() {
+            return String::new();
+        }
+        let Ok(d) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") else {
+            return String::new();
+        };
+        let today = chrono::Utc::now().date_naive();
+        let days = (d - today).num_days();
+        if days < 0 {
+            "expired".into()
+        } else if days <= 7 {
+            "soon".into()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn country_locale(country: &str) -> (&'static str, &'static str) {
+        match country.to_ascii_uppercase().as_str() {
+            "VN" => ("vi-VN,vi,en-US,en", "vi-VN"),
+            "JP" => ("ja-JP,ja,en-US,en", "ja-JP"),
+            "KR" => ("ko-KR,ko,en-US,en", "ko-KR"),
+            "DE" => ("de-DE,de,en-US,en", "de-DE"),
+            "FR" => ("fr-FR,fr,en-US,en", "fr-FR"),
+            "GB" | "UK" => ("en-GB,en", "en-GB"),
+            "AU" => ("en-AU,en", "en-AU"),
+            "CA" => ("en-CA,en", "en-CA"),
+            "ES" => ("es-ES,es,en-US,en", "es-ES"),
+            "IT" => ("it-IT,it,en-US,en", "it-IT"),
+            "BR" => ("pt-BR,pt,en-US,en", "pt-BR"),
+            "SG" => ("en-SG,en", "en-SG"),
+            "TW" => ("zh-TW,zh,en-US,en", "zh-TW"),
+            "HK" => ("zh-HK,zh,en-US,en", "zh-HK"),
+            "TH" => ("th-TH,th,en-US,en", "th-TH"),
+            "ID" => ("id-ID,id,en-US,en", "id-ID"),
+            _ => ("en-US,en", "en-US"),
+        }
+    }
+
+    pub fn apply_proxy_network(p: &mut Profile, px: &Proxy) {
+        if !px.timezone.is_empty() {
+            p.timezone = px.timezone.clone();
+        }
+        if !px.country.is_empty() {
+            let (langs, ui) = Self::country_locale(&px.country);
+            p.languages = langs.into();
+            p.ui_locale = ui.into();
+        }
+        if px.lat.is_some() && px.lon.is_some() {
+            p.lat = px.lat;
+            p.lon = px.lon;
+        }
+    }
+
+    pub fn normalize_start_urls(raw: &str) -> Result<String, String> {
+        let mut out = Vec::new();
+        for line in raw.lines() {
+            let s = line.trim();
+            if s.is_empty() {
+                continue;
+            }
+            let u = url::Url::parse(s).map_err(|_| format!("invalid start URL: {s}"))?;
+            if u.scheme() != "http" && u.scheme() != "https" {
+                return Err(format!("start URL must use http or https: {s}"));
+            }
+            out.push(s.to_string());
+            if out.len() > 10 {
+                return Err("at most 10 start URLs are allowed".into());
+            }
+        }
+        Ok(out.join("\n"))
+    }
+
+    pub fn next_free_proxy(&self) -> Option<String> {
+        let rows = self.list_proxies().ok()?;
+        rows.into_iter()
+            .find(|r| r.assignable && r.used_by.is_empty())
+            .map(|r| r.proxy.id)
+    }
+
+    pub fn free_proxy_ids(&self) -> Vec<String> {
+        self.list_proxies()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|r| r.assignable && r.used_by.is_empty())
+            .map(|r| r.proxy.id)
+            .collect()
+    }
+
     // --- Profiles ---
 
     pub fn list_profiles(&self, filter: &ProfileFilter) -> Result<Vec<ProfileRow>, String> {
@@ -172,7 +273,7 @@ impl CoreService {
         let proxies: HashMap<String, Proxy> = self
             .store
             .list_proxies()
-            .unwrap_or_default()
+            .map_err(|e| e.to_string())?
             .into_iter()
             .map(|p| (p.id.clone(), p))
             .collect();
@@ -183,8 +284,18 @@ impl CoreService {
             .map(|i| (i.profile_id.clone(), i))
             .collect();
         let ids: Vec<String> = profiles.iter().map(|p| p.id.clone()).collect();
-        let exits = self.store.latest_exits(&ids).unwrap_or_default();
-        let checks_map = self.store.latest_checks(&ids).unwrap_or_default();
+        let exits = self.store.latest_exits(&ids).map_err(|e| e.to_string())?;
+        let checks_map = self.store.latest_checks(&ids).map_err(|e| e.to_string())?;
+        let order_map: HashMap<String, usize> = self
+            .store
+            .get_setting(SETTING_PROFILE_ORDER)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, id)| (id, i + 1))
+            .collect();
 
         let mut rows = Vec::with_capacity(profiles.len());
         for p in profiles {
@@ -193,13 +304,61 @@ impl CoreService {
             let pair = exits.get(&p.id);
             let last_exit_ip = pair.map(|x| x[0].exit_ip.clone()).unwrap_or_default();
             let prev_exit_ip = pair.map(|x| x[1].exit_ip.clone()).unwrap_or_default();
+            let last_exit_country = pair.map(|x| x[0].exit_country.clone()).unwrap_or_default();
+            let last_exit_at = pair.map(|x| x[0].started_at.clone()).unwrap_or_default();
             let ip_changed = !last_exit_ip.is_empty()
                 && !prev_exit_ip.is_empty()
                 && last_exit_ip != prev_exit_ip;
+            let last_exit = if !last_exit_ip.is_empty() || !last_exit_country.is_empty() {
+                Some(ExitSummary {
+                    ip: last_exit_ip.clone(),
+                    country: last_exit_country,
+                    at: last_exit_at,
+                })
+            } else {
+                None
+            };
+            let proxy_expiry = px
+                .map(|x| Self::proxy_expiry_state(&x.expires_on))
+                .unwrap_or_default();
+            let mut flags = Vec::new();
+            if let Some(x) = px {
+                if !x.failed_at.is_empty() {
+                    flags.push(Flag {
+                        id: "proxy_failed".into(),
+                        level: "danger".into(),
+                        params: HashMap::new(),
+                    });
+                }
+                if proxy_expiry == "expired" {
+                    flags.push(Flag {
+                        id: "proxy_expired".into(),
+                        level: "danger".into(),
+                        params: HashMap::new(),
+                    });
+                } else if proxy_expiry == "soon" {
+                    flags.push(Flag {
+                        id: "proxy_expiring".into(),
+                        level: "warn".into(),
+                        params: HashMap::new(),
+                    });
+                }
+            }
+            if ip_changed {
+                let mut params = HashMap::new();
+                params.insert("prev".into(), prev_exit_ip);
+                params.insert("now".into(), last_exit_ip);
+                flags.push(Flag {
+                    id: "ip_changed".into(),
+                    level: "warn".into(),
+                    params,
+                });
+            }
             let checks = checks_map
                 .get(&p.id)
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
+            let position = order_map.get(&p.id).copied().unwrap_or(0);
             rows.push(ProfileRow {
                 state: run
                     .map(|r| format!("{:?}", r.state).to_ascii_lowercase())
@@ -208,16 +367,16 @@ impl CoreService {
                     .and_then(|r| r.mode)
                     .map(|m| format!("{:?}", m).to_ascii_lowercase())
                     .unwrap_or_default(),
-                pid: run.map(|r| r.pid).unwrap_or(0),
+                state_error: run.map(|r| r.error.clone()).unwrap_or_default(),
                 cdp_port: run.map(|r| r.cdp_port).unwrap_or(0),
-                error: run.map(|r| r.error.clone()).unwrap_or_default(),
                 proxy_label: px.map(|x| x.label.clone()).unwrap_or_default(),
                 proxy_country: px.map(|x| x.country.clone()).unwrap_or_default(),
-                last_exit_ip,
-                last_exit_country: pair.map(|x| x[0].exit_country.clone()).unwrap_or_default(),
-                last_exit_error: pair.map(|x| x[0].exit_error.clone()).unwrap_or_default(),
-                ip_changed,
+                proxy_exit_ip: px.map(|x| x.exit_ip.clone()).unwrap_or_default(),
+                proxy_expiry,
+                last_exit,
+                flags,
                 checks,
+                position,
                 profile: p,
             });
         }
@@ -236,13 +395,8 @@ impl CoreService {
             .map_err(|e| e.to_string())?;
         filter.limit = limit;
         filter.offset = offset;
-        let items = self.list_profiles(&filter)?;
-        Ok(ProfilePage {
-            items,
-            total,
-            offset,
-            limit,
-        })
+        let rows = self.list_profiles(&filter)?;
+        Ok(ProfilePage { rows, total })
     }
 
     pub fn create_profile(&self, input: &NewProfile) -> Result<Profile, String> {
@@ -260,15 +414,27 @@ impl CoreService {
             .engines
             .iter()
             .find(|e| e.id() == eng_id)
-            .or_else(|| self.engines.first())
-            .ok_or("no browser engine registered")?;
-        let ident = eng.new_identity(0)?;
-        let eng_ver = eng
-            .releases()
-            .into_iter()
-            .next()
-            .map(|r| r.version)
-            .unwrap_or_default();
+            .ok_or_else(|| format!("unknown browser engine: {eng_id}"))?;
+        let ident = eng.new_identity(Self::random_u64())?;
+        let eng_status = eng.status("");
+        let eng_ver = if !eng_status.version.version.is_empty() {
+            eng_status.version.version
+        } else {
+            eng.releases()
+                .into_iter()
+                .next()
+                .map(|r| r.version)
+                .unwrap_or_default()
+        };
+        let start_url = Self::normalize_start_urls(&input.start_url)?;
+
+        let resolved_proxy_id = match input.proxy_id.trim() {
+            "auto" => self
+                .next_free_proxy()
+                .ok_or_else(|| "no free proxy available".to_string())?,
+            "none" | "" => String::new(),
+            other => other.to_string(),
+        };
 
         let mut p = Profile {
             id: Self::random_id(),
@@ -287,7 +453,7 @@ impl CoreService {
             },
             seed_hex: ident.seed_hex,
             platform: ident.platform,
-            proxy_id: input.proxy_id.clone(),
+            proxy_id: resolved_proxy_id.clone(),
             timezone: if input.timezone.is_empty() {
                 "UTC".into()
             } else {
@@ -304,12 +470,18 @@ impl CoreService {
                 input.ui_locale.clone()
             },
             sites: input.sites.clone(),
-            start_url: input.start_url.clone(),
+            start_url,
             notes: input.notes.clone(),
             tags: input.tags.clone(),
             folder_id: input.folder_id.clone(),
             ..Default::default()
         };
+        if !resolved_proxy_id.is_empty()
+            && input.timezone.is_empty()
+            && let Ok(px) = self.store.get_proxy(&resolved_proxy_id)
+        {
+            Self::apply_proxy_network(&mut p, &px);
+        }
         self.store
             .create_profile(&mut p)
             .map_err(|e| e.to_string())?;
@@ -317,13 +489,76 @@ impl CoreService {
         Ok(p)
     }
 
+    pub fn create_profiles(&self, input: &BulkCreate) -> Result<Vec<Profile>, String> {
+        let count = input.count;
+        if count == 0 || count > 100 {
+            return Err("count must be between 1 and 100".into());
+        }
+        let base = input.base_name.trim();
+        if base.is_empty() {
+            return Err("base name is required".into());
+        }
+        let free_proxies = if input.proxy.trim() == "auto" {
+            let ids = self.free_proxy_ids();
+            if ids.len() < count {
+                return Err(format!(
+                    "need {count} free proxies, only {} available",
+                    ids.len()
+                ));
+            }
+            ids
+        } else {
+            Vec::new()
+        };
+        let mut free_iter = free_proxies.into_iter();
+        let mut created = Vec::with_capacity(count);
+        for i in 0..count {
+            let proxy_id = match input.proxy.trim() {
+                "auto" => free_iter.next().unwrap_or_default(),
+                "none" | "" => String::new(),
+                other => other.to_string(),
+            };
+            let name = if count == 1 {
+                base.to_string()
+            } else {
+                format!("{base} {}", i + 1)
+            };
+            let p = self.create_profile(&NewProfile {
+                name,
+                engine: input.engine.clone(),
+                proxy_id,
+                sites: input.sites.clone(),
+                start_url: input.start_url.clone(),
+                notes: input.notes.clone(),
+                tags: input.tags.clone(),
+                ..Default::default()
+            })?;
+            created.push(p);
+        }
+        Ok(created)
+    }
+
     pub fn update_profile(&self, p: &Profile) -> Result<(), String> {
-        self.store.update_profile(p).map_err(|e| e.to_string())?;
+        let mut updated = p.clone();
+        updated.start_url = Self::normalize_start_urls(&updated.start_url)?;
+        if let Ok(cur) = self.store.get_profile(&updated.id)
+            && cur.proxy_id != updated.proxy_id
+            && !updated.proxy_id.is_empty()
+            && let Ok(px) = self.store.get_proxy(&updated.proxy_id)
+        {
+            Self::apply_proxy_network(&mut updated, &px);
+        }
+        self.store
+            .update_profile(&updated)
+            .map_err(|e| e.to_string())?;
         self.notify("profiles");
         Ok(())
     }
 
     pub fn trash_profile(&self, id: &str) -> Result<(), String> {
+        if self.launcher.is_running_or_starting(id) {
+            return Err("stop the running profile before moving it to Trash".into());
+        }
         self.store
             .soft_delete_profile(id)
             .map_err(|e| e.to_string())?;
@@ -343,11 +578,28 @@ impl CoreService {
         if self.launcher.is_running_or_starting(id) {
             return Err("stop the running profile before purging it".into());
         }
-        self.store.purge_profile(id).map_err(|e| e.to_string())?;
+        let prof = self.store.get_profile(id).map_err(|e| e.to_string())?;
+        if prof.deleted_at.is_empty() {
+            return Err("profile_not_trashed: move the profile to Trash before purging".into());
+        }
+        for acc in &prof.accounts {
+            if !acc.secret_key.is_empty() {
+                let _ = self.secrets.delete(SERVICE_ACCOUNT_PASSWORD, &acc.secret_key);
+                let _ = self.secrets.delete(SERVICE_TOTP, &acc.secret_key);
+            }
+        }
+        let _ = self.secrets.delete(SERVICE_COOKIE_KEY, id);
         let dir = self.dirs.profile(id);
         if dir.exists() {
-            let _ = fs::remove_dir_all(dir);
+            fs::remove_dir_all(&dir).map_err(|e| format!("remove profile dir: {e}"))?;
         }
+        let snap_dir = self.dirs.profile_snapshots(id);
+        if snap_dir.exists() {
+            let _ = fs::remove_dir_all(&snap_dir);
+        }
+        let log_file = self.dirs.logs().join(format!("browser-{id}.log"));
+        let _ = fs::remove_file(log_file);
+        self.store.purge_profile(id).map_err(|e| e.to_string())?;
         self.notify("profiles");
         Ok(())
     }
@@ -375,15 +627,24 @@ impl CoreService {
 
     // --- Proxies ---
 
+    pub fn proxy_to_row(&self, p: Proxy, usage: &HashMap<String, Vec<String>>) -> ProxyRow {
+        let used_by = usage.get(&p.id).cloned().unwrap_or_default();
+        let expiry = Self::proxy_expiry_state(&p.expires_on);
+        let assignable = p.failed_at.is_empty() && expiry != "expired";
+        ProxyRow {
+            proxy: p,
+            used_by,
+            expiry,
+            assignable,
+        }
+    }
+
     pub fn list_proxies(&self) -> Result<Vec<ProxyRow>, String> {
         let proxies = self.store.list_proxies().map_err(|e| e.to_string())?;
         let usage = self.store.proxy_usage().unwrap_or_default();
         Ok(proxies
             .into_iter()
-            .map(|p| {
-                let used_by = usage.get(&p.id).cloned().unwrap_or_default();
-                ProxyRow { proxy: p, used_by }
-            })
+            .map(|p| self.proxy_to_row(p, &usage))
             .collect())
     }
 
@@ -394,19 +655,11 @@ impl CoreService {
         if host.is_empty() || input.port <= 0 || input.port > 65535 {
             return Err("proxy host and port (1..65535) are required".into());
         }
-        if let Ok(existing) = self.store.list_proxies()
-            && let Some(dup) = existing.into_iter().find(|x| {
-                x.scheme == scheme
-                    && x.host.eq_ignore_ascii_case(&host)
-                    && x.port == input.port
-                    && x.username == input.username
-            })
+        let expires_on = input.expires_on.trim().to_string();
+        if !expires_on.is_empty()
+            && chrono::NaiveDate::parse_from_str(&expires_on, "%Y-%m-%d").is_err()
         {
-            return Ok(AddProxyResult {
-                proxy: dup,
-                duplicate: true,
-                check_error: String::new(),
-            });
+            return Err(format!("invalid expiresOn date: {expires_on}"));
         }
         let mut p = Proxy {
             id: Self::random_id(),
@@ -420,7 +673,7 @@ impl CoreService {
             port: input.port,
             username: input.username.clone(),
             note: input.note.clone(),
-            expires_on: input.expires_on.clone(),
+            expires_on,
             ..Default::default()
         };
         self.store
@@ -435,14 +688,17 @@ impl CoreService {
             return Err(format!("save proxy password: {e}"));
         }
         self.notify("proxies");
-        let (proxy, check_error) = match self.check_proxy(&p.id).await {
+        let (proxy, check_err) = match self.check_proxy(&p.id).await {
             Ok(checked) => (checked, String::new()),
-            Err(err) => (p, err),
+            Err(err) => (
+                self.store.get_proxy(&p.id).unwrap_or(p),
+                err,
+            ),
         };
+        let usage = self.store.proxy_usage().unwrap_or_default();
         Ok(AddProxyResult {
-            proxy,
-            duplicate: false,
-            check_error,
+            proxy: self.proxy_to_row(proxy, &usage),
+            check_err,
         })
     }
 
@@ -450,7 +706,7 @@ impl CoreService {
         let mut px = self.store.get_proxy(id).map_err(|e| e.to_string())?;
         let pass = match self.secrets.get(SERVICE_PROXY, id) {
             Ok(b) => String::from_utf8(b).map_err(|e| format!("invalid proxy password utf8: {e}"))?,
-            Err(storage_core::error::StorageError::SecretNotFound) => String::new(),
+            Err(StorageError::SecretNotFound) => String::new(),
             Err(e) => return Err(format!("read proxy password: {e}")),
         };
         let up = netproxy::Upstream {
@@ -484,27 +740,33 @@ impl CoreService {
         }
     }
 
-    pub fn import_proxies(&self, text: &str, label_prefix: &str) -> Result<ImportResult, String> {
+    pub async fn import_proxies(
+        &self,
+        text: &str,
+        expires_on: &str,
+    ) -> Result<ImportResult, String> {
+        let exp = expires_on.trim();
+        if !exp.is_empty() && chrono::NaiveDate::parse_from_str(exp, "%Y-%m-%d").is_err() {
+            return Err(format!("invalid expiresOn date: {exp}"));
+        }
         let parsed = netproxy::parse_list(text);
         let mut res = ImportResult::default();
+        let mut created: Vec<(String, String)> = Vec::new();
         for item in parsed {
             if !item.err.is_empty() {
-                res.errors.push(item);
+                res.failed.push(item);
                 continue;
             }
             let up = item.upstream;
             let mut p = Proxy {
                 id: Self::random_id(),
-                label: if label_prefix.is_empty() {
-                    format!("{}:{}", up.host, up.port)
-                } else {
-                    format!("{label_prefix} #{}", res.added + 1)
-                },
+                label: format!("{}:{}", up.host, up.port),
                 scheme: up.scheme,
                 host: up.host,
                 port: up.port as i32,
                 username: up.username,
                 note: item.note,
+                expires_on: exp.to_string(),
                 ..Default::default()
             };
             if self.store.create_proxy(&mut p).is_ok() {
@@ -517,19 +779,106 @@ impl CoreService {
                     return Err(format!("save proxy password: {e}"));
                 }
                 res.added += 1;
-                res.proxies.push(p);
-            } else {
-                res.skipped += 1;
+                created.push((p.id, p.label));
             }
         }
         self.notify("proxies");
+
+        // Check imported proxies concurrently (bounded to 8 in-flight probes).
+        let results: Vec<(String, Result<Proxy, String>)> = stream::iter(created)
+            .map(|(id, label)| async move { (label, self.check_proxy(&id).await) })
+            .buffer_unordered(8)
+            .collect()
+            .await;
+        for (label, r) in results {
+            if let Err(err) = r {
+                res.unreachable.push(label.clone());
+                let low = err.to_ascii_lowercase();
+                if low.contains("407") || low.contains("auth") || low.contains("rejected") {
+                    res.rejected.push(label);
+                }
+            }
+        }
         Ok(res)
     }
 
+    pub fn update_proxy(&self, id: &str, meta: &ProxyMeta) -> Result<(), String> {
+        let mut cur = self.store.get_proxy(id).map_err(|e| e.to_string())?;
+        cur.label = meta.label.clone();
+        cur.note = meta.note.clone();
+        let exp = meta.expires_on.trim();
+        if !exp.is_empty() && chrono::NaiveDate::parse_from_str(exp, "%Y-%m-%d").is_err() {
+            return Err(format!("invalid expiresOn date: {exp}"));
+        }
+        cur.expires_on = exp.to_string();
+        let mut conn_changed = false;
+        if let Some(ref s) = meta.scheme
+            && !s.is_empty()
+        {
+            cur.scheme = netproxy::normalize_scheme(s)
+                .ok_or_else(|| format!("unsupported scheme {s:?}"))?
+                .to_string();
+            conn_changed = true;
+        }
+        if let Some(ref h) = meta.host
+            && !h.trim().is_empty()
+        {
+            cur.host = h.trim().to_string();
+            conn_changed = true;
+        }
+        if let Some(port) = meta.port
+            && port > 0
+            && port <= 65535
+        {
+            cur.port = port;
+            conn_changed = true;
+        }
+        if let Some(ref u) = meta.username {
+            cur.username = u.clone();
+            conn_changed = true;
+        }
+        if conn_changed {
+            self.store
+                .update_proxy_connection(&cur, true)
+                .map_err(|e| e.to_string())?;
+        } else {
+            self.store
+                .update_proxy_meta(id, &cur.label, &cur.note, &cur.expires_on)
+                .map_err(|e| e.to_string())?;
+        }
+        // Only overwrite the stored password when a non-empty replacement was supplied.
+        if let Some(ref pw) = meta.password
+            && !pw.is_empty()
+        {
+            self.secrets
+                .set(SERVICE_PROXY, id, pw.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        self.notify("proxies");
+        Ok(())
+    }
+
     pub fn delete_proxy(&self, id: &str) -> Result<(), String> {
+        // Refuse deleting a proxy currently bound to a running browser profile or mobile VM.
+        for info in self.launcher.running_infos() {
+            if let Ok(p) = self.store.get_profile(&info.profile_id)
+                && p.proxy_id == id
+            {
+                return Err("proxy_in_use: stop running profiles using this proxy first".into());
+            }
+        }
+        for run in self.avo.running_devices() {
+            if let Ok(d) = self.store.get_mobile_device(&run.device_id)
+                && d.proxy_id == id
+            {
+                return Err("proxy_in_use: stop running mobile devices using this proxy first".into());
+            }
+        }
         self.store.delete_proxy(id).map_err(|e| e.to_string())?;
         let _ = self.secrets.delete(SERVICE_PROXY, id);
         self.notify("proxies");
+        self.notify("profiles");
+        self.notify("mobile");
         Ok(())
     }
 
@@ -617,9 +966,10 @@ impl CoreService {
             version: manifest.version,
             ..Default::default()
         };
-        self.store
-            .create_extension(&mut ext)
-            .map_err(|e| e.to_string())?;
+        if let Err(e) = self.store.create_extension(&mut ext) {
+            let _ = fs::remove_dir_all(&dst);
+            return Err(e.to_string());
+        }
         self.notify("extensions");
         Ok(ext)
     }
@@ -667,25 +1017,45 @@ impl CoreService {
             .store
             .account(profile_id, site_id)
             .map_err(|e| e.to_string())?;
-        let key = self
+        let mut key = self
             .secrets
             .get(SERVICE_TOTP, &acc.secret_key)
             .map_err(|e| e.to_string())?;
-        let (code, remaining) = totp::code(&key, chrono::Utc::now().timestamp());
-        Ok(TotpCode { code, remaining })
+        let (code, seconds_left) = totp::code(&key, chrono::Utc::now().timestamp());
+        key.zeroize();
+        Ok(TotpCode { code, seconds_left })
     }
 
     pub fn take_snapshot(&self, profile_id: &str, reason: &str) -> Result<Snapshot, String> {
-        let key = self.snapshot_key()?;
+        if self.launcher.is_running_or_starting(profile_id) {
+            return Err("snapshot_profile_running: close the profile before taking a snapshot".into());
+        }
+        let mut key = self.snapshot_key()?;
         let src = self.dirs.profile(profile_id);
+        if !src.exists() {
+            key.zeroize();
+            return Err("profile has no browser data yet".into());
+        }
         let snap_dir = self.dirs.profile_snapshots(profile_id);
         fs::create_dir_all(&snap_dir).map_err(|e| e.to_string())?;
-        let fname = format!("{}-{}.apsnap", chrono::Utc::now().format("%Y%m%d-%H%M%S"), Self::random_id());
+        let fname = format!(
+            "{}-{}.apsnap",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S"),
+            Self::random_id()
+        );
         let dst = snap_dir.join(&fname);
         let f = fs::File::create(&dst).map_err(|e| e.to_string())?;
-        let bytes = snapshot::write_dir(f, &src, &key, &|rel, _| {
+        let write_res = snapshot::write_dir(f, &src, &key, &|rel, _| {
             rel.contains("/Cache/") || rel.contains("/Code Cache/")
-        })? as i64;
+        });
+        key.zeroize();
+        let bytes = match write_res {
+            Ok(b) => b as i64,
+            Err(e) => {
+                let _ = fs::remove_file(&dst);
+                return Err(e);
+            }
+        };
         let mut snap = Snapshot {
             id: 0,
             profile_id: profile_id.to_string(),
@@ -694,9 +1064,25 @@ impl CoreService {
             bytes,
             file: fname,
         };
-        self.store
-            .add_snapshot(&mut snap)
-            .map_err(|e| e.to_string())?;
+        if let Err(e) = self.store.add_snapshot(&mut snap) {
+            let _ = fs::remove_file(&dst);
+            return Err(e.to_string());
+        }
+        let keep = self
+            .store
+            .get_setting("snapshots_keep")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(5);
+        if keep > 0
+            && let Ok(all) = self.store.snapshots(profile_id)
+            && all.len() > keep
+        {
+            for old in all.into_iter().skip(keep) {
+                let _ = fs::remove_file(snap_dir.join(&old.file));
+                let _ = self.store.delete_snapshot(old.id);
+            }
+        }
         self.notify("snapshots");
         Ok(snap)
     }
@@ -706,26 +1092,65 @@ impl CoreService {
             .store
             .get_snapshot(snap_id)
             .map_err(|e| e.to_string())?;
-        let key = self.snapshot_key()?;
+        if self.launcher.is_running_or_starting(&snap.profile_id) {
+            return Err("snapshot_profile_running: close the profile before restoring a snapshot".into());
+        }
+        let mut key = self.snapshot_key()?;
         let path = self.dirs.profile_snapshots(&snap.profile_id).join(&snap.file);
-        let raw = fs::read(&path).map_err(|e| e.to_string())?;
+        let file = fs::File::open(&path).map_err(|e| e.to_string())?;
         let dst = self.dirs.profile(&snap.profile_id);
-        fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
-        snapshot::restore_dir(Cursor::new(raw), &dst, &key)
+        let staging = self
+            .dirs
+            .profiles()
+            .join(format!(".restore-{}-{}", snap.profile_id, Self::random_id()));
+        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+        let res = snapshot::restore_dir(std::io::BufReader::new(file), &staging, &key);
+        key.zeroize();
+        let bytes = match res {
+            Ok(n) => n,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(e);
+            }
+        };
+        let backup_old = self
+            .dirs
+            .profiles()
+            .join(format!(".old-{}-{}", snap.profile_id, Self::random_id()));
+        if dst.exists() {
+            fs::rename(&dst, &backup_old).map_err(|e| {
+                let _ = fs::remove_dir_all(&staging);
+                format!("swap profile dir: {e}")
+            })?;
+        }
+        if let Err(e) = fs::rename(&staging, &dst) {
+            if backup_old.exists() {
+                let _ = fs::rename(&backup_old, &dst);
+            }
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("activate restored snapshot: {e}"));
+        }
+        if backup_old.exists() {
+            let _ = fs::remove_dir_all(&backup_old);
+        }
+        Ok(bytes)
     }
 
     fn snapshot_key(&self) -> Result<Vec<u8>, String> {
-        if let Ok(k) = self.secrets.get(SERVICE_SNAPSHOT_KEY, "app")
-            && k.len() == 32
-        {
-            return Ok(k);
+        // Only mint a fresh key on SecretNotFound; never overwrite an existing key on transient vault errors.
+        match self.secrets.get(SERVICE_SNAPSHOT_KEY, "app") {
+            Ok(k) if k.len() == 32 => Ok(k),
+            Ok(_) => Err("stored snapshot key is corrupted (wrong length)".into()),
+            Err(StorageError::SecretNotFound) => {
+                let mut key = vec![0u8; 32];
+                getrandom::getrandom(&mut key).map_err(|e| e.to_string())?;
+                self.secrets
+                    .set(SERVICE_SNAPSHOT_KEY, "app", &key)
+                    .map_err(|e| e.to_string())?;
+                Ok(key)
+            }
+            Err(e) => Err(format!("read snapshot key: {e}")),
         }
-        let mut key = vec![0u8; 32];
-        getrandom::getrandom(&mut key).map_err(|e| e.to_string())?;
-        self.secrets
-            .set(SERVICE_SNAPSHOT_KEY, "app", &key)
-            .map_err(|e| e.to_string())?;
-        Ok(key)
     }
 
     pub fn import_bookmarks(
@@ -734,6 +1159,9 @@ impl CoreService {
         folder: &str,
         html: &[u8],
     ) -> Result<usize, String> {
+        if self.launcher.is_running_or_starting(profile_id) {
+            return Err("close the profile before importing bookmarks".into());
+        }
         let (root, n) = bookmarks::parse(html)?;
         bookmarks::add_to_profile(&self.dirs.profile(profile_id), folder, &root)?;
         Ok(n)
@@ -746,23 +1174,43 @@ impl CoreService {
             imported: cs.len(),
             skipped,
             domains,
+            site_mismatch: String::new(),
         })
     }
 
     // --- Mobile & APK Multi-Account (with Phase 1+2 Lords Mobile Optimizations) ---
+
+    pub fn build_mobile_row(
+        &self,
+        d: MobileDevice,
+        running: &HashMap<String, mobile_engine::types::MobileRun>,
+    ) -> MobileRow {
+        let run = running.get(&d.id);
+        let play_protect = if d.play_protect_json.is_empty() {
+            None
+        } else {
+            serde_json::from_str::<PlayProtectInfo>(&d.play_protect_json).ok()
+        };
+        let landscape = self.avo.is_landscape(&d.id);
+        let afk_background = self.avo.is_afk_background(&d.id);
+        MobileRow {
+            state: run
+                .map(|r| r.state.clone())
+                .unwrap_or_else(|| "stopped".into()),
+            error: run.map(|r| r.error.clone()).unwrap_or_default(),
+            adb_port: run.map(|r| r.adb_port).unwrap_or(0),
+            landscape,
+            afk_background,
+            play_protect,
+            device: d,
+        }
+    }
 
     pub fn list_mobile_devices(&self, filter: &ProfileFilter) -> Result<Vec<MobileRow>, String> {
         let devices = self
             .store
             .list_mobile_devices(filter)
             .map_err(|e| e.to_string())?;
-        let proxies: HashMap<String, Proxy> = self
-            .store
-            .list_proxies()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|p| (p.id.clone(), p))
-            .collect();
         let running: HashMap<String, mobile_engine::types::MobileRun> = self
             .avo
             .running_devices()
@@ -772,26 +1220,25 @@ impl CoreService {
 
         Ok(devices
             .into_iter()
-            .map(|d| {
-                let run = running.get(&d.id);
-                let px = proxies.get(&d.proxy_id);
-                MobileRow {
-                    state: run
-                        .map(|r| r.state.clone())
-                        .unwrap_or_else(|| "stopped".into()),
-                    pid: run.map(|r| r.pid).unwrap_or(0),
-                    adb_port: run.map(|r| r.adb_port).unwrap_or(0),
-                    phase: run.map(|r| r.phase.clone()).unwrap_or_default(),
-                    error: run.map(|r| r.error.clone()).unwrap_or_default(),
-                    proxy_label: px.map(|x| x.label.clone()).unwrap_or_default(),
-                    proxy_country: px.map(|x| x.country.clone()).unwrap_or_default(),
-                    device: d,
-                }
-            })
+            .filter(|d| d.notes != APK_HOST_NOTES && d.apk_package.is_empty())
+            .map(|d| self.build_mobile_row(d, &running))
             .collect())
     }
 
     pub fn create_mobile_device(&self, input: &MobileInput) -> Result<MobileDevice, String> {
+        self.require_pro()?;
+        let preset = if input.preset.is_empty() {
+            "balanced".to_string()
+        } else {
+            input.preset.clone()
+        };
+        let with_gms = input.with_gms.unwrap_or(preset != "automation");
+        let identity_json = input
+            .identity_template
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(Self::build_identity_json)
+            .unwrap_or_default();
         let mut d = MobileDevice {
             id: Self::random_id(),
             name: if input.name.trim().is_empty() {
@@ -799,25 +1246,17 @@ impl CoreService {
             } else {
                 input.name.trim().to_string()
             },
-            driver: if input.driver.is_empty() {
-                "avo".into()
-            } else {
-                input.driver.clone()
-            },
+            driver: "avo".into(),
             platform: "android".into(),
             proxy_id: input.proxy_id.clone(),
             ram_mb: if input.ram_mb > 0 { input.ram_mb } else { 3072 },
             cpus: if input.cpus > 0 { input.cpus } else { 2 },
-            preset: if input.preset.is_empty() {
-                "balanced".into()
-            } else {
-                input.preset.clone()
-            },
+            preset,
             screen_w: if input.screen_w > 0 { input.screen_w } else { 780 },
             screen_h: if input.screen_h > 0 { input.screen_h } else { 1688 },
             density: if input.density > 0 { input.density } else { 320 },
-            with_gms: input.with_gms,
-            identity_json: input.identity_json.clone(),
+            with_gms,
+            identity_json,
             notes: input.notes.clone(),
             tags: input.tags.clone(),
             pinned: input.pinned,
@@ -828,6 +1267,21 @@ impl CoreService {
             .map_err(|e| e.to_string())?;
         self.notify("mobile");
         Ok(d)
+    }
+
+    pub fn build_identity_json(template: &str) -> String {
+        let t = template.trim();
+        if t.starts_with('{') {
+            return t.to_string();
+        }
+        let android_id = Self::random_id();
+        let serial = format!("AP{}", Self::random_id().to_ascii_uppercase());
+        serde_json::json!({
+            "template": t,
+            "android_id": android_id,
+            "serial": serial,
+        })
+        .to_string()
     }
 
     pub fn apk_account_profile(pkg: &str, name: &str, with_gms: bool) -> MobileDevice {
@@ -844,6 +1298,7 @@ impl CoreService {
             density: APK_ACCOUNT_DENSITY,
             with_gms,
             apk_package: pkg.to_string(),
+            identity_json: Self::build_identity_json("random"),
             ..Default::default()
         }
     }
@@ -854,18 +1309,50 @@ impl CoreService {
         base_name: &str,
         count: usize,
         with_gms: bool,
+        mode: &str,
+        auto_proxy: bool,
     ) -> Result<Vec<MobileDevice>, String> {
-        let mut created = Vec::with_capacity(count);
-        for i in 1..=count.max(1) {
-            let name = if count <= 1 {
+        self.require_pro()?;
+        Self::validate_package_name(pkg)?;
+        let n = count.clamp(1, 50);
+        let free_proxies = if auto_proxy {
+            self.free_proxy_ids()
+        } else {
+            Vec::new()
+        };
+        let host_id = if mode == "clone" {
+            let hid = self.apk_host_device_id();
+            if let Some(ref h) = hid
+                && self.avo.is_running_or_starting(h)
+            {
+                return Err("mobile_running: stop the APK host before cloning accounts".into());
+            }
+            hid
+        } else {
+            None
+        };
+        let mut created = Vec::with_capacity(n);
+        for i in 0..n {
+            let name = if n <= 1 {
                 base_name.to_string()
             } else {
-                format!("{base_name} #{i}")
+                format!("{base_name} #{}", i + 1)
             };
             let mut dev = Self::apk_account_profile(pkg, &name, with_gms);
+            if auto_proxy && i < free_proxies.len() {
+                dev.proxy_id = free_proxies[i].clone();
+            }
             self.store
                 .create_mobile_device(&mut dev)
                 .map_err(|e| e.to_string())?;
+            if let Some(ref hid) = host_id {
+                if let Err(e) = self.avo.clone_instance(hid, &dev.id) {
+                    let _ = self.store.purge_mobile_device(&dev.id);
+                    return Err(format!("clone APK host disk: {e}"));
+                }
+                let marker = self.dirs.mobile_device(&dev.id).join("inst/.reset_google_ids");
+                let _ = fs::write(marker, b"1");
+            }
             created.push(dev);
         }
         self.notify("mobile");
@@ -873,32 +1360,77 @@ impl CoreService {
         Ok(created)
     }
 
+    pub fn validate_package_name(pkg: &str) -> Result<(), String> {
+        let p = pkg.trim();
+        if p.is_empty()
+            || p.len() > 128
+            || !p.contains('.')
+            || !p
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+        {
+            return Err(format!("invalid Android package name: {pkg:?}"));
+        }
+        Ok(())
+    }
+
     pub fn list_apk_accounts(&self, pkg: &str) -> Result<Vec<ApkAccountRow>, String> {
-        let rows = self.list_mobile_devices(&ProfileFilter::default())?;
-        Ok(rows
+        let devices = self
+            .store
+            .list_mobile_devices(&ProfileFilter::default())
+            .map_err(|e| e.to_string())?;
+        let running: HashMap<String, mobile_engine::types::MobileRun> = self
+            .avo
+            .running_devices()
             .into_iter()
-            .filter(|r| !r.device.apk_package.is_empty() && (pkg.is_empty() || r.device.apk_package == pkg))
-            .map(|r| ApkAccountRow {
-                apk_package: r.device.apk_package.clone(),
-                device: r.device,
-                state: r.state,
-                pid: r.pid,
-                adb_port: r.adb_port,
-                proxy_label: r.proxy_label,
-                proxy_country: r.proxy_country,
+            .map(|r| (r.device_id.clone(), r))
+            .collect();
+        Ok(devices
+            .into_iter()
+            .filter(|d| {
+                d.notes != APK_HOST_NOTES
+                    && !d.apk_package.is_empty()
+                    && (pkg.is_empty() || d.apk_package == pkg)
+            })
+            .map(|d| {
+                let package = d.apk_package.clone();
+                let row = self.build_mobile_row(d, &running);
+                ApkAccountRow { row, package }
             })
             .collect())
     }
 
     pub async fn start_mobile_device(&self, id: &str) -> Result<MobileStart, String> {
+        self.require_pro()?;
         let dev_rec = self
             .store
             .get_mobile_device(id)
             .map_err(|e| e.to_string())?;
         let upstream = self.resolve_mobile_upstream(&dev_rec.proxy_id)?;
+        let mut opts = StartOptions::default();
+        if !dev_rec.proxy_id.is_empty()
+            && let Ok(px) = self.store.get_proxy(&dev_rec.proxy_id)
+        {
+            opts.timezone = px.timezone.clone();
+            opts.country = px.country.clone();
+            if !px.country.is_empty() {
+                opts.locale = Self::country_locale(&px.country).1.to_string();
+            }
+            opts.lat = px.lat;
+            opts.lon = px.lon;
+            opts.badge = Some(ViewBadge {
+                country: px.country.clone(),
+                label: px.label.clone(),
+                status: if px.failed_at.is_empty() {
+                    "ok".into()
+                } else {
+                    "error".into()
+                },
+            });
+        }
 
         let dev = Device::from(&dev_rec);
-        let run = self.avo.start(&dev, upstream).await?;
+        let run = self.avo.start_with_options(&dev, upstream, opts).await?;
         let _ = self.store.mark_mobile_opened(id);
         let _ = self.store.put_mobile_launch(&storage_core::store::MobileLaunch {
             device_id: dev_rec.id.clone(),
@@ -909,33 +1441,50 @@ impl CoreService {
             started_at: String::new(),
         });
 
-        // Apply Play Store background restriction for BOTH APK and AFK Mobile VMs while keeping GMS intact.
-        if (!dev_rec.apk_package.is_empty() || dev_rec.preset == "afk")
+        // Post-boot Google ID reset if cloned with reset_google_ids=true, plus Play Store bloat trim.
+        let reset_marker = self.dirs.mobile_device(id).join("inst/.reset_google_ids");
+        let needs_reset = reset_marker.exists();
+        let trim_bloat = !dev_rec.apk_package.is_empty() || dev_rec.preset == "afk";
+        if (needs_reset || trim_bloat)
             && let Some(adb) = self.avo.adb_for(id)
         {
             tokio::spawn(async move {
                 if adb.wait_boot(Duration::from_secs(90)).await.is_ok() {
-                    let _ = adb
-                        .shell(
-                            "cmd appops set com.android.vending RUN_IN_BACKGROUND ignore; \
-                             cmd appops set com.android.vending RUN_ANY_IN_BACKGROUND ignore; \
-                             am set-inactive com.android.vending true; \
-                             am force-stop com.android.vending; \
-                             device_config put activity_manager max_cached_processes 4",
-                            Duration::from_secs(15),
-                        )
-                        .await;
+                    if needs_reset {
+                        let _ = adb
+                            .shell(
+                                "pm clear com.google.android.gms; pm clear com.google.android.gsf; \
+                                 pm clear com.android.vending; \
+                                 settings put secure android_id $(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \\n')",
+                                Duration::from_secs(20),
+                            )
+                            .await;
+                        let _ = fs::remove_file(&reset_marker);
+                    }
+                    if trim_bloat {
+                        let _ = adb
+                            .shell(
+                                "cmd appops set com.android.vending RUN_IN_BACKGROUND ignore; \
+                                 cmd appops set com.android.vending RUN_ANY_IN_BACKGROUND ignore; \
+                                 am set-inactive com.android.vending true; \
+                                 am force-stop com.android.vending; \
+                                 device_config put activity_manager max_cached_processes 4",
+                                Duration::from_secs(15),
+                            )
+                            .await;
+                    }
                 }
             });
         }
 
         self.notify("mobile");
-        Ok(MobileStart {
-            device_id: run.device_id,
-            pid: run.pid,
-            adb_port: run.adb_port,
-            state: run.state,
-        })
+        let avail_mb = sys::host_memory().map(|m| m.avail_bytes >> 20).unwrap_or(8192);
+        let warning = if avail_mb < 2048 {
+            "ram_tight".to_string()
+        } else {
+            String::new()
+        };
+        Ok(MobileStart { warning })
     }
 
     pub async fn stop_mobile_device(&self, id: &str) -> Result<(), String> {
@@ -945,17 +1494,53 @@ impl CoreService {
         Ok(())
     }
 
-    pub fn inspect_apk(&self, path: &Path) -> Result<apk::InspectResult, String> {
-        apk::inspect_file(path)
+    pub fn inspect_apk(&self, path: &Path) -> Result<ApkInspect, String> {
+        let res = apk::inspect_file(path)?;
+        let size_bytes = fs::metadata(path).map(|m| m.len() as i64).unwrap_or(0);
+        let host_abi = if cfg!(target_arch = "aarch64") {
+            "arm64-v8a"
+        } else {
+            "x86_64"
+        };
+        let abi_compatible = res.abis.is_empty() || res.abis.iter().any(|a| a == host_abi);
+        let abi_warning = if abi_compatible {
+            String::new()
+        } else {
+            format!("APK ABIs ({}) do not match host ({host_abi})", res.abis.join(", "))
+        };
+        Ok(ApkInspect {
+            file_path: path.to_string_lossy().into_owned(),
+            size_bytes,
+            package: res.package,
+            label: res.label,
+            version_name: res.version_name,
+            version_code: res.version_code as i64,
+            min_sdk: res.min_sdk,
+            target_sdk: res.target_sdk,
+            launch_activity: res.launch_activity,
+            orientation: res.orientation,
+            abis: res.abis,
+            is_split_bundle: res.is_split_bundle,
+            icon_data: res.icon_data_url,
+            abi_compatible,
+            abi_warning,
+        })
     }
 
     pub fn add_apk(&self, input: &ApkInput) -> Result<MobileAPK, String> {
+        self.require_pro()?;
         let info = apk::inspect_file(Path::new(&input.file_path))?;
         if info.package.is_empty() {
             return Err("APK manifest has no package name".into());
         }
+        Self::validate_package_name(&info.package)?;
+        let identity_json = if input.identity_template.trim().is_empty() {
+            String::new()
+        } else {
+            Self::build_identity_json(&input.identity_template)
+        };
         let mut rec = MobileAPK {
-            package: info.package,
+            package: info.package.clone(),
             label: if input.label.trim().is_empty() {
                 info.label
             } else {
@@ -974,34 +1559,121 @@ impl CoreService {
             icon_data: info.icon_data_url,
             device_id: input.device_id.clone(),
             proxy_id: input.proxy_id.clone(),
+            identity_json,
             notes: input.notes.clone(),
             ..Default::default()
         };
         self.store
             .upsert_mobile_apk(&mut rec)
             .map_err(|e| e.to_string())?;
+        if input.create_shortcut
+            && let Ok(path) = self.create_apk_shortcut(&rec.package)
+        {
+            rec.shortcut_path = path;
+            let _ = self.store.upsert_mobile_apk(&mut rec);
+        }
         self.notify("apk");
         Ok(rec)
     }
 
     pub fn mobile_availability(&self) -> MobileAvailability {
+        let pro = self.pro_status().active;
+        let device_count = self
+            .store
+            .list_mobile_devices(&ProfileFilter::default())
+            .map(|v| {
+                v.into_iter()
+                    .filter(|d| d.notes != APK_HOST_NOTES && d.apk_package.is_empty())
+                    .count()
+            })
+            .unwrap_or(0);
         match self.avo.runtime() {
-            Some(rt) => MobileAvailability {
-                supported: true,
-                driver: "avo".into(),
-                runtime_ready: true,
-                image_ready: rt.image_dir.is_dir(),
-                engine_version: rt.engine_version,
-                reason: String::new(),
-            },
-            None => MobileAvailability {
-                supported: cfg!(any(target_os = "macos", target_os = "windows")),
-                driver: "avo".into(),
-                runtime_ready: false,
-                image_ready: false,
-                engine_version: String::new(),
-                reason: "AnyMobile runtime is not installed".into(),
-            },
+            Some(rt) => {
+                let image_ready = rt.image_dir.is_dir();
+                let ready = image_ready;
+                let install = InstallStatus {
+                    runtime: Component {
+                        engine: "avo".into(),
+                        installed: rt.engine_version.clone(),
+                        latest: rt.engine_version.clone(),
+                    },
+                    image: Component {
+                        engine: "avo-image".into(),
+                        installed: if image_ready {
+                            rt.image_version.clone()
+                        } else {
+                            String::new()
+                        },
+                        latest: rt.image_version.clone(),
+                    },
+                    can_update: false,
+                };
+                let choice = MobileEngineChoice {
+                    driver: "avo".into(),
+                    kind: "builtin".into(),
+                    default: true,
+                    ready,
+                    device_count,
+                    reason: if ready { String::new() } else { "image_missing".into() },
+                    message: if ready {
+                        String::new()
+                    } else {
+                        "Android system image not installed".into()
+                    },
+                    install: Some(install.clone()),
+                };
+                MobileAvailability {
+                    install: Some(install.clone()),
+                    engines: vec![install],
+                    choices: vec![choice],
+                    supported: true,
+                    driver: "avo".into(),
+                    pro,
+                    ready,
+                    reason: if ready { String::new() } else { "image_missing".into() },
+                    message: if ready {
+                        String::new()
+                    } else {
+                        "Android system image not installed".into()
+                    },
+                }
+            }
+            None => {
+                let supported = cfg!(any(target_os = "macos", target_os = "windows"));
+                let install = InstallStatus {
+                    runtime: Component {
+                        engine: "avo".into(),
+                        installed: String::new(),
+                        latest: String::new(),
+                    },
+                    image: Component {
+                        engine: "avo-image".into(),
+                        installed: String::new(),
+                        latest: String::new(),
+                    },
+                    can_update: false,
+                };
+                MobileAvailability {
+                    install: Some(install.clone()),
+                    engines: vec![install],
+                    choices: vec![MobileEngineChoice {
+                        driver: "avo".into(),
+                        kind: "builtin".into(),
+                        default: true,
+                        ready: false,
+                        device_count,
+                        reason: "runtime_missing".into(),
+                        message: "AnyMobile runtime is not installed".into(),
+                        install: None,
+                    }],
+                    supported,
+                    driver: "avo".into(),
+                    pro,
+                    ready: false,
+                    reason: "runtime_missing".into(),
+                    message: "AnyMobile runtime is not installed".into(),
+                }
+            }
         }
     }
 
@@ -1076,20 +1748,45 @@ impl CoreService {
                 .store
                 .get_setting("default_site")
                 .unwrap_or_default(),
-            proxy_id: self
+            proxy: self
                 .store
                 .get_setting("default_proxy")
-                .unwrap_or_default(),
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "auto".into()),
             on_open: self
                 .store
                 .get_setting(SETTING_ON_OPEN)
                 .ok()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "fresh".into()),
+                .unwrap_or_else(|| "start".into()),
         }
     }
 
     pub fn set_defaults(&self, d: &Defaults) -> Result<(), String> {
+        let proxy = match d.proxy.as_str() {
+            "auto" | "none" | "" => {
+                if d.proxy.is_empty() {
+                    "auto"
+                } else {
+                    d.proxy.as_str()
+                }
+            }
+            other => return Err(format!("invalid default proxy mode: {other}")),
+        };
+        let on_open = match d.on_open.as_str() {
+            "start" | "restore" | "fresh" | "" => {
+                if d.on_open.is_empty() {
+                    "start"
+                } else {
+                    d.on_open.as_str()
+                }
+            }
+            other => return Err(format!("invalid onOpen mode: {other}")),
+        };
+        if !d.engine.is_empty() && !self.engines.iter().any(|e| e.id() == d.engine) {
+            return Err(format!("unknown browser engine: {}", d.engine));
+        }
         self.store
             .set_setting("default_engine", &d.engine)
             .map_err(|e| e.to_string())?;
@@ -1097,10 +1794,10 @@ impl CoreService {
             .set_setting("default_site", &d.site)
             .map_err(|e| e.to_string())?;
         self.store
-            .set_setting("default_proxy", &d.proxy_id)
+            .set_setting("default_proxy", proxy)
             .map_err(|e| e.to_string())?;
         self.store
-            .set_setting(SETTING_ON_OPEN, &d.on_open)
+            .set_setting(SETTING_ON_OPEN, on_open)
             .map_err(|e| e.to_string())?;
         self.notify("settings");
         Ok(())
@@ -1171,19 +1868,8 @@ impl CoreService {
         Ok(tok)
     }
 
-    pub fn storage_info(&self) -> StorageInfo {
+    pub fn orphan_ids(&self) -> Vec<String> {
         let profiles_dir = self.dirs.profiles();
-        let engines_dir = self.dirs.engines();
-        let mobile_dir = self.dirs.mobile();
-        let uploads_dir = self.dirs.uploads();
-
-        let profiles_bytes = disk::unique_dir_size(&[profiles_dir.as_path()]);
-        let engines_bytes = disk::unique_dir_size(&[engines_dir.as_path()]);
-        let mobile_bytes = disk::unique_dir_size(&[mobile_dir.as_path()]);
-        let snapshots_bytes = self.store.snapshot_bytes().unwrap_or(0);
-        let uploads_bytes = disk::unique_dir_size(&[uploads_dir.as_path()]);
-        let free_bytes = sys::free_bytes(&self.dirs.root).unwrap_or(0);
-
         let known: HashSet<String> = self
             .store
             .list_profiles(&ProfileFilter::default())
@@ -1199,37 +1885,67 @@ impl CoreService {
             )
             .map(|p| p.id)
             .collect();
-        let mut orphans = Vec::new();
+        let mut out = Vec::new();
         if let Ok(ents) = fs::read_dir(&profiles_dir) {
             for e in ents.flatten() {
                 if let Some(name) = e.file_name().to_str()
+                    && !name.starts_with('.')
                     && !known.contains(name)
                 {
-                    orphans.push(name.to_string());
+                    out.push(name.to_string());
                 }
             }
         }
-        let mut cache_bytes = 0i64;
-        if let Ok(ents) = fs::read_dir(&profiles_dir) {
-            for e in ents.flatten() {
-                let p = e.path();
-                for sub in ["Default/Cache", "Default/Code Cache", "Default/GPUCache", "ShaderCache"] {
-                    let target = p.join(sub);
-                    if target.exists() {
-                        cache_bytes += disk::unique_dir_size(&[target.as_path()]);
-                    }
-                }
-            }
-        }
+        out.sort();
+        out
+    }
+
+    pub fn storage_info(&self) -> StorageInfo {
+        let profiles_dir = self.dirs.profiles();
+        let engines_dir = self.dirs.engines();
+        let mobile_devices_dir = self.dirs.mobile_devices();
+        let mobile_runtime_dir = self.dirs.mobile_runtime();
+        let apk_cache_dir = self.dirs.mobile().join("apks");
+        let uploads_dir = self.dirs.uploads();
+        let logs_dir = self.dirs.logs();
+
+        let profiles_bytes = disk::unique_dir_size(&[profiles_dir.as_path()]);
+        let engines_bytes = disk::unique_dir_size(&[engines_dir.as_path()]);
+        let mobile_bytes = disk::unique_dir_size(&[mobile_devices_dir.as_path()]);
+        let mobile_runtime_bytes = disk::unique_dir_size(&[mobile_runtime_dir.as_path()]);
+        let apk_cache_bytes = disk::unique_dir_size(&[apk_cache_dir.as_path()]);
+        let snapshots_bytes = self.store.snapshot_bytes().unwrap_or(0);
+        let uploads_bytes = disk::unique_dir_size(&[uploads_dir.as_path()]);
+        let logs_bytes = disk::unique_dir_size(&[logs_dir.as_path()]);
+
+        let orphans: Vec<Orphan> = self
+            .orphan_ids()
+            .into_iter()
+            .map(|id| {
+                let p = profiles_dir.join(&id);
+                let bytes = disk::unique_dir_size(&[p.as_path()]);
+                Orphan { id, bytes }
+            })
+            .collect();
+
+        let total_bytes = profiles_bytes
+            + snapshots_bytes
+            + mobile_bytes
+            + mobile_runtime_bytes
+            + engines_bytes
+            + apk_cache_bytes
+            + uploads_bytes
+            + logs_bytes;
         StorageInfo {
-            total_bytes: profiles_bytes + engines_bytes + mobile_bytes + snapshots_bytes + uploads_bytes,
             profiles_bytes,
-            engines_bytes,
-            mobile_bytes,
             snapshots_bytes,
-            cache_bytes,
+            mobile_bytes,
+            mobile_runtime_bytes,
+            engines_bytes,
+            apk_cache_bytes,
             uploads_bytes,
-            free_bytes,
+            logs_bytes,
+            total_bytes,
             orphans,
         }
     }
@@ -1245,15 +1961,45 @@ impl CoreService {
             .collect()
     }
 
+    pub fn semver_newer(candidate: &str, current: &str) -> bool {
+        let parse = |s: &str| -> Option<(u64, u64, u64)> {
+            let clean = s.trim().trim_start_matches('v').split('-').next()?;
+            let mut it = clean.split('.');
+            let major = it.next()?.parse().ok()?;
+            let minor = it.next().unwrap_or("0").parse().ok()?;
+            let patch = it.next().unwrap_or("0").parse().ok()?;
+            Some((major, minor, patch))
+        };
+        match (parse(candidate), parse(current)) {
+            (Some(c), Some(cur)) => c > cur,
+            _ => false,
+        }
+    }
+
     pub fn update_status(&self) -> UpdateStatus {
+        let latest = self
+            .store
+            .get_setting("update_latest")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.version.clone());
+        let date = self.store.get_setting("update_date").unwrap_or_default();
+        let notes = self.store.get_setting("update_notes").unwrap_or_default();
+        let checked_at = self
+            .store
+            .get_setting("update_checked_at")
+            .unwrap_or_default();
+        let ready = self.store.get_setting("update_ready").unwrap_or_default() == "1";
+        let available = Self::semver_newer(&latest, &self.version);
         UpdateStatus {
             current: self.version.clone(),
-            latest: self.version.clone(),
-            available: false,
+            latest,
+            date,
+            notes,
+            available,
+            checked_at,
             auto: self.store.get_setting("update_auto").unwrap_or_default() != "0",
-            notes: String::new(),
-            checked_at: String::new(),
-            error: String::new(),
+            ready,
         }
     }
 
@@ -1266,10 +2012,30 @@ impl CoreService {
     }
 
     pub fn set_profile_order(&self, ids: &[String]) -> Result<(), String> {
-        let raw = serde_json::to_string(ids).map_err(|e| e.to_string())?;
+        const MAX_ORDER: usize = 100_000;
+        let existing: HashSet<String> = self
+            .store
+            .list_profiles(&ProfileFilter::default())
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        let mut seen = HashSet::new();
+        let mut clean = Vec::with_capacity(ids.len().min(MAX_ORDER));
+        for id in ids {
+            if clean.len() >= MAX_ORDER {
+                break;
+            }
+            if existing.contains(id) && seen.insert(id.clone()) {
+                clean.push(id.clone());
+            }
+        }
+        let raw = serde_json::to_string(&clean).map_err(|e| e.to_string())?;
         self.store
             .set_setting(SETTING_PROFILE_ORDER, &raw)
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.notify("profiles");
+        Ok(())
     }
 
     pub fn diagnostics(&self) -> String {

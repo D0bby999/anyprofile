@@ -1,87 +1,121 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Extended CoreService operations: accounts, cookies, backups, storage cleanup,
+//! Extended CoreService operations: accounts, cookies, encrypted backups, storage cleanup,
 //! APK host/store/launch, Mobile AFK/sync/macros/PlayProtect, Media, Pro, and Updater.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Write;
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use browser_engine::cookies;
+use browser_engine::{cookies, netproxy, snapshot};
+use futures_util::StreamExt;
+use futures_util::future::join_all;
 use mobile_engine::apk;
+use mobile_engine::drivers::SyncJitter;
 use mobile_engine::types::{Device, ViewInputEvent};
 use native_bridge::{disk, fs_cow};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use storage_core::error::StorageError;
-use storage_core::secrets::{SERVICE_ACCOUNT_PASSWORD, SERVICE_PROXY, SERVICE_TOTP};
+use storage_core::secrets::{
+    SERVICE_ACCOUNT_PASSWORD, SERVICE_COOKIE_KEY, SERVICE_PROXY, SERVICE_TOTP,
+};
 use storage_core::store::{MobileAPK, MobileDevice, Profile, ProfileFilter};
+use zeroize::Zeroize;
 
 use crate::CoreService;
 use crate::dto::*;
-use crate::pro;
-use crate::service::{APK_ACCOUNT_CPUS, APK_ACCOUNT_RAM_MB};
+use crate::pro::{self, PRO_ACCOUNT_CERT, PRO_ACCOUNT_DEVICE, PRO_ACCOUNT_LICENSE, PRO_VAULT};
+use crate::service::{APK_ACCOUNT_CPUS, APK_ACCOUNT_RAM_MB, APK_HOST_NOTES};
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MacroStep {
-    pub kind: String,
-    pub delay_ms: u64,
-    #[serde(default)]
-    pub rx: f64,
-    #[serde(default)]
-    pub ry: f64,
-    #[serde(default)]
-    pub dy: f64,
-    #[serde(default)]
-    pub code: i32,
-    #[serde(default)]
-    pub down: bool,
-    #[serde(default)]
-    pub text: String,
+const BACKUP_MAGIC: &[u8] = b"APBACKUP1\n";
+const BACKUP_TIME: u32 = 3;
+const BACKUP_MEM_KIB: u32 = 64 * 1024;
+const BACKUP_THREADS: u8 = 4;
+const MIN_BACKUP_PASS_CHARS: usize = 8;
+const MAX_COOKIE_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const PLAY_PROTECT_REG_URL: &str = "https://www.google.com/android/uncertified/";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct BackupSecretEntry {
+    service: String,
+    account: String,
+    value: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MacroScript {
-    pub id: String,
-    pub name: String,
-    pub device_id: String,
-    pub created_at: String,
-    #[serde(default)]
-    pub steps: Vec<MacroStep>,
+#[derive(Debug, Serialize, Deserialize)]
+struct BackupManifest {
+    format: i32,
+    created: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BulkMobileResult {
-    pub ok: usize,
-    pub failed: usize,
-    #[serde(default)]
-    pub errors: HashMap<String, String>,
+fn derive_backup_key(password: &str, salt: &[u8], t: u32, m_kib: u32, p: u8) -> Result<Vec<u8>, String> {
+    let params = Params::new(m_kib, t, p as u32, Some(32)).map_err(|e| e.to_string())?;
+    let a2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+    let mut key = vec![0u8; 32];
+    a2.hash_password_into(password.as_bytes(), salt, &mut key)
+        .map_err(|e| format!("argon2 key derivation failed: {e}"))?;
+    Ok(key)
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompactDiskResult {
-    pub before_bytes: i64,
-    pub after_bytes: i64,
-    pub freed_bytes: i64,
+fn is_safe_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BackupResult {
-    pub path: String,
-    pub profiles: usize,
-    pub proxies: usize,
-    pub bytes: u64,
+fn write_file_atomic_0600(dst: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = dst.with_extension(format!("tmp-{}", CoreService::random_id()));
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+        }
+        f.write_all(data).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp, dst).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+fn find_binary(name: &str, managed_dir: Option<&Path>) -> Option<(PathBuf, bool)> {
+    if let Some(dir) = managed_dir {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some((candidate, true));
+        }
+    }
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        let p = Path::new(dir).join(name);
+        if p.is_file() {
+            return Some((p, false));
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for entry in std::env::split_paths(&path_var) {
+            let p = entry.join(name);
+            if p.is_file() {
+                return Some((p, false));
+            }
+        }
+    }
+    None
 }
 
 impl CoreService {
@@ -104,9 +138,13 @@ impl CoreService {
             .store
             .account(profile_id, site_id)
             .map_err(|e| e.to_string())?;
-        let _ = self
+        if let Err(e) = self
             .secrets
-            .delete(SERVICE_ACCOUNT_PASSWORD, &acc.secret_key);
+            .delete(SERVICE_ACCOUNT_PASSWORD, &acc.secret_key)
+            && !matches!(e, StorageError::SecretNotFound)
+        {
+            return Err(format!("delete account password: {e}"));
+        }
         acc.has_password = false;
         self.store
             .save_account(profile_id, &acc)
@@ -120,7 +158,11 @@ impl CoreService {
             .store
             .account(profile_id, site_id)
             .map_err(|e| e.to_string())?;
-        let _ = self.secrets.delete(SERVICE_TOTP, &acc.secret_key);
+        if let Err(e) = self.secrets.delete(SERVICE_TOTP, &acc.secret_key)
+            && !matches!(e, StorageError::SecretNotFound)
+        {
+            return Err(format!("delete TOTP secret: {e}"));
+        }
         acc.has_totp = false;
         self.store
             .save_account(profile_id, &acc)
@@ -147,7 +189,6 @@ impl CoreService {
         let conn = self.launcher.pipe(profile_id).ok_or_else(|| {
             "open this profile first to export live browser cookies".to_string()
         })?;
-        // Browser-level CDP pipe supports Storage.getCookies directly on session "".
         let resp = match conn
             .call("", "Storage.getCookies", Some(json!({})), Duration::from_secs(15))
             .await
@@ -158,23 +199,38 @@ impl CoreService {
                 .await
                 .map_err(|e| format!("CDP cookies export: {e}"))?,
         };
-        let list = resp
+        let mut list = resp
             .get("cookies")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        for c in &mut list {
+            if let Some(obj) = c.as_object_mut()
+                && let Some(exp) = obj.get("expires").and_then(Value::as_f64)
+                && exp < 0.0
+            {
+                obj.insert("expires".into(), json!(0));
+            }
+        }
         let body = serde_json::to_vec_pretty(&list).map_err(|e| e.to_string())?;
-        fs::write(dst, body).map_err(|e| e.to_string())?;
+        write_file_atomic_0600(dst, &body)?;
         Ok(list.len())
     }
 
     pub async fn import_cookies_file(&self, profile_id: &str, src: &Path) -> Result<CookieImport, String> {
+        let meta = fs::metadata(src).map_err(|e| e.to_string())?;
+        if meta.len() > MAX_COOKIE_FILE_BYTES {
+            return Err("cookie file exceeds 5 MB limit".into());
+        }
         let raw = fs::read(src).map_err(|e| e.to_string())?;
         let (cs, skipped) = cookies::parse(&raw)?;
         let domains = cookies::top_domains(&cs, 5);
+        let site_mismatch = self.detect_cookie_site_mismatch(profile_id, &domains);
+
         let conn = self.launcher.pipe(profile_id).ok_or_else(|| {
             "open this profile first to import cookies into the browser".to_string()
         })?;
+
         let cdp_cookies: Vec<Value> = cs
             .iter()
             .map(|c| {
@@ -182,7 +238,10 @@ impl CoreService {
                 m.insert("name".into(), json!(c.name));
                 m.insert("value".into(), json!(c.value));
                 m.insert("domain".into(), json!(c.domain));
-                m.insert("path".into(), json!(if c.path.is_empty() { "/" } else { &c.path }));
+                m.insert(
+                    "path".into(),
+                    json!(if c.path.is_empty() { "/" } else { &c.path }),
+                );
                 m.insert("secure".into(), json!(c.secure));
                 m.insert("httpOnly".into(), json!(c.http_only));
                 if c.expires > 0.0 {
@@ -194,22 +253,59 @@ impl CoreService {
                 Value::Object(m)
             })
             .collect();
-        let params = json!({"cookies": cdp_cookies});
-        if conn
-            .call("", "Storage.setCookies", Some(params.clone()), Duration::from_secs(15))
-            .await
-            .is_err()
-        {
-            conn.call("", "Network.setCookies", Some(params), Duration::from_secs(15))
+
+        // Batch 200 cookies per CDP call to stay well under WebSocket frame limits.
+        for chunk in cdp_cookies.chunks(200) {
+            let params = json!({"cookies": chunk});
+            if conn
+                .call("", "Storage.setCookies", Some(params.clone()), Duration::from_secs(15))
                 .await
-                .map_err(|e| format!("CDP cookies import: {e}"))?;
+                .is_err()
+            {
+                conn.call("", "Network.setCookies", Some(params), Duration::from_secs(15))
+                    .await
+                    .map_err(|e| format!("CDP cookies import: {e}"))?;
+            }
         }
         self.notify("profiles");
         Ok(CookieImport {
             imported: cs.len(),
             skipped,
             domains,
+            site_mismatch,
         })
+    }
+
+    fn detect_cookie_site_mismatch(&self, profile_id: &str, domains: &[String]) -> String {
+        let Ok(prof) = self.store.get_profile(profile_id) else {
+            return String::new();
+        };
+        if prof.sites.is_empty() || domains.is_empty() {
+            return String::new();
+        }
+        let Ok(all_sites) = self.sites() else {
+            return String::new();
+        };
+        let expected: Vec<String> = all_sites
+            .into_iter()
+            .filter(|s| prof.sites.contains(&s.id))
+            .flat_map(|s| s.domains)
+            .collect();
+        if expected.is_empty() {
+            return String::new();
+        }
+        let any_match = domains.iter().any(|d| {
+            let dl = d.trim_start_matches('.').to_ascii_lowercase();
+            expected.iter().any(|e| {
+                let el = e.trim_start_matches('.').to_ascii_lowercase();
+                dl == el || dl.ends_with(&format!(".{el}"))
+            })
+        });
+        if any_match {
+            String::new()
+        } else {
+            domains.first().cloned().unwrap_or_default()
+        }
     }
 
     pub async fn match_exit(&self, profile_id: &str) -> Result<(), String> {
@@ -221,20 +317,7 @@ impl CoreService {
             return Err("profile has no proxy assigned".into());
         }
         let px = self.check_proxy(&prof.proxy_id).await?;
-        if !px.timezone.is_empty() {
-            prof.timezone = px.timezone;
-        }
-        if !px.country.is_empty() {
-            let lang = match px.country.to_ascii_uppercase().as_str() {
-                "VN" => "vi-VN,vi,en-US,en",
-                "JP" => "ja-JP,ja,en-US,en",
-                "DE" => "de-DE,de,en-US,en",
-                "GB" => "en-GB,en",
-                "FR" => "fr-FR,fr,en-US,en",
-                _ => "en-US,en",
-            };
-            prof.languages = lang.into();
-        }
+        Self::apply_proxy_network(&mut prof, &px);
         self.store
             .update_profile(&prof)
             .map_err(|e| e.to_string())?;
@@ -247,35 +330,69 @@ impl CoreService {
             .store
             .get_profile(&inp.source_id)
             .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        let n = inp.count.max(1);
-        for i in 0..n {
-            let name = if !inp.name.is_empty() && n == 1 {
-                inp.name.clone()
+        let count = inp.count.max(1);
+        if count > 100 {
+            return Err("count must be between 1 and 100".into());
+        }
+        let proxy_mode = if inp.proxy.trim().is_empty() {
+            "auto"
+        } else {
+            inp.proxy.trim()
+        };
+        let free_proxies = if proxy_mode == "auto" {
+            let ids = self.free_proxy_ids();
+            if ids.len() < count {
+                return Err(format!(
+                    "need {count} free proxies, only {} available",
+                    ids.len()
+                ));
+            }
+            ids
+        } else {
+            Vec::new()
+        };
+
+        let engine = if inp.engine.trim().is_empty() {
+            src.engine.clone()
+        } else {
+            inp.engine.trim().to_string()
+        };
+        let base = if inp.base_name.trim().is_empty() {
+            src.name.clone()
+        } else {
+            inp.base_name.trim().to_string()
+        };
+
+        let mut free_iter = free_proxies.into_iter();
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let name = if count == 1 && !inp.base_name.trim().is_empty() {
+                base.clone()
             } else {
-                format!("{} (copy {})", src.name, i + 1)
+                format!("{base} {}", i + 1)
             };
+            let proxy_id = match proxy_mode {
+                "auto" => free_iter.next().unwrap_or_default(),
+                "none" => String::new(),
+                other => other.to_string(),
+            };
+            // Always mint a fresh persona_id & random seed (never duplicate fingerprint across accounts).
             let created = self.create_profile(&NewProfile {
                 name,
-                engine: src.engine.clone(),
-                proxy_id: src.proxy_id.clone(),
-                timezone: src.timezone.clone(),
-                languages: src.languages.clone(),
-                ui_locale: src.ui_locale.clone(),
+                engine: engine.clone(),
+                proxy_id,
+                timezone: String::new(),
+                languages: String::new(),
+                ui_locale: String::new(),
                 sites: src.sites.clone(),
                 start_url: src.start_url.clone(),
                 notes: src.notes.clone(),
                 tags: src.tags.clone(),
                 folder_id: src.folder_id.clone(),
-                persona_id: src.persona_id.clone(),
+                persona_id: String::new(),
             })?;
             for ext_id in &src.extensions {
                 let _ = self.store.set_profile_extension(&created.id, ext_id, true);
-            }
-            if inp.copy_data {
-                let src_dir = self.dirs.profile(&src.id);
-                let dst_dir = self.dirs.profile(&created.id);
-                let _ = fs_cow::clone_dir(&src_dir, &dst_dir);
             }
             out.push(created);
         }
@@ -283,7 +400,7 @@ impl CoreService {
         Ok(out)
     }
 
-    // --- Storage Cleanup, Snapshots, Backups, Updates ---
+    // --- Storage Cleanup, Snapshots, Encrypted Backups, Updates ---
 
     pub fn delete_snapshot_and_file(&self, snap_id: i64) -> Result<(), String> {
         if let Ok(snap) = self.store.get_snapshot(snap_id) {
@@ -298,17 +415,22 @@ impl CoreService {
     }
 
     pub fn delete_all_snapshots(&self) -> Result<(), String> {
-        let profiles = self
-            .store
-            .list_profiles(&ProfileFilter::default())
-            .unwrap_or_default();
-        for p in profiles {
-            for s in self.store.snapshots(&p.id).unwrap_or_default() {
-                let _ = fs::remove_file(self.dirs.profile_snapshots(&p.id).join(&s.file));
-                let _ = self.store.delete_snapshot(s.id);
+        for trashed in [false, true] {
+            let profiles = self
+                .store
+                .list_profiles(&ProfileFilter {
+                    trashed,
+                    ..Default::default()
+                })
+                .unwrap_or_default();
+            for p in profiles {
+                for s in self.store.snapshots(&p.id).unwrap_or_default() {
+                    let _ = fs::remove_file(self.dirs.profile_snapshots(&p.id).join(&s.file));
+                    let _ = self.store.delete_snapshot(s.id);
+                }
             }
         }
-        let snaps_root = self.dirs.root.join("snapshots");
+        let snaps_root = self.dirs.snapshots();
         if snaps_root.exists() {
             let _ = fs::remove_dir_all(&snaps_root);
             let _ = fs::create_dir_all(&snaps_root);
@@ -318,11 +440,36 @@ impl CoreService {
     }
 
     pub fn clear_cache(&self) -> Result<i64, String> {
+        let running: HashSet<String> = self
+            .launcher
+            .running_infos()
+            .into_iter()
+            .map(|i| i.profile_id)
+            .collect();
+        let cache_subs = [
+            "Default/Cache",
+            "Default/Code Cache",
+            "Default/GPUCache",
+            "Default/Service Worker/CacheStorage",
+            "Default/Service Worker/ScriptCache",
+            "Default/DawnGraphiteCache",
+            "Default/DawnWebGPUCache",
+            "Default/Blob Storage",
+            "ShaderCache",
+            "GrShaderCache",
+            "GraphiteDawnCache",
+            "Crashpad",
+        ];
         let mut freed = 0i64;
         if let Ok(entries) = fs::read_dir(self.dirs.profiles()) {
             for e in entries.flatten() {
+                if let Some(id) = e.file_name().to_str()
+                    && running.contains(id)
+                {
+                    continue;
+                }
                 let p = e.path();
-                for sub in ["Default/Cache", "Default/Code Cache", "Default/GPUCache", "ShaderCache"] {
+                for sub in cache_subs {
                     let target = p.join(sub);
                     if target.exists() {
                         freed += disk::unique_dir_size(&[target.as_path()]);
@@ -331,7 +478,22 @@ impl CoreService {
                 }
             }
         }
-        self.notify("storage");
+        // Prune logs older than 7 days.
+        if let Ok(entries) = fs::read_dir(self.dirs.logs()) {
+            let cutoff = std::time::SystemTime::now()
+                .checked_sub(Duration::from_secs(7 * 86400))
+                .unwrap_or(std::time::UNIX_EPOCH);
+            for e in entries.flatten() {
+                if let Ok(meta) = e.metadata()
+                    && meta.is_file()
+                    && meta.modified().is_ok_and(|m| m < cutoff)
+                {
+                    freed += meta.len() as i64;
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+        self.notify("settings");
         Ok(freed)
     }
 
@@ -342,144 +504,336 @@ impl CoreService {
             let _ = fs::remove_dir_all(&dir);
         }
         let _ = fs::create_dir_all(&dir);
-        self.notify("storage");
+        self.notify("settings");
         Ok(freed)
     }
 
     pub fn delete_orphans(&self, names: &[String]) -> Result<(), String> {
+        let verified_orphans: HashSet<String> = self.orphan_ids().into_iter().collect();
+        let running: HashSet<String> = self
+            .launcher
+            .running_infos()
+            .into_iter()
+            .map(|i| i.profile_id)
+            .collect();
         let root = self.dirs.profiles();
         for name in names {
-            if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            if !verified_orphans.contains(name) || running.contains(name) {
                 continue;
             }
             let target = root.join(name);
             if target.exists() {
                 fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
             }
+            let _ = self.secrets.delete(SERVICE_COOKIE_KEY, name);
+            let snap_dir = self.dirs.profile_snapshots(name);
+            if snap_dir.exists() {
+                let _ = fs::remove_dir_all(&snap_dir);
+            }
         }
-        self.notify("storage");
+        self.notify("settings");
         Ok(())
     }
 
-    pub fn export_backup(&self, dst: &Path) -> Result<BackupResult, String> {
-        // Flush WAL frames into the main DB file before archiving so backup is self-contained.
+    pub fn export_backup(&self, dst: &Path, password: &str) -> Result<BackupResult, String> {
+        if password.chars().count() < MIN_BACKUP_PASS_CHARS {
+            return Err(format!(
+                "backup_password_short: the password needs at least {MIN_BACKUP_PASS_CHARS} characters"
+            ));
+        }
+        let running = self.launcher.running_infos();
+        if !running.is_empty() {
+            return Err(format!(
+                "backup_profiles_open: close the {} open profiles first",
+                running.len()
+            ));
+        }
         self.store.checkpoint_wal().map_err(|e| e.to_string())?;
 
-        let file = fs::File::create(dst).map_err(|e| e.to_string())?;
-        let mut zip = zip::ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated);
-
-        let db_bytes = fs::read(self.dirs.db()).map_err(|e| e.to_string())?;
-        zip.start_file("anyprofile.db", opts)
-            .map_err(|e| e.to_string())?;
-        zip.write_all(&db_bytes).map_err(|e| e.to_string())?;
-
-        // Export portable vault entries (proxy passwords, account passwords, TOTP keys) so restore works across machines.
-        let mut secret_entries: Vec<Value> = Vec::new();
-        for px in self.store.list_proxies().unwrap_or_default() {
-            if let Ok(raw) = self.secrets.get(SERVICE_PROXY, &px.id) {
-                secret_entries.push(json!({
-                    "service": SERVICE_PROXY,
-                    "account": px.id,
-                    "data": B64.encode(raw),
-                }));
-            }
+        let mut profiles = Vec::new();
+        for trashed in [false, true] {
+            let mut batch = self
+                .store
+                .list_profiles(&ProfileFilter {
+                    trashed,
+                    ..Default::default()
+                })
+                .map_err(|e| e.to_string())?;
+            profiles.append(&mut batch);
         }
-        for prof in self
-            .store
-            .list_profiles(&ProfileFilter::default())
-            .unwrap_or_default()
-        {
-            for site_id in &prof.sites {
-                if let Ok(acc) = self.store.account(&prof.id, site_id) {
-                    if acc.has_password
-                        && let Ok(raw) = self.secrets.get(SERVICE_ACCOUNT_PASSWORD, &acc.secret_key)
-                    {
-                        secret_entries.push(json!({
-                            "service": SERVICE_ACCOUNT_PASSWORD,
-                            "account": acc.secret_key,
-                            "data": B64.encode(raw),
-                        }));
-                    }
-                    if acc.has_totp
-                        && let Ok(raw) = self.secrets.get(SERVICE_TOTP, &acc.secret_key)
-                    {
-                        secret_entries.push(json!({
-                            "service": SERVICE_TOTP,
-                            "account": acc.secret_key,
-                            "data": B64.encode(raw),
-                        }));
-                    }
+        let proxies = self.store.list_proxies().map_err(|e| e.to_string())?;
+        let exts = self.store.list_extensions().map_err(|e| e.to_string())?;
+
+        let mut sec_entries: Vec<BackupSecretEntry> = Vec::new();
+        let mut add_secret = |service: &str, account: &str| -> Result<(), String> {
+            match self.secrets.get(service, account) {
+                Ok(v) => {
+                    sec_entries.push(BackupSecretEntry {
+                        service: service.to_string(),
+                        account: account.to_string(),
+                        value: v,
+                    });
+                    Ok(())
+                }
+                Err(StorageError::SecretNotFound) => Ok(()),
+                Err(e) => Err(format!("read {service}: {e}")),
+            }
+        };
+
+        for px in &proxies {
+            add_secret(SERVICE_PROXY, &px.id)?;
+        }
+        let mut account_count = 0usize;
+        for prof in &profiles {
+            add_secret(SERVICE_COOKIE_KEY, &prof.id)?;
+            for acc in &prof.accounts {
+                account_count += 1;
+                if acc.has_password {
+                    add_secret(SERVICE_ACCOUNT_PASSWORD, &acc.secret_key)?;
+                }
+                if acc.has_totp {
+                    add_secret(SERVICE_TOTP, &acc.secret_key)?;
                 }
             }
         }
-        let sec_json = serde_json::to_vec(&secret_entries).map_err(|e| e.to_string())?;
-        zip.start_file("secrets-portable.json", opts)
-            .map_err(|e| e.to_string())?;
-        zip.write_all(&sec_json).map_err(|e| e.to_string())?;
-        zip.finish().map_err(|e| e.to_string())?;
+        for acct in [PRO_ACCOUNT_LICENSE, PRO_ACCOUNT_CERT, PRO_ACCOUNT_DEVICE] {
+            add_secret(PRO_VAULT, acct)?;
+        }
 
-        let bytes = fs::metadata(dst).map(|m| m.len()).unwrap_or(0);
-        let profiles = self.store.profile_count().unwrap_or(0) as usize;
-        let proxies = self.store.list_proxies().map(|v| v.len()).unwrap_or(0);
+        let mut sec_json = serde_json::to_vec(&sec_entries).map_err(|e| e.to_string())?;
+        for s in &mut sec_entries {
+            s.value.zeroize();
+        }
+        let db_bytes = fs::read(self.dirs.db()).map_err(|e| e.to_string())?;
+
+        let mut salt = [0u8; 16];
+        getrandom::getrandom(&mut salt).map_err(|e| e.to_string())?;
+        let mut key = derive_backup_key(password, &salt, BACKUP_TIME, BACKUP_MEM_KIB, BACKUP_THREADS)?;
+
+        let tmp = dst.with_extension(format!("tmp-{}", Self::random_id()));
+        let write_res = (|| -> Result<u64, String> {
+            let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = f.set_permissions(fs::Permissions::from_mode(0o600));
+            }
+            let mut head = Vec::with_capacity(BACKUP_MAGIC.len() + 16 + 9);
+            head.extend_from_slice(BACKUP_MAGIC);
+            head.extend_from_slice(&salt);
+            head.extend_from_slice(&BACKUP_TIME.to_be_bytes());
+            head.extend_from_slice(&BACKUP_MEM_KIB.to_be_bytes());
+            head.push(BACKUP_THREADS);
+            f.write_all(&head).map_err(|e| e.to_string())?;
+
+            let mut ar = snapshot::Archive::new(f, &key)?;
+            let manifest = serde_json::to_vec(&BackupManifest {
+                format: 1,
+                created: chrono::Utc::now().to_rfc3339(),
+            })
+            .map_err(|e| e.to_string())?;
+            ar.add_file("manifest.json", &manifest)?;
+            ar.add_file("anyprofile.db", &db_bytes)?;
+            ar.add_file("secrets.json", &sec_json)?;
+
+            for p in &profiles {
+                let dir = self.dirs.profile(&p.id);
+                if dir.exists() {
+                    ar.add_dir(&dir, &format!("profiles/{}", p.id), &|rel, _| {
+                        rel.contains("/Cache/") || rel.contains("/Code Cache/") || rel.contains("/GPUCache/")
+                    })?;
+                }
+            }
+            if self.dirs.extensions().exists() {
+                ar.add_dir(&self.dirs.extensions(), "extensions", &|_, _| false)?;
+            }
+            if self.dirs.recipes().exists() {
+                ar.add_dir(&self.dirs.recipes(), "recipes", &|_, _| false)?;
+            }
+            let body_bytes = ar.finish()?;
+            Ok(body_bytes + head.len() as u64)
+        })();
+
+        sec_json.zeroize();
+        key.zeroize();
+
+        let bytes = match write_res {
+            Ok(n) => {
+                fs::rename(&tmp, dst).map_err(|e| {
+                    let _ = fs::remove_file(&tmp);
+                    e.to_string()
+                })?;
+                n
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
+
         Ok(BackupResult {
-            path: dst.to_string_lossy().into_owned(),
-            profiles,
-            proxies,
+            profiles: profiles.len(),
+            proxies: proxies.len(),
+            accounts: account_count,
+            extensions: exts.len(),
             bytes,
+            profiles_here: 0,
+            proxies_here: 0,
         })
     }
 
-    pub fn import_backup(&self, src: &Path) -> Result<BackupResult, String> {
+    pub fn import_backup(&self, src: &Path, password: &str) -> Result<BackupResult, String> {
         let f = fs::File::open(src).map_err(|e| e.to_string())?;
-        let mut archive =
-            zip::ZipArchive::new(f).map_err(|e| format!("invalid backup zip: {e}"))?;
-        let mut db_tmp = self
-            .dirs
-            .backups()
-            .join(format!("import-{}.db", Self::random_id()));
-        let mut found_db = false;
-        let mut portable_secrets: Vec<Value> = Vec::new();
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-            if entry.name() == "anyprofile.db" {
-                let mut out = fs::File::create(&db_tmp).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-                found_db = true;
-            } else if entry.name() == "secrets-portable.json" {
-                let mut raw = Vec::new();
-                std::io::copy(&mut entry, &mut raw).map_err(|e| e.to_string())?;
-                if let Ok(list) = serde_json::from_slice::<Vec<Value>>(&raw) {
-                    portable_secrets = list;
+        let mut r = BufReader::new(f);
+        let mut head = [0u8; 35];
+        if r.read_exact(&mut head).is_err() || &head[..BACKUP_MAGIC.len()] != BACKUP_MAGIC {
+            return Err("backup_not_a_backup: this is not an AnyProfile backup".into());
+        }
+        let salt = &head[10..26];
+        let t = u32::from_be_bytes(head[26..30].try_into().unwrap());
+        let m = u32::from_be_bytes(head[30..34].try_into().unwrap());
+        let p = head[34];
+        if t == 0 || t > 10 || !(8 * 1024..=1024 * 1024).contains(&m) || p == 0 || p > 16 {
+            return Err("backup_not_a_backup: invalid backup header parameters".into());
+        }
+
+        let mut key = derive_backup_key(password, salt, t, m, p)?;
+        let staging = self.dirs.root.join(format!(".import-{}", Self::random_id()));
+        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+
+        let read_res = snapshot::read_keeping(r, &key, &staging, &|name| name == "secrets.json");
+        key.zeroize();
+        let mut kept = match read_res {
+            Ok(k) => k,
+            Err(_) => {
+                let _ = fs::remove_dir_all(&staging);
+                return Err("backup_wrong_password: wrong password, or the file is damaged".into());
+            }
+        };
+
+        let mut sec_raw = kept.remove("secrets.json").unwrap_or_default();
+        let mut sec_entries: Vec<BackupSecretEntry> =
+            serde_json::from_slice(&sec_raw).map_err(|_| {
+                sec_raw.zeroize();
+                let _ = fs::remove_dir_all(&staging);
+                "backup_not_a_backup: missing or invalid secrets.json".to_string()
+            })?;
+        sec_raw.zeroize();
+
+        let db_path = staging.join("anyprofile.db");
+        if !db_path.exists() {
+            for s in &mut sec_entries {
+                s.value.zeroize();
+            }
+            let _ = fs::remove_dir_all(&staging);
+            return Err("backup_not_a_backup: archive does not contain anyprofile.db".into());
+        }
+
+        let existing_profiles = self.store.profile_count().unwrap_or(0) as usize;
+        let existing_proxies = self.store.list_proxies().map(|v| v.len()).unwrap_or(0);
+
+        let report = match self
+            .store
+            .merge(&db_path, Some(|_: &storage_core::store::MergeResult| Ok(())))
+        {
+            Ok(rep) => rep,
+            Err(e) => {
+                for s in &mut sec_entries {
+                    s.value.zeroize();
+                }
+                let _ = fs::remove_dir_all(&staging);
+                return Err(e.to_string());
+            }
+        };
+
+        // Move restored profile/extension/recipe directories only for IDs that do not already exist locally.
+        let staged_profiles = staging.join("profiles");
+        if staged_profiles.is_dir()
+            && let Ok(ents) = fs::read_dir(&staged_profiles)
+        {
+            for ent in ents.flatten() {
+                if let Some(id) = ent.file_name().to_str()
+                    && is_safe_id(id)
+                {
+                    let dst_dir = self.dirs.profile(id);
+                    if !dst_dir.exists() {
+                        let _ = fs::rename(ent.path(), &dst_dir)
+                            .or_else(|_| fs_cow::clone_dir(&ent.path(), &dst_dir));
+                    }
                 }
             }
         }
-        if !found_db {
-            return Err("backup archive does not contain anyprofile.db".into());
-        }
-        let report = self
-            .store
-            .merge(&db_tmp, Some(|_: &storage_core::store::MergeResult| Ok(())))
-            .map_err(|e| e.to_string())?;
-        let _ = fs::remove_file(&mut db_tmp);
-        for item in portable_secrets {
-            if let (Some(svc), Some(acct), Some(b64)) = (
-                item.get("service").and_then(Value::as_str),
-                item.get("account").and_then(Value::as_str),
-                item.get("data").and_then(Value::as_str),
-            ) && let Ok(bytes) = B64.decode(b64)
-            {
-                let _ = self.secrets.set(svc, acct, &bytes);
+        let staged_exts = staging.join("extensions");
+        let mut ext_count = 0usize;
+        if staged_exts.is_dir()
+            && let Ok(ents) = fs::read_dir(&staged_exts)
+        {
+            for ent in ents.flatten() {
+                if let Some(id) = ent.file_name().to_str()
+                    && is_safe_id(id)
+                {
+                    let dst_dir = self.dirs.extension(id);
+                    if !dst_dir.exists() {
+                        let _ = fs::rename(ent.path(), &dst_dir)
+                            .or_else(|_| fs_cow::clone_dir(&ent.path(), &dst_dir));
+                        ext_count += 1;
+                    }
+                }
             }
         }
+        let staged_recipes = staging.join("recipes");
+        if staged_recipes.is_dir()
+            && let Ok(ents) = fs::read_dir(&staged_recipes)
+        {
+            let _ = fs::create_dir_all(self.dirs.recipes());
+            for ent in ents.flatten() {
+                let dst = self.dirs.recipes().join(ent.file_name());
+                if !dst.exists() {
+                    let _ = fs::rename(ent.path(), &dst).or_else(|_| fs::copy(ent.path(), &dst).map(|_| ()));
+                }
+            }
+        }
+
+        // Merge secrets without clobbering existing local secrets; always clean staging & zeroize.
+        let mut restored_accounts: HashSet<String> = HashSet::new();
+        let mut restore_err: Option<String> = None;
+        for entry in &mut sec_entries {
+            if restore_err.is_none()
+                && matches!(
+                    self.secrets.get(&entry.service, &entry.account),
+                    Err(StorageError::SecretNotFound)
+                )
+            {
+                match self.secrets.set(&entry.service, &entry.account, &entry.value) {
+                    Ok(()) => {
+                        if entry.service == SERVICE_ACCOUNT_PASSWORD || entry.service == SERVICE_TOTP
+                        {
+                            restored_accounts.insert(entry.account.clone());
+                        }
+                    }
+                    Err(e) => {
+                        restore_err = Some(format!("restore secret {}: {e}", entry.service));
+                    }
+                }
+            }
+            entry.value.zeroize();
+        }
+        let _ = fs::remove_dir_all(&staging);
+        if let Some(err) = restore_err {
+            return Err(err);
+        }
+
         self.notify("profiles");
         self.notify("proxies");
+        self.notify("extensions");
         Ok(BackupResult {
-            path: src.to_string_lossy().into_owned(),
             profiles: report.profiles.len(),
             proxies: report.proxies.len(),
+            accounts: restored_accounts.len(),
+            extensions: ext_count,
             bytes: fs::metadata(src).map(|m| m.len()).unwrap_or(0),
+            profiles_here: existing_profiles,
+            proxies_here: existing_proxies,
         })
     }
 
@@ -494,84 +848,162 @@ impl CoreService {
             return self.update_status();
         };
         let url = "https://api.github.com/repos/D0bby999/anyprofile/releases/latest";
-        match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                if let Ok(v) = resp.json::<Value>().await {
-                    let tag = v
-                        .get("tag_name")
-                        .and_then(Value::as_str)
-                        .unwrap_or(&self.version)
-                        .trim_start_matches('v')
-                        .to_string();
-                    let notes = v
-                        .get("body")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string();
-                    let available = !tag.is_empty() && tag != self.version;
-                    return UpdateStatus {
-                        current: self.version.clone(),
-                        latest: tag,
-                        available,
-                        auto,
-                        notes,
-                        checked_at: now,
-                        error: String::new(),
-                    };
-                }
-            }
-            Ok(resp) => {
-                return UpdateStatus {
-                    current: self.version.clone(),
-                    latest: self.version.clone(),
-                    available: false,
-                    auto,
-                    notes: String::new(),
-                    checked_at: now,
-                    error: format!("GitHub releases returned HTTP {}", resp.status()),
-                };
-            }
-            Err(e) => {
-                return UpdateStatus {
-                    current: self.version.clone(),
-                    latest: self.version.clone(),
-                    available: false,
-                    auto,
-                    notes: String::new(),
-                    checked_at: now,
-                    error: e.to_string(),
-                };
-            }
+        if let Ok(resp) = client.get(url).send().await
+            && resp.status().is_success()
+            && let Ok(v) = resp.json::<Value>().await
+        {
+            let tag = v
+                .get("tag_name")
+                .and_then(Value::as_str)
+                .unwrap_or(&self.version)
+                .trim_start_matches('v')
+                .to_string();
+            let notes = v
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let date = v
+                .get("published_at")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let available = Self::semver_newer(&tag, &self.version);
+            let _ = self.store.set_setting("update_latest", &tag);
+            let _ = self.store.set_setting("update_date", &date);
+            let _ = self.store.set_setting("update_notes", &notes);
+            let _ = self.store.set_setting("update_checked_at", &now);
+            self.notify("update");
+            return UpdateStatus {
+                current: self.version.clone(),
+                latest: tag,
+                date,
+                notes,
+                available,
+                checked_at: now,
+                auto,
+                ready: self.store.get_setting("update_ready").unwrap_or_default() == "1",
+            };
         }
         self.update_status()
     }
 
     pub fn remove_engine_version(&self, engine_id: &str, version: &str) -> Result<(), String> {
+        if !is_safe_id(engine_id) {
+            return Err("invalid engine id".into());
+        }
         if version.is_empty() || version.contains(['/', '\\']) || version == "." || version == ".." {
             return Err("invalid engine version".into());
         }
+        let eng = self
+            .engines
+            .iter()
+            .find(|e| e.id() == engine_id)
+            .ok_or_else(|| format!("unknown engine: {engine_id}"))?;
+
+        let running: HashSet<String> = self
+            .launcher
+            .running_infos()
+            .into_iter()
+            .map(|i| i.profile_id)
+            .collect();
+        let all_profiles = self
+            .store
+            .list_profiles(&ProfileFilter::default())
+            .map_err(|e| e.to_string())?;
+        let using: Vec<Profile> = all_profiles
+            .into_iter()
+            .filter(|p| p.engine == engine_id && p.engine_version == version)
+            .collect();
+        if using.iter().any(|p| running.contains(&p.id)) {
+            return Err("close running profiles using this engine version first".into());
+        }
+
+        let fallback_ver = eng
+            .releases()
+            .into_iter()
+            .find(|r| r.version != version && eng.status(&r.version).installed)
+            .map(|r| r.version);
+        if !using.is_empty() && fallback_ver.is_none() {
+            return Err("cannot remove the only installed engine version while profiles depend on it".into());
+        }
+        if let Some(ref next_ver) = fallback_ver {
+            for mut p in using {
+                p.engine_version = next_ver.clone();
+                let _ = self.store.update_profile(&p);
+                let _ = self.store.reset_fingerprint(&p.id);
+            }
+        }
+
         let dir = self.dirs.engines().join(engine_id).join(version);
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
         }
         self.notify("engines");
+        self.notify("profiles");
         Ok(())
     }
 
-    // --- Pro Licensing ---
+    // --- Pro Licensing & Account ---
 
     pub fn pro_status(&self) -> ProStatus {
-        pro::read_status(&self.secrets)
+        let mut st = pro::read_status(&self.secrets);
+        // Legacy pre-JWT Pro compatibility: if no certificate exists yet, honor persisted pro_state for a stored key.
+        let has_cert = self
+            .secrets
+            .get(PRO_VAULT, PRO_ACCOUNT_CERT)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .is_some_and(|s| !s.trim().is_empty());
+        if !has_cert
+            && !st.key.is_empty()
+            && let Ok(raw) = self.store.get_setting("pro_state")
+            && let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw)
+            && let Some(state) = v.get("state").and_then(|x| x.as_str())
+            && (state == "active" || state == "past_due")
+        {
+            st.active = true;
+            st.state = state.to_string();
+        }
+        st
+    }
+
+    pub fn require_pro(&self) -> Result<(), String> {
+        if self.pro_status().active {
+            return Ok(());
+        }
+        Err("pro_required: AnyProfile Pro is required for Mobile and APK features".into())
+    }
+
+    pub async fn pro_check(&self) -> ProStatus {
+        let st = pro::refresh_certificate(&self.secrets, &self.install_id(), &self.version).await;
+        self.notify("pro");
+        st
+    }
+
+    pub async fn pro_account_login<F>(&self, open_browser: F) -> Result<ProAccountStatus, String>
+    where
+        F: FnOnce(&str) -> Result<(), String>,
+    {
+        let st = pro::account_login_oauth(&self.secrets, open_browser).await?;
+        self.notify("pro");
+        Ok(st)
     }
 
     pub fn install_id(&self) -> String {
-        if let Ok(id) = self.store.get_setting("install_id")
+        if let Ok(id) = self.store.get_setting("pro_install_id")
             && !id.is_empty()
         {
             return id;
         }
+        if let Ok(id) = self.store.get_setting("install_id")
+            && !id.is_empty()
+        {
+            let _ = self.store.set_setting("pro_install_id", &id);
+            return id;
+        }
         let id = uuid::Uuid::new_v4().to_string();
-        let _ = self.store.set_setting("install_id", &id);
+        let _ = self.store.set_setting("pro_install_id", &id);
         id
     }
 
@@ -587,14 +1019,42 @@ impl CoreService {
         Ok(st)
     }
 
-    pub fn pro_deactivate(&self) -> Result<(), String> {
-        pro::deactivate(&self.secrets)?;
+    pub async fn pro_deactivate(&self) -> Result<(), String> {
+        pro::deactivate(&self.secrets, &self.install_id()).await?;
         self.notify("pro");
         Ok(())
     }
 
+    pub async fn pro_devices(&self) -> Result<Vec<DeviceInfo>, String> {
+        pro::license_devices(&self.secrets, &self.install_id()).await
+    }
+
+    pub async fn pro_remove_device(&self, target_install_id: &str) -> Result<(), String> {
+        pro::remove_license_device(&self.secrets, &self.install_id(), target_install_id).await
+    }
+
     pub async fn pro_account_status(&self) -> ProAccountStatus {
         pro::account_status(&self.secrets).await
+    }
+
+    pub async fn pro_account_link(&self, key: &str) -> Result<ProAccountStatus, String> {
+        let st = pro::account_link(&self.secrets, key).await?;
+        self.notify("pro");
+        Ok(st)
+    }
+
+    pub async fn pro_account_devices(&self) -> Result<Vec<AccountDevice>, String> {
+        pro::account_devices(&self.secrets).await
+    }
+
+    pub async fn pro_account_remove_device(&self, install_id: &str) -> Result<(), String> {
+        pro::account_remove_device(&self.secrets, install_id).await
+    }
+
+    pub async fn pro_account_activate(&self) -> Result<ProStatus, String> {
+        let st = pro::account_activate(&self.secrets, &self.install_id(), &self.version).await?;
+        self.notify("pro");
+        Ok(st)
     }
 
     pub fn pro_account_sign_out(&self) {
@@ -602,67 +1062,96 @@ impl CoreService {
         self.notify("pro");
     }
 
-    // --- APK Host, Launch, Store, Accounts ---
+    // --- APK Host (strictly isolated from multi-account clones), Launch, Store, Accounts ---
 
-    pub fn apk_host_config(&self) -> Value {
+    pub fn apk_host_config(&self) -> ApkHostConfig {
+        let profile = self
+            .store
+            .get_setting("apk_host_profile")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "game".into());
+        let (def_ram, def_cpu, def_gms) = match profile.as_str() {
+            "light" => (2048, 2, false),
+            "game" => (4096, 4, true),
+            _ => (APK_ACCOUNT_RAM_MB, APK_ACCOUNT_CPUS, true),
+        };
         let ram_mb = self
             .store
             .get_setting("apk_host_ram_mb")
             .ok()
             .and_then(|s| s.parse::<i32>().ok())
             .filter(|&v| v > 0)
-            .unwrap_or(APK_ACCOUNT_RAM_MB);
+            .unwrap_or(def_ram);
         let cpus = self
             .store
             .get_setting("apk_host_cpus")
             .ok()
             .and_then(|s| s.parse::<i32>().ok())
             .filter(|&v| v > 0)
-            .unwrap_or(APK_ACCOUNT_CPUS);
-        let with_gms = self.store.get_setting("apk_host_with_gms").unwrap_or_default() != "0";
-        json!({
-            "ramMb": ram_mb,
-            "cpus": cpus,
-            "withGms": with_gms,
-        })
+            .unwrap_or(def_cpu);
+        let with_gms = match self.store.get_setting("apk_host_with_gms").ok().as_deref() {
+            Some("0") => false,
+            Some("1") => true,
+            _ => def_gms,
+        };
+        let keep_running = self
+            .store
+            .get_setting("apk_host_keep_running")
+            .unwrap_or_default()
+            == "1";
+        ApkHostConfig {
+            profile,
+            ram_mb,
+            cpus,
+            with_gms,
+            keep_running,
+        }
     }
 
-    pub fn update_apk_host_config(&self, cfg: &Value) -> Result<Value, String> {
-        let ram_opt = cfg.get("ramMb").and_then(Value::as_i64).filter(|&v| v >= 1024);
-        let cpus_opt = cfg.get("cpus").and_then(Value::as_i64).filter(|&v| v >= 1);
-        let gms_opt = cfg.get("withGms").and_then(Value::as_bool);
-        if let Some(ram) = ram_opt {
-            self.store
-                .set_setting("apk_host_ram_mb", &ram.to_string())
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(cpus) = cpus_opt {
-            self.store
-                .set_setting("apk_host_cpus", &cpus.to_string())
-                .map_err(|e| e.to_string())?;
-        }
-        if let Some(gms) = gms_opt {
-            self.store
-                .set_setting("apk_host_with_gms", if gms { "1" } else { "0" })
-                .map_err(|e| e.to_string())?;
-        }
-        // Apply updated RAM/CPU/GMS directly onto the persisted APK Host VM row.
+    pub fn update_apk_host_config(&self, cfg: &ApkHostConfig) -> Result<ApkHostConfig, String> {
+        let profile = match cfg.profile.as_str() {
+            "light" | "game" | "custom" => cfg.profile.as_str(),
+            _ => "custom",
+        };
+        let (ram_mb, cpus, with_gms) = match profile {
+            "light" => (2048, 2, false),
+            "game" => (4096, 4, true),
+            _ => (
+                cfg.ram_mb.clamp(1024, 16384),
+                cfg.cpus.clamp(1, 16),
+                cfg.with_gms,
+            ),
+        };
+        self.store
+            .set_setting("apk_host_profile", profile)
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_setting("apk_host_ram_mb", &ram_mb.to_string())
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_setting("apk_host_cpus", &cpus.to_string())
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_setting("apk_host_with_gms", if with_gms { "1" } else { "0" })
+            .map_err(|e| e.to_string())?;
+        self.store
+            .set_setting(
+                "apk_host_keep_running",
+                if cfg.keep_running { "1" } else { "0" },
+            )
+            .map_err(|e| e.to_string())?;
+
         if let Some(host_id) = self.apk_host_device_id()
             && let Ok(mut host) = self.store.get_mobile_device(&host_id)
         {
-            if let Some(ram) = ram_opt {
-                host.ram_mb = ram as i32;
-            }
-            if let Some(cpus) = cpus_opt {
-                host.cpus = cpus as i32;
-            }
-            if let Some(gms) = gms_opt {
-                host.with_gms = gms;
-            }
+            host.ram_mb = ram_mb;
+            host.cpus = cpus;
+            host.with_gms = with_gms;
             let _ = self.store.update_mobile_device(&host);
+            self.avo.set_keep_running(&host_id, cfg.keep_running);
         }
         self.notify("apk");
-        self.notify("mobile");
         Ok(self.apk_host_config())
     }
 
@@ -671,14 +1160,19 @@ impl CoreService {
             .store
             .list_mobile_devices(&ProfileFilter::default())
             .unwrap_or_default();
+        // Identify the single shared APK Host strictly by marker notes (never fall back to user clones).
         devices
             .iter()
-            .find(|d| d.name == "APK Runner" || d.name == "APK Host")
-            .or_else(|| devices.iter().find(|d| !d.apk_package.is_empty()))
+            .find(|d| d.notes == APK_HOST_NOTES)
+            .or_else(|| {
+                devices
+                    .iter()
+                    .find(|d| d.apk_package.is_empty() && (d.name == "APK Runner" || d.name == "APK Host"))
+            })
             .map(|d| d.id.clone())
     }
 
-    pub fn apk_host_status(&self) -> Value {
+    pub fn apk_host_status(&self) -> ApkHostInfo {
         let cfg = self.apk_host_config();
         let host_id = self.apk_host_device_id();
         let running = self.avo.running_devices();
@@ -687,46 +1181,106 @@ impl CoreService {
             .and_then(|id| running.iter().find(|r| r.device_id == id))
             .map(|r| r.state.clone())
             .unwrap_or_else(|| "stopped".into());
-        let disk_bytes = host_id
+        let disk_mb = host_id
             .as_deref()
-            .map(|id| disk::unique_dir_size(&[self.dirs.mobile_device(id).as_path()]))
+            .map(|id| disk::unique_dir_size(&[self.dirs.mobile_device(id).as_path()]) >> 20)
             .unwrap_or(0);
-        json!({
-            "state": state,
-            "deviceId": host_id.unwrap_or_default(),
-            "ramMb": cfg["ramMb"],
-            "cpus": cfg["cpus"],
-            "withGms": cfg["withGms"],
-            "diskBytes": disk_bytes,
-        })
+        ApkHostInfo {
+            host_id: host_id.unwrap_or_default(),
+            state,
+            disk_mb,
+            profile: cfg.profile,
+            ram_mb: cfg.ram_mb,
+            cpus: cfg.cpus,
+            with_gms: cfg.with_gms,
+            keep_running: cfg.keep_running,
+        }
+    }
+
+    fn ensure_apk_host(&self) -> Result<String, String> {
+        if let Some(existing) = self.apk_host_device_id() {
+            return Ok(existing);
+        }
+        let cfg = self.apk_host_config();
+        let mut host = MobileDevice {
+            id: Self::random_id(),
+            name: "APK Runner".into(),
+            driver: "avo".into(),
+            platform: "android".into(),
+            ram_mb: cfg.ram_mb,
+            cpus: cfg.cpus,
+            preset: "afk".into(),
+            screen_w: 780,
+            screen_h: 1688,
+            density: 320,
+            with_gms: cfg.with_gms,
+            notes: APK_HOST_NOTES.into(),
+            apk_package: String::new(),
+            ..Default::default()
+        };
+        self.store
+            .create_mobile_device(&mut host)
+            .map_err(|e| e.to_string())?;
+        Ok(host.id)
     }
 
     pub async fn launch_apk(&self, pkg: &str, device_id: &str) -> Result<(), String> {
+        self.require_pro()?;
+        Self::validate_package_name(pkg)?;
         let apk_rec = self
             .store
             .get_mobile_apk(pkg)
             .map_err(|e| e.to_string())?;
+        let using_host = device_id.is_empty() && apk_rec.device_id.is_empty();
         let target_id = if !device_id.is_empty() {
             device_id.to_string()
         } else if !apk_rec.device_id.is_empty() {
             apk_rec.device_id.clone()
-        } else if let Some(existing) = self.apk_host_device_id() {
-            existing
         } else {
-            let cfg = self.apk_host_config();
-            let with_gms = cfg.get("withGms").and_then(Value::as_bool).unwrap_or(true);
-            let mut host = Self::apk_account_profile(pkg, "APK Host", with_gms);
-            if let Some(ram) = cfg.get("ramMb").and_then(Value::as_i64) {
-                host.ram_mb = ram as i32;
-            }
-            if let Some(cpus) = cfg.get("cpus").and_then(Value::as_i64) {
-                host.cpus = cpus as i32;
-            }
-            self.store
-                .create_mobile_device(&mut host)
-                .map_err(|e| e.to_string())?;
-            host.id
+            self.ensure_apk_host()?
         };
+
+        // Sync proxy onto shared APK Host (including clearing stale proxy when apk_rec.proxy_id is empty),
+        // or onto an assigned device that has no own proxy. Never overwrite an explicit multi-account VM's proxy.
+        if using_host {
+            if let Ok(mut host_dev) = self.store.get_mobile_device(&target_id)
+                && host_dev.proxy_id != apk_rec.proxy_id
+            {
+                host_dev.proxy_id = apk_rec.proxy_id.clone();
+                let _ = self.store.update_mobile_device(&host_dev);
+            }
+            if self.avo.is_running_or_starting(&target_id) {
+                let upstream = self.resolve_mobile_upstream(&apk_rec.proxy_id)?;
+                self.avo.set_upstream(&target_id, upstream)?;
+                let badge = if !apk_rec.proxy_id.is_empty()
+                    && let Ok(px) = self.store.get_proxy(&apk_rec.proxy_id)
+                {
+                    mobile_engine::types::ViewBadge {
+                        country: px.country,
+                        label: px.label,
+                        status: if px.failed_at.is_empty() {
+                            "ok".into()
+                        } else {
+                            "error".into()
+                        },
+                    }
+                } else {
+                    mobile_engine::types::ViewBadge::default()
+                };
+                self.avo.set_badge(&target_id, badge);
+            }
+        } else if device_id.is_empty()
+            && !apk_rec.proxy_id.is_empty()
+            && let Ok(mut assigned_dev) = self.store.get_mobile_device(&target_id)
+            && assigned_dev.proxy_id.is_empty()
+        {
+            assigned_dev.proxy_id = apk_rec.proxy_id.clone();
+            let _ = self.store.update_mobile_device(&assigned_dev);
+            if self.avo.is_running_or_starting(&target_id) {
+                let upstream = self.resolve_mobile_upstream(&apk_rec.proxy_id)?;
+                self.avo.set_upstream(&target_id, upstream)?;
+            }
+        }
 
         if !self.avo.is_running_or_starting(&target_id) {
             self.start_mobile_device(&target_id).await?;
@@ -746,10 +1300,29 @@ impl CoreService {
                 .shell(&format!("pm path {pkg}"), Duration::from_secs(8))
                 .await
                 .unwrap_or_default();
-            if installed.trim().is_empty() && !apk_rec.file_path.is_empty() && Path::new(&apk_rec.file_path).exists() {
-                adb.install(Path::new(&apk_rec.file_path)).await?;
+            if installed.trim().is_empty() {
+                if !apk_rec.file_path.is_empty() && Path::new(&apk_rec.file_path).exists() {
+                    adb.install(Path::new(&apk_rec.file_path)).await?;
+                } else {
+                    // Package came from store without a local APK file: open store detail inside VM.
+                    let _ = adb
+                        .shell(
+                            &format!("am start -a android.intent.action.VIEW -d 'market://details?id={pkg}'"),
+                            Duration::from_secs(10),
+                        )
+                        .await;
+                    let _ = self.avo.show_window(&dev).await;
+                    self.notify("apk");
+                    self.notify("mobile");
+                    return Ok(());
+                }
             }
-            if !apk_rec.launch_activity.is_empty() {
+            if !apk_rec.launch_activity.is_empty()
+                && apk_rec
+                    .launch_activity
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'/'))
+            {
                 let _ = adb
                     .shell(
                         &format!("am start -n {pkg}/{}", apk_rec.launch_activity),
@@ -771,76 +1344,227 @@ impl CoreService {
         Ok(())
     }
 
+    pub async fn install_store_apk(&self, inp: &ApkStoreInstallInput) -> Result<MobileAPK, String> {
+        self.require_pro()?;
+        Self::validate_package_name(&inp.package)?;
+        // If already installed on the shared APK Host, import its real binary and metadata.
+        if let Some(host_id) = self.apk_host_device_id()
+            && let Some(adb) = self.avo.adb_for(&host_id)
+            && adb
+                .shell(&format!("pm path {}", inp.package), Duration::from_secs(6))
+                .await
+                .is_ok_and(|out| !out.trim().is_empty())
+        {
+            return self
+                .import_installed_apk(&ApkImportInput {
+                    package: inp.package.clone(),
+                    device_id: host_id,
+                    label: inp.label.clone(),
+                    proxy_id: inp.proxy_id.clone(),
+                    notes: inp.notes.clone(),
+                    orientation: inp.orientation.clone(),
+                    identity_template: inp.identity_template.clone(),
+                    create_shortcut: inp.create_shortcut,
+                })
+                .await;
+        }
+
+        let mut rec = MobileAPK {
+            package: inp.package.clone(),
+            label: if inp.label.trim().is_empty() {
+                inp.package.clone()
+            } else {
+                inp.label.trim().to_string()
+            },
+            orientation: inp.orientation.clone(),
+            proxy_id: inp.proxy_id.clone(),
+            identity_json: if inp.identity_template.trim().is_empty() {
+                String::new()
+            } else {
+                Self::build_identity_json(&inp.identity_template)
+            },
+            notes: inp.notes.clone(),
+            ..Default::default()
+        };
+        self.store
+            .upsert_mobile_apk(&mut rec)
+            .map_err(|e| e.to_string())?;
+        if inp.create_shortcut
+            && let Ok(sc) = self.create_apk_shortcut(&rec.package)
+        {
+            rec.shortcut_path = sc;
+            let _ = self.store.upsert_mobile_apk(&mut rec);
+        }
+        self.notify("apk");
+        // Launch host VM (with configured proxy) and open Play/Aurora detail page for installation.
+        if inp.launch_after {
+            self.launch_apk(&rec.package, "").await?;
+        }
+        Ok(rec)
+    }
+
+    pub async fn upgrade_apk(&self, pkg: &str, file_path: &str) -> Result<MobileAPK, String> {
+        self.require_pro()?;
+        Self::validate_package_name(pkg)?;
+        let mut cur = self
+            .store
+            .get_mobile_apk(pkg)
+            .map_err(|e| e.to_string())?;
+        let mut local_path = file_path.trim().to_string();
+
+        // When no local file was provided, check if a running device has a newer version we can pull.
+        if local_path.is_empty() {
+            let chk = self.check_apk_update(pkg).await?;
+            if chk.update_available
+                && chk.source == "device"
+                && !chk.source_device_id.is_empty()
+                && let Some(adb) = self.avo.adb_for(&chk.source_device_id)
+                && let Ok(pm_out) = adb
+                    .shell(&format!("pm path {pkg}"), Duration::from_secs(8))
+                    .await
+                && let Some(remote) = pm_out
+                    .lines()
+                    .filter_map(|l| l.trim().strip_prefix("package:"))
+                    .next()
+            {
+                let dir = self.dirs.mobile().join("apks");
+                let _ = fs::create_dir_all(&dir);
+                let dst = dir.join(format!("{pkg}-{}.apk", chk.latest_code));
+                adb.pull(remote, &dst).await?;
+                local_path = dst.to_string_lossy().into_owned();
+            } else {
+                return Err("no newer APK file or device version available to upgrade".into());
+            }
+        }
+
+        let info = apk::inspect_file(Path::new(&local_path))?;
+        if !info.package.is_empty() && info.package != cur.package {
+            return Err(format!(
+                "APK package mismatch: expected {}, got {}",
+                cur.package, info.package
+            ));
+        }
+        // Preserve all user-customized metadata (label, proxy_id, notes, device_id, orientation, identity, shortcut).
+        cur.version_name = info.version_name;
+        cur.version_code = info.version_code;
+        if !info.launch_activity.is_empty() {
+            cur.launch_activity = info.launch_activity;
+        }
+        if !info.abis.is_empty() {
+            cur.abis = info.abis;
+        }
+        if !info.icon_data_url.is_empty() {
+            cur.icon_data = info.icon_data_url;
+        }
+        cur.file_path = local_path.clone();
+        self.store
+            .upsert_mobile_apk(&mut cur)
+            .map_err(|e| e.to_string())?;
+
+        // Install the upgraded APK onto the target VM if it is currently running.
+        let target_id = if !cur.device_id.is_empty() {
+            Some(cur.device_id.clone())
+        } else {
+            self.apk_host_device_id()
+        };
+        if let Some(tid) = target_id
+            && let Some(adb) = self.avo.adb_for(&tid)
+        {
+            adb.install(Path::new(&local_path)).await?;
+        }
+        self.notify("apk");
+        Ok(cur)
+    }
+
     pub async fn close_apk(&self, pkg: &str, stop_host: bool) -> Result<(), String> {
-        let accounts = self.list_apk_accounts(pkg)?;
-        for acc in accounts {
-            if let Some(adb) = self.avo.adb_for(&acc.device.id) {
+        Self::validate_package_name(pkg)?;
+        // Only act on the shared APK Host; never kill isolated multi-account clones.
+        if let Some(host_id) = self.apk_host_device_id() {
+            if let Some(adb) = self.avo.adb_for(&host_id) {
                 let _ = adb
                     .shell(&format!("am force-stop {pkg}"), Duration::from_secs(5))
                     .await;
             }
             if stop_host {
-                let _ = self.stop_mobile_device(&acc.device.id).await;
+                let _ = self.stop_mobile_device(&host_id).await;
             }
-        }
-        if stop_host
-            && let Some(host_id) = self.apk_host_device_id()
-        {
-            let _ = self.stop_mobile_device(&host_id).await;
         }
         self.notify("apk");
         Ok(())
     }
 
     pub async fn stop_apk_host(&self) -> Result<(), String> {
-        let running = self.avo.running_devices();
-        for r in running {
-            if let Ok(d) = self.store.get_mobile_device(&r.device_id)
-                && (d.name == "APK Host" || !d.apk_package.is_empty())
-            {
-                let _ = self.stop_mobile_device(&d.id).await;
-            }
+        if let Some(host_id) = self.apk_host_device_id()
+            && self.avo.is_running_or_starting(&host_id)
+        {
+            self.stop_mobile_device(&host_id).await?;
         }
         self.notify("apk");
-        self.notify("mobile");
         Ok(())
     }
 
     pub fn list_trashed_apk_accounts(&self) -> Result<Vec<ApkAccountRow>, String> {
-        let rows = self.list_mobile_devices(&ProfileFilter {
-            trashed: true,
-            ..Default::default()
-        })?;
-        Ok(rows
+        let devices = self
+            .store
+            .list_mobile_devices(&ProfileFilter {
+                trashed: true,
+                ..Default::default()
+            })
+            .map_err(|e| e.to_string())?;
+        let running: HashMap<String, mobile_engine::types::MobileRun> = self
+            .avo
+            .running_devices()
             .into_iter()
-            .filter(|r| !r.device.apk_package.is_empty())
-            .map(|r| ApkAccountRow {
-                apk_package: r.device.apk_package.clone(),
-                device: r.device,
-                state: r.state,
-                pid: r.pid,
-                adb_port: r.adb_port,
-                proxy_label: r.proxy_label,
-                proxy_country: r.proxy_country,
+            .map(|r| (r.device_id.clone(), r))
+            .collect();
+        Ok(devices
+            .into_iter()
+            .filter(|d| d.notes != APK_HOST_NOTES && !d.apk_package.is_empty())
+            .map(|d| {
+                let package = d.apk_package.clone();
+                let row = self.build_mobile_row(d, &running);
+                ApkAccountRow { row, package }
             })
             .collect())
     }
 
     pub async fn clear_apk_storage(&self, pkg: &str, data: bool) -> Result<(), String> {
+        Self::validate_package_name(pkg)?;
+        // Only clear storage on the shared APK Host; never wipe multi-account clones.
+        let Some(host_id) = self.apk_host_device_id() else {
+            return Ok(());
+        };
+        let Some(adb) = self.avo.adb_for(&host_id) else {
+            return Err("APK host is not running".into());
+        };
         let cmd = if data {
             format!("pm clear {pkg}")
         } else {
             format!("rm -rf /data/data/{pkg}/cache /sdcard/Android/data/{pkg}/cache")
         };
-        for acc in self.list_apk_accounts(pkg)? {
-            if let Some(adb) = self.avo.adb_for(&acc.device.id) {
-                let _ = adb.shell(&cmd, Duration::from_secs(10)).await;
-            }
+        adb.shell(&cmd, Duration::from_secs(10)).await?;
+        Ok(())
+    }
+
+    pub async fn delete_apk(&self, pkg: &str, uninstall: bool) -> Result<(), String> {
+        Self::validate_package_name(pkg)?;
+        if uninstall
+            && let Some(host_id) = self.apk_host_device_id()
+            && let Some(adb) = self.avo.adb_for(&host_id)
+        {
+            let _ = adb
+                .shell(&format!("pm uninstall {pkg}"), Duration::from_secs(15))
+                .await;
         }
+        self.store
+            .delete_mobile_apk(pkg)
+            .map_err(|e| e.to_string())?;
+        self.notify("apk");
         Ok(())
     }
 
     pub fn create_apk_shortcut(&self, pkg: &str) -> Result<String, String> {
+        Self::validate_package_name(pkg)?;
         let rec = self
             .store
             .get_mobile_apk(pkg)
@@ -848,14 +1572,17 @@ impl CoreService {
         let name = if rec.label.is_empty() { pkg } else { &rec.label };
         let safe_name: String = name
             .chars()
-            .map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' })
+            .map(|c| {
+                if c.is_alphanumeric() || c == ' ' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         let desktop = dirs::desktop_dir().unwrap_or_else(|| self.dirs.root.clone());
         let app_dir = desktop.join(format!("{safe_name}.command"));
-        let script = format!(
-            "#!/bin/bash\nopen -a AnyProfile --args --launch-apk {}\n",
-            pkg
-        );
+        let script = format!("#!/bin/bash\nopen -a AnyProfile --args --launch-apk '{pkg}'\n");
         fs::write(&app_dir, script).map_err(|e| e.to_string())?;
         #[cfg(unix)]
         {
@@ -865,40 +1592,177 @@ impl CoreService {
         Ok(app_dir.to_string_lossy().into_owned())
     }
 
-    pub async fn download_apk_from_url(&self, url: &str, name: &str) -> Result<apk::InspectResult, String> {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(120))
-            .build()
-            .map_err(|e| e.to_string())?;
+    pub async fn download_apk_from_url(&self, raw_url: &str, proxy_id: &str) -> Result<ApkInspect, String> {
+        let parsed = url::Url::parse(raw_url.trim()).map_err(|_| "invalid APK URL".to_string())?;
+        if parsed.scheme() != "https" && parsed.scheme() != "http" {
+            return Err("APK URL must use http or https".into());
+        }
+        let mut builder = reqwest::Client::builder().timeout(Duration::from_secs(180));
+        let mut _relay_guard: Option<netproxy::Relay> = None;
+        if !proxy_id.trim().is_empty()
+            && let Some(up) = self.resolve_mobile_upstream(proxy_id.trim())?
+        {
+            let relay = netproxy::Relay::start(up, 0).await?;
+            let proxy_url = format!("http://127.0.0.1:{}", relay.port());
+            if let Ok(rp) = reqwest::Proxy::all(&proxy_url) {
+                builder = builder.proxy(rp);
+            }
+            _relay_guard = Some(relay);
+        }
+        let client = builder.build().map_err(|e| e.to_string())?;
         let resp = client
-            .get(url)
+            .get(parsed)
             .send()
             .await
             .map_err(|e| format!("download apk: {e}"))?;
         if !resp.status().is_success() {
             return Err(format!("download apk failed: HTTP {}", resp.status()));
         }
-        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-        let dir = self.dirs.root.join("apks");
+        let dir = self.dirs.mobile().join("apks");
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let fname = if name.trim().is_empty() {
-            format!("download-{}.apk", Self::random_id())
-        } else {
-            format!("{}.apk", name.trim().replace('/', "_"))
-        };
-        let path = dir.join(fname);
-        fs::write(&path, &bytes).map_err(|e| e.to_string())?;
-        apk::inspect_file(&path)
+        let path = dir.join(format!("download-{}.apk", Self::random_id()));
+        let mut file = fs::File::create(&path).map_err(|e| e.to_string())?;
+        let mut stream = resp.bytes_stream();
+        let mut magic = Vec::with_capacity(4);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| {
+                let _ = fs::remove_file(&path);
+                e.to_string()
+            })?;
+            if magic.len() < 4 {
+                let need = 4 - magic.len();
+                magic.extend_from_slice(&chunk[..chunk.len().min(need)]);
+            }
+            file.write_all(&chunk).map_err(|e| {
+                let _ = fs::remove_file(&path);
+                e.to_string()
+            })?;
+        }
+        if magic.len() < 4 || &magic[..4] != b"PK\x03\x04" {
+            let _ = fs::remove_file(&path);
+            return Err("downloaded file is not a valid APK/XAPK zip archive".into());
+        }
+        self.inspect_apk(&path)
     }
 
-    pub async fn list_uncataloged_apks(&self, device_id: &str) -> Result<Vec<Value>, String> {
+    pub async fn search_apk_store(
+        &self,
+        query: &str,
+        proxy_id: &str,
+    ) -> Result<Vec<ApkStoreApp>, String> {
+        let q = query.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut builder = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            .timeout(Duration::from_secs(15));
+        let mut _relay_guard: Option<netproxy::Relay> = None;
+        if !proxy_id.trim().is_empty()
+            && let Some(up) = self.resolve_mobile_upstream(proxy_id.trim())?
+        {
+            let relay = netproxy::Relay::start(up, 0).await?;
+            if let Ok(rp) = reqwest::Proxy::all(format!("http://127.0.0.1:{}", relay.port())) {
+                builder = builder.proxy(rp);
+            }
+            _relay_guard = Some(relay);
+        }
+        let client = builder.build().map_err(|e| e.to_string())?;
+        let enc: String = url::form_urlencoded::byte_serialize(q.as_bytes()).collect();
+        let url = format!("https://play.google.com/store/search?q={enc}&c=apps&hl=en&gl=US");
+        let html = client
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("APK store search failed: {e}"))?
+            .text()
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let re = regex::Regex::new(r#"/store/apps/details\?id=([A-Za-z0-9._]+)"#).unwrap();
+        let mut seen = HashSet::new();
+        let mut apps = Vec::new();
+        for cap in re.captures_iter(&html) {
+            let pkg = cap[1].to_string();
+            if Self::validate_package_name(&pkg).is_ok() && seen.insert(pkg.clone()) {
+                apps.push(ApkStoreApp {
+                    title: pkg.split('.').next_back().unwrap_or(&pkg).to_string(),
+                    package: pkg,
+                    developer: String::new(),
+                    icon_url: String::new(),
+                    rating: String::new(),
+                    category: String::new(),
+                });
+                if apps.len() >= 20 {
+                    break;
+                }
+            }
+        }
+        Ok(apps)
+    }
+
+    pub async fn check_apk_update(&self, pkg: &str) -> Result<ApkUpdateCheck, String> {
+        Self::validate_package_name(pkg)?;
+        let cur = self
+            .store
+            .get_mobile_apk(pkg)
+            .map_err(|e| e.to_string())?;
+        let mut latest_ver = cur.version_name.clone();
+        let mut latest_code = cur.version_code as i64;
+        let mut source = String::new();
+        let mut source_device_id = String::new();
+
+        // Check running devices first for a newer installed version of the same package.
+        for run in self.avo.running_devices() {
+            if let Some(adb) = self.avo.adb_for(&run.device_id)
+                && let Ok(out) = adb
+                    .shell(&format!("dumpsys package {pkg} | grep -E 'versionCode|versionName'"), Duration::from_secs(5))
+                    .await
+            {
+                let mut vcode = 0i64;
+                let mut vname = String::new();
+                for line in out.lines() {
+                    if let Some(rest) = line.split("versionCode=").nth(1)
+                        && let Some(num) = rest.split_whitespace().next()
+                        && let Ok(c) = num.parse::<i64>()
+                    {
+                        vcode = c;
+                    }
+                    if let Some(rest) = line.split("versionName=").nth(1) {
+                        vname = rest.trim().to_string();
+                    }
+                }
+                if vcode > latest_code {
+                    latest_code = vcode;
+                    if !vname.is_empty() {
+                        latest_ver = vname;
+                    }
+                    source = "device".into();
+                    source_device_id = run.device_id;
+                }
+            }
+        }
+
+        Ok(ApkUpdateCheck {
+            package: cur.package,
+            current_version: cur.version_name,
+            current_code: cur.version_code as i64,
+            latest_version: latest_ver,
+            latest_code,
+            update_available: latest_code > cur.version_code as i64,
+            source,
+            source_device_id,
+        })
+    }
+
+    pub async fn list_uncataloged_apks(&self, device_id: &str) -> Result<Vec<UncatalogedApk>, String> {
         let Some(adb) = self.avo.adb_for(device_id) else {
             return Ok(Vec::new());
         };
         let out = adb
             .shell("pm list packages -3", Duration::from_secs(10))
             .await?;
-        let cataloged: std::collections::HashSet<String> = self
+        let cataloged: HashSet<String> = self
             .store
             .list_mobile_apks()
             .unwrap_or_default()
@@ -910,26 +1774,85 @@ impl CoreService {
             if let Some(pkg) = line.trim().strip_prefix("package:")
                 && !cataloged.contains(pkg)
             {
-                res.push(json!({
-                    "package": pkg,
-                    "label": pkg,
-                    "deviceId": device_id,
-                }));
+                res.push(UncatalogedApk {
+                    package: pkg.to_string(),
+                    device_id: device_id.to_string(),
+                });
             }
         }
         Ok(res)
     }
 
-    pub async fn import_installed_apk(&self, pkg: &str, device_id: &str) -> Result<MobileAPK, String> {
+    pub async fn import_installed_apk(&self, inp: &ApkImportInput) -> Result<MobileAPK, String> {
+        Self::validate_package_name(&inp.package)?;
+        let mut file_path = String::new();
+        let mut version_name = String::new();
+        let mut version_code = 0i32;
+        let mut launch_activity = String::new();
+        let mut abis = Vec::new();
+        let mut icon_data = String::new();
+        let mut label = inp.label.trim().to_string();
+
+        if !inp.device_id.is_empty()
+            && let Some(adb) = self.avo.adb_for(&inp.device_id)
+            && let Ok(pm_out) = adb
+                .shell(&format!("pm path {}", inp.package), Duration::from_secs(8))
+                .await
+            && let Some(remote_apk) = pm_out
+                .lines()
+                .filter_map(|l| l.trim().strip_prefix("package:"))
+                .next()
+        {
+            let dir = self.dirs.mobile().join("apks");
+            let _ = fs::create_dir_all(&dir);
+            let local = dir.join(format!("{}.apk", inp.package));
+            if adb.pull(remote_apk, &local).await.is_ok() {
+                file_path = local.to_string_lossy().into_owned();
+                if let Ok(info) = apk::inspect_file(&local) {
+                    if label.is_empty() && !info.label.is_empty() {
+                        label = info.label;
+                    }
+                    version_name = info.version_name;
+                    version_code = info.version_code;
+                    launch_activity = info.launch_activity;
+                    abis = info.abis;
+                    icon_data = info.icon_data_url;
+                }
+            }
+        }
+        if label.is_empty() {
+            label = inp.package.clone();
+        }
+        let identity_json = if inp.identity_template.trim().is_empty() {
+            String::new()
+        } else {
+            Self::build_identity_json(&inp.identity_template)
+        };
         let mut rec = MobileAPK {
-            package: pkg.to_string(),
-            label: pkg.to_string(),
-            device_id: device_id.to_string(),
+            package: inp.package.clone(),
+            label,
+            version_name,
+            version_code,
+            launch_activity,
+            orientation: inp.orientation.clone(),
+            abis,
+            file_path,
+            icon_data,
+            device_id: inp.device_id.clone(),
+            proxy_id: inp.proxy_id.clone(),
+            identity_json,
+            notes: inp.notes.clone(),
             ..Default::default()
         };
         self.store
             .upsert_mobile_apk(&mut rec)
             .map_err(|e| e.to_string())?;
+        if inp.create_shortcut
+            && let Ok(sc) = self.create_apk_shortcut(&rec.package)
+        {
+            rec.shortcut_path = sc;
+            let _ = self.store.upsert_mobile_apk(&mut rec);
+        }
         self.notify("apk");
         Ok(rec)
     }
@@ -952,7 +1875,7 @@ impl CoreService {
     pub(crate) fn resolve_mobile_upstream(
         &self,
         proxy_id: &str,
-    ) -> Result<Option<browser_engine::netproxy::Upstream>, String> {
+    ) -> Result<Option<netproxy::Upstream>, String> {
         if proxy_id.is_empty() {
             return Ok(None);
         }
@@ -961,11 +1884,13 @@ impl CoreService {
             .get_proxy(proxy_id)
             .map_err(|e| e.to_string())?;
         let pass = match self.secrets.get(SERVICE_PROXY, &px.id) {
-            Ok(b) => String::from_utf8(b).map_err(|e| format!("invalid proxy password utf8: {e}"))?,
+            Ok(b) => {
+                String::from_utf8(b).map_err(|e| format!("invalid proxy password utf8: {e}"))?
+            }
             Err(StorageError::SecretNotFound) => String::new(),
             Err(e) => return Err(format!("read proxy secret: {e}")),
         };
-        Ok(Some(browser_engine::netproxy::Upstream {
+        Ok(Some(netproxy::Upstream {
             scheme: px.scheme,
             host: px.host,
             port: px.port as u16,
@@ -992,7 +1917,11 @@ impl CoreService {
             .shell("settings get system user_rotation", Duration::from_secs(4))
             .await
             .unwrap_or_default();
-        let next = if cur.trim() == "1" { "portrait" } else { "landscape" };
+        let next = if cur.trim() == "1" {
+            "portrait"
+        } else {
+            "landscape"
+        };
         self.avo.set_orientation(id, next)
     }
 
@@ -1042,14 +1971,18 @@ impl CoreService {
         source_id: &str,
         base_name: &str,
         count: usize,
-        copy_data: bool,
+        reset_google_ids: bool,
     ) -> Result<Vec<MobileDevice>, String> {
+        self.require_pro()?;
+        if self.avo.is_running_or_starting(source_id) {
+            return Err("mobile_running: close the source device before cloning its disk".into());
+        }
         let src = self
             .store
             .get_mobile_device(source_id)
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
-        let n = count.max(1);
+        let n = count.clamp(1, 50);
         for i in 1..=n {
             let name = if n == 1 && !base_name.trim().is_empty() {
                 base_name.trim().to_string()
@@ -1057,6 +1990,16 @@ impl CoreService {
                 format!("{} #{i}", base_name.trim())
             } else {
                 format!("{} (copy {i})", src.name)
+            };
+            let identity_json = if reset_google_ids {
+                Self::build_identity_json("random")
+            } else {
+                src.identity_json.clone()
+            };
+            let play_protect_json = if reset_google_ids {
+                String::new()
+            } else {
+                src.play_protect_json.clone()
             };
             let mut dst = MobileDevice {
                 id: Self::random_id(),
@@ -1071,7 +2014,8 @@ impl CoreService {
                 screen_h: src.screen_h,
                 density: src.density,
                 with_gms: src.with_gms,
-                identity_json: src.identity_json.clone(),
+                identity_json,
+                play_protect_json,
                 apk_package: src.apk_package.clone(),
                 image_version: src.image_version.clone(),
                 notes: src.notes.clone(),
@@ -1081,8 +2025,13 @@ impl CoreService {
             self.store
                 .create_mobile_device(&mut dst)
                 .map_err(|e| e.to_string())?;
-            if copy_data {
-                let _ = self.avo.clone_instance(&src.id, &dst.id);
+            if let Err(e) = self.avo.clone_instance(&src.id, &dst.id) {
+                let _ = self.store.purge_mobile_device(&dst.id);
+                return Err(format!("clone device disk: {e}"));
+            }
+            if reset_google_ids {
+                let marker = self.dirs.mobile_device(&dst.id).join("inst/.reset_google_ids");
+                let _ = fs::write(marker, b"1");
             }
             out.push(dst);
         }
@@ -1090,7 +2039,36 @@ impl CoreService {
         Ok(out)
     }
 
+    pub async fn reset_mobile_device(&self, id: &str, mode: &str) -> Result<(), String> {
+        if mode == "soft" {
+            let adb = self
+                .avo
+                .adb_for(id)
+                .ok_or_else(|| "device must be running for a soft reset".to_string())?;
+            let _ = adb
+                .shell(
+                    "pm clear com.google.android.gms; pm clear com.android.vending; settings put secure android_id $(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \\n')",
+                    Duration::from_secs(15),
+                )
+                .await;
+        } else {
+            if self.avo.is_running_or_starting(id) {
+                self.stop_mobile_device(id).await?;
+            }
+            let _ = fs::remove_dir_all(self.dirs.mobile_device(id).join("inst"));
+        }
+        if let Ok(mut dev) = self.store.get_mobile_device(id) {
+            dev.play_protect_json.clear();
+            let _ = self.store.update_mobile_device(&dev);
+        }
+        self.notify("mobile");
+        Ok(())
+    }
+
     pub fn backup_mobile_device(&self, id: &str) -> Result<(), String> {
+        if self.avo.is_running_or_starting(id) {
+            return Err("mobile_running: close the device before backing it up".into());
+        }
         let src = self.dirs.mobile_device(id).join("inst");
         let dst = self.dirs.mobile_device(id).join("backup");
         let _ = fs::remove_dir_all(&dst);
@@ -1122,7 +2100,47 @@ impl CoreService {
         Ok(())
     }
 
-    pub async fn verify_play_protect(&self, id: &str) -> Result<Value, String> {
+    pub async fn sync_mobile_shared_folder(&self, id: &str, direction: &str) -> Result<usize, String> {
+        let adb = self
+            .avo
+            .adb_for(id)
+            .ok_or_else(|| format!("device {id} is not running"))?;
+        let host_dir = self.avo.shared_dir(id);
+        fs::create_dir_all(&host_dir).map_err(|e| e.to_string())?;
+        let remote_dir = "/sdcard/Download/AnyProfile";
+        let _ = adb
+            .shell(&format!("mkdir -p {remote_dir}"), Duration::from_secs(5))
+            .await;
+
+        let mut count = 0usize;
+        if direction == "pull" {
+            let listing = adb
+                .shell(&format!("ls -1 {remote_dir} 2>/dev/null"), Duration::from_secs(8))
+                .await
+                .unwrap_or_default();
+            for name in listing.lines().map(str::trim).filter(|s| !s.is_empty() && !s.contains('/')) {
+                let remote = format!("{remote_dir}/{name}");
+                let local = host_dir.join(name);
+                if adb.pull(&remote, &local).await.is_ok() {
+                    count += 1;
+                }
+            }
+        } else if let Ok(entries) = fs::read_dir(&host_dir) {
+            for ent in entries.flatten() {
+                if ent.path().is_file()
+                    && let Some(name) = ent.file_name().to_str()
+                {
+                    let remote = format!("{remote_dir}/{name}");
+                    if adb.push(&ent.path(), &remote).await.is_ok() {
+                        count += 1;
+                    }
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    pub async fn verify_play_protect(&self, id: &str) -> Result<PlayProtectInfo, String> {
         let adb = self
             .avo
             .adb_for(id)
@@ -1134,10 +2152,29 @@ impl CoreService {
             )
             .await
             .unwrap_or_default();
-        Ok(json!({
-            "status": if gsf.trim().is_empty() { "unknown" } else { "checked" },
-            "gsfId": gsf.trim(),
-        }))
+        let gsf_id = gsf.trim().to_string();
+        let now = chrono::Utc::now().timestamp();
+        let info = PlayProtectInfo {
+            status: if gsf_id.is_empty() {
+                "uncertified".into()
+            } else {
+                "certified".into()
+            },
+            kind: "local".into(),
+            gsf_id,
+            issued_at: None,
+            expires_at: None,
+            checked_at: Some(now),
+            registration_url: PLAY_PROTECT_REG_URL.into(),
+        };
+        if let Ok(mut dev) = self.store.get_mobile_device(id)
+            && let Ok(json_str) = serde_json::to_string(&info)
+        {
+            dev.play_protect_json = json_str;
+            let _ = self.store.update_mobile_device(&dev);
+            self.notify("mobile");
+        }
+        Ok(info)
     }
 
     pub async fn fix_play_protect(&self, id: &str) -> Result<(), String> {
@@ -1151,6 +2188,11 @@ impl CoreService {
                 Duration::from_secs(15),
             )
             .await;
+        if let Ok(mut dev) = self.store.get_mobile_device(id) {
+            dev.play_protect_json.clear();
+            let _ = self.store.update_mobile_device(&dev);
+            self.notify("mobile");
+        }
         Ok(())
     }
 
@@ -1184,18 +2226,65 @@ impl CoreService {
             && rec.device_id == device_id
         {
             let now = std::time::Instant::now();
-            let delay_ms = now.duration_since(rec.last_event_at).as_millis() as u64;
-            rec.last_event_at = now;
-            rec.steps.push(MacroStep {
-                kind: ev.kind.clone(),
-                delay_ms,
-                rx: ev.rx,
-                ry: ev.ry,
-                dy: ev.dy,
-                code: ev.code,
-                down: ev.down,
-                text: ev.text.clone(),
-            });
+            match ev.kind.as_str() {
+                "touch" => match ev.phase.as_str() {
+                    "down" => {
+                        rec.pending_down = Some((now, ev.rx, ev.ry));
+                    }
+                    "up" => {
+                        let delay_ms = now.duration_since(rec.last_event_at).as_millis() as i64;
+                        rec.last_event_at = now;
+                        if let Some((down_at, x1, y1)) = rec.pending_down.take() {
+                            let dur = now.duration_since(down_at).as_millis() as i64;
+                            let dist = ((ev.rx - x1).powi(2) + (ev.ry - y1).powi(2)).sqrt();
+                            if dist > 0.025 {
+                                rec.steps.push(MacroStep {
+                                    kind: "swipe".into(),
+                                    delay_ms,
+                                    rx: Some(x1),
+                                    ry: Some(y1),
+                                    rx2: Some(ev.rx),
+                                    ry2: Some(ev.ry),
+                                    duration_ms: Some(dur.clamp(50, 3000)),
+                                    key: None,
+                                });
+                            } else {
+                                rec.steps.push(MacroStep {
+                                    kind: "tap".into(),
+                                    delay_ms,
+                                    rx: Some(ev.rx),
+                                    ry: Some(ev.ry),
+                                    rx2: None,
+                                    ry2: None,
+                                    duration_ms: None,
+                                    key: None,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                "key" if ev.down => {
+                    let delay_ms = now.duration_since(rec.last_event_at).as_millis() as i64;
+                    rec.last_event_at = now;
+                    let key_label = if !ev.text.is_empty() {
+                        ev.text.clone()
+                    } else {
+                        ev.code.to_string()
+                    };
+                    rec.steps.push(MacroStep {
+                        kind: "key".into(),
+                        delay_ms,
+                        rx: None,
+                        ry: None,
+                        rx2: None,
+                        ry2: None,
+                        duration_ms: None,
+                        key: Some(key_label),
+                    });
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1209,6 +2298,7 @@ impl CoreService {
             },
             device_id: device_id.to_string(),
             last_event_at: std::time::Instant::now(),
+            pending_down: None,
             steps: Vec::new(),
         });
     }
@@ -1223,7 +2313,6 @@ impl CoreService {
         let script = MacroScript {
             id: rec.id,
             name: rec.name,
-            device_id: rec.device_id,
             created_at: chrono::Utc::now().to_rfc3339(),
             steps: rec.steps,
         };
@@ -1240,45 +2329,93 @@ impl CoreService {
             .unwrap_or_default()
     }
 
-    pub async fn run_mobile_macro(&self, macro_id: &str, device_ids: &[String]) -> Result<(), String> {
-        use std::sync::atomic::Ordering;
+    pub async fn run_mobile_macro(
+        &self,
+        macro_id: &str,
+        device_ids: &[String],
+        opts: PlayOptions,
+    ) -> Result<(), String> {
         let script = self
             .list_mobile_macros()
             .into_iter()
             .find(|m| m.id == macro_id)
             .ok_or_else(|| format!("macro {macro_id} not found"))?;
+        let loops = opts.loops.max(1) as usize;
+        let speed = if opts.speed > 0.0 {
+            opts.speed.clamp(0.25, 4.0)
+        } else {
+            1.0
+        };
         self.macro_cancel.store(false, Ordering::SeqCst);
-        for dev_id in device_ids {
-            for step in &script.steps {
-                if self.macro_cancel.load(Ordering::SeqCst) {
-                    return Ok(());
+
+        let futs: Vec<_> = device_ids
+            .iter()
+            .map(|dev_id| {
+                let dev_id = dev_id.clone();
+                let steps = script.steps.clone();
+                let cancel = Arc::clone(&self.macro_cancel);
+                let avo = Arc::clone(&self.avo);
+                let (base_w, base_h) = self
+                    .store
+                    .get_mobile_device(&dev_id)
+                    .map(|d| (d.screen_w.max(480), d.screen_h.max(854)))
+                    .unwrap_or((780, 1688));
+                let (w, h) = if avo.is_landscape(&dev_id) {
+                    (base_h, base_w)
+                } else {
+                    (base_w, base_h)
+                };
+                async move {
+                    let Some(adb) = avo.adb_for(&dev_id) else {
+                        return;
+                    };
+                    let ctl = mobile_engine::control::Control::new(&adb);
+                    for _ in 0..loops {
+                        for step in &steps {
+                            if cancel.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            if step.delay_ms > 0 {
+                                let scaled = ((step.delay_ms as f64) / speed).round() as u64;
+                                if scaled > 0 {
+                                    tokio::time::sleep(Duration::from_millis(scaled)).await;
+                                }
+                            }
+                            if cancel.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            match step.kind.as_str() {
+                                "tap" => {
+                                    let x = (step.rx.unwrap_or(0.5) * w as f64).round() as i32;
+                                    let y = (step.ry.unwrap_or(0.5) * h as f64).round() as i32;
+                                    let _ = ctl.tap(x, y).await;
+                                }
+                                "swipe" => {
+                                    let x1 = (step.rx.unwrap_or(0.5) * w as f64).round() as i32;
+                                    let y1 = (step.ry.unwrap_or(0.5) * h as f64).round() as i32;
+                                    let x2 = (step.rx2.unwrap_or(0.5) * w as f64).round() as i32;
+                                    let y2 = (step.ry2.unwrap_or(0.5) * h as f64).round() as i32;
+                                    let dur = step.duration_ms.unwrap_or(300).clamp(50, 10_000) as u32;
+                                    let _ = ctl.swipe(x1, y1, x2, y2, dur).await;
+                                }
+                                "key" => {
+                                    if let Some(ref k) = step.key {
+                                        let _ = ctl.press_key(k).await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
                 }
-                if step.delay_ms > 0 {
-                    tokio::time::sleep(Duration::from_millis(step.delay_ms.min(5000))).await;
-                }
-                if self.macro_cancel.load(Ordering::SeqCst) {
-                    return Ok(());
-                }
-                self.avo.send_view_input(
-                    dev_id,
-                    &ViewInputEvent {
-                        kind: step.kind.clone(),
-                        phase: String::new(),
-                        rx: step.rx,
-                        ry: step.ry,
-                        dy: step.dy,
-                        code: step.code,
-                        down: step.down,
-                        text: step.text.clone(),
-                    },
-                );
-            }
-        }
+            })
+            .collect();
+        join_all(futs).await;
         Ok(())
     }
 
     pub fn stop_mobile_macro(&self) {
-        self.macro_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.macro_cancel.store(true, Ordering::SeqCst);
     }
 
     pub fn save_mobile_macro(&self, script: &MacroScript) -> Result<(), String> {
@@ -1288,6 +2425,9 @@ impl CoreService {
     }
 
     pub fn delete_mobile_macro(&self, id: &str) -> Result<(), String> {
+        if !is_safe_id(id) {
+            return Err("invalid macro id".into());
+        }
         let p = self.macros_dir().join(format!("{id}.json"));
         if p.exists() {
             fs::remove_file(p).map_err(|e| e.to_string())?;
@@ -1295,111 +2435,346 @@ impl CoreService {
         Ok(())
     }
 
-    pub fn start_mobile_sync(&self, master: &str, slaves: Vec<String>, jitter_ms: u64) -> Value {
-        self.sync.start(master.to_string(), slaves.clone(), jitter_ms);
-        self.avo.set_sync_role(master, "master", slaves.len());
-        for s in &slaves {
-            self.avo.set_sync_role(s, "slave", slaves.len());
+    pub fn start_mobile_sync(
+        &self,
+        master: &str,
+        followers: Vec<String>,
+        jitter: Jitter,
+    ) -> SyncStatus {
+        let sj = SyncJitter {
+            enabled: jitter.enabled,
+            delay_min_ms: jitter.delay_min_ms.max(0),
+            delay_max_ms: jitter.delay_max_ms.max(jitter.delay_min_ms.max(0)),
+            offset_px: jitter.offset_px.clamp(0, 64),
+        };
+        self.sync.start(master.to_string(), followers.clone(), sj);
+        self.avo.set_sync_role(master, "master", followers.len());
+        for f in &followers {
+            self.avo.set_sync_role(f, "slave", followers.len());
         }
         self.mobile_sync_status()
     }
 
-    pub fn stop_mobile_sync(&self) -> Value {
-        if let Some((master, slaves)) = self.sync.stop_and_take() {
+    pub fn stop_mobile_sync(&self) -> SyncStatus {
+        if let Some((master, followers)) = self.sync.stop_and_take() {
             self.avo.set_sync_role(&master, "", 0);
-            for s in slaves {
-                self.avo.set_sync_role(&s, "", 0);
+            for f in followers {
+                self.avo.set_sync_role(&f, "", 0);
             }
         }
         self.mobile_sync_status()
     }
 
-    pub fn mobile_sync_status(&self) -> Value {
-        let (active, master, slaves) = self.sync.status();
-        json!({
-            "active": active,
-            "master": master,
-            "slaves": slaves,
-        })
+    pub fn mobile_sync_status(&self) -> SyncStatus {
+        let (active, master_id, followers, sj) = self.sync.status();
+        SyncStatus {
+            active,
+            master_id,
+            followers,
+            jitter: Jitter {
+                enabled: sj.enabled,
+                delay_min_ms: sj.delay_min_ms,
+                delay_max_ms: sj.delay_max_ms,
+                offset_px: sj.offset_px,
+            },
+        }
     }
 
     pub fn mirror_master_input(self: &Arc<Self>, device_id: &str, ev: ViewInputEvent) {
-        let Some((slaves, jitter_ms)) = self.sync.targets_for(device_id) else {
+        let Some((followers, jitter)) = self.sync.targets_for(device_id) else {
             return;
         };
-        for slave in slaves {
+        for follower in followers {
             let avo = Arc::clone(&self.avo);
-            let ev_clone = ev.clone();
+            let mut ev_clone = ev.clone();
+            let jitter = jitter.clone();
             tokio::spawn(async move {
-                if jitter_ms > 0 {
-                    let mut b = [0u8; 2];
-                    let _ = getrandom::getrandom(&mut b);
-                    let delay = (u16::from_le_bytes(b) as u64) % jitter_ms.max(1);
-                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                if jitter.enabled {
+                    let mut rnd = [0u8; 4];
+                    let _ = getrandom::getrandom(&mut rnd);
+                    let r0 = u16::from_le_bytes([rnd[0], rnd[1]]) as i64;
+                    let r1 = rnd[2] as i32;
+                    let r2 = rnd[3] as i32;
+                    let min_ms = jitter.delay_min_ms.max(0);
+                    let max_ms = jitter.delay_max_ms.max(min_ms);
+                    let span = (max_ms - min_ms).max(1);
+                    let delay = (min_ms + (r0 % span)) as u64;
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                    }
+                    if jitter.offset_px > 0 && ev_clone.rx > 0.0 && ev_clone.ry > 0.0 {
+                        // Convert pixel offset to normalized screen fraction (approx 1080p reference).
+                        let dx = (((r1 % (2 * jitter.offset_px + 1)) - jitter.offset_px) as f64) / 1080.0;
+                        let dy = (((r2 % (2 * jitter.offset_px + 1)) - jitter.offset_px) as f64) / 1920.0;
+                        ev_clone.rx = (ev_clone.rx + dx).clamp(0.0, 1.0);
+                        ev_clone.ry = (ev_clone.ry + dy).clamp(0.0, 1.0);
+                    }
                 }
-                avo.send_view_input(&slave, &ev_clone);
+                avo.send_view_input(&follower, &ev_clone);
             });
         }
     }
 
     // --- Media Tool (yt-dlp) ---
 
-    pub fn media_tool_status(&self) -> Value {
-        let out = Command::new("yt-dlp").arg("--version").output();
-        match out {
-            Ok(o) if o.status.success() => json!({
-                "installed": true,
-                "version": String::from_utf8_lossy(&o.stdout).trim(),
-            }),
-            _ => json!({
-                "installed": false,
-                "version": "",
-            }),
+    pub fn media_tool_status(&self) -> MediaToolStatus {
+        let managed_dir = self.dirs.tools();
+        let default_dir = dirs::download_dir()
+            .unwrap_or_else(|| self.dirs.uploads())
+            .to_string_lossy()
+            .into_owned();
+        let ffmpeg = find_binary("ffmpeg", Some(&managed_dir)).is_some();
+        if let Some((bin, managed)) = find_binary("yt-dlp", Some(&managed_dir)) {
+            let ok = Command::new(&bin)
+                .arg("--version")
+                .output()
+                .is_ok_and(|o| o.status.success());
+            if ok {
+                return MediaToolStatus {
+                    installed: true,
+                    managed,
+                    path: bin.to_string_lossy().into_owned(),
+                    ffmpeg,
+                    default_dir,
+                };
+            }
+        }
+        MediaToolStatus {
+            installed: false,
+            managed: false,
+            path: String::new(),
+            ffmpeg,
+            default_dir,
         }
     }
 
-    pub async fn download_media(&self, req: &Value) -> Result<Value, String> {
-        let url = req
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        if url.is_empty() {
-            return Err("media URL is required".into());
-        }
-        let dir = req
-            .get("dir")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| dirs::download_dir().unwrap_or_else(|| self.dirs.uploads()));
-        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let out_tpl = dir.join("%(title)s.%(ext)s");
-        let output = tokio::process::Command::new("yt-dlp")
-            .args([
-                "--no-playlist",
-                "-o",
-                &out_tpl.to_string_lossy(),
-                "--print",
-                "after_move:filepath",
-                &url,
-            ])
-            .output()
+    pub async fn install_media_tool(&self) -> Result<MediaToolStatus, String> {
+        let asset = if cfg!(target_os = "macos") {
+            "yt-dlp_macos"
+        } else if cfg!(target_os = "windows") {
+            "yt-dlp.exe"
+        } else {
+            "yt-dlp"
+        };
+        let url = format!("https://github.com/yt-dlp/yt-dlp/releases/latest/download/{asset}");
+        let client = reqwest::Client::builder()
+            .user_agent(format!("AnyProfile/{}", self.version))
+            .timeout(Duration::from_secs(120))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client
+            .get(&url)
+            .send()
             .await
-            .map_err(|e| format!("run yt-dlp: {e}"))?;
+            .map_err(|e| format!("download yt-dlp: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("download yt-dlp failed: HTTP {}", resp.status()));
+        }
+        let dir = self.dirs.tools();
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let bin_name = if cfg!(target_os = "windows") {
+            "yt-dlp.exe"
+        } else {
+            "yt-dlp"
+        };
+        let dst = dir.join(bin_name);
+        let tmp = dir.join(format!(".{bin_name}.tmp-{}", Self::random_id()));
+        let mut f = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                e.to_string()
+            })?;
+            f.write_all(&chunk).map_err(|e| {
+                let _ = fs::remove_file(&tmp);
+                e.to_string()
+            })?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = f.set_permissions(fs::Permissions::from_mode(0o755));
+        }
+        drop(f);
+        fs::rename(&tmp, &dst).map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            e.to_string()
+        })?;
+        let st = self.media_tool_status();
+        if !st.installed {
+            return Err("downloaded yt-dlp binary failed --version check".into());
+        }
+        Ok(st)
+    }
+
+    pub async fn download_media(
+        &self,
+        req: &MediaDownloadRequest,
+    ) -> Result<MediaDownloadResult, String> {
+        let clean_url = req.url.trim();
+        let parsed = url::Url::parse(clean_url).map_err(|_| "media URL must be valid http/https".to_string())?;
+        if (parsed.scheme() != "http" && parsed.scheme() != "https") || parsed.host_str().is_none()
+        {
+            return Err("media URL must use http or https with a valid host".into());
+        }
+        let status = self.media_tool_status();
+        if !status.installed {
+            return Err("yt-dlp is not installed".into());
+        }
+        let out_dir_path = if req.out_dir.trim().is_empty() {
+            PathBuf::from(&status.default_dir)
+        } else {
+            PathBuf::from(req.out_dir.trim())
+        };
+        fs::create_dir_all(&out_dir_path).map_err(|e| e.to_string())?;
+
+        let mut args: Vec<String> = Vec::new();
+        if !req.playlist {
+            args.push("--no-playlist".into());
+        }
+        match req.format.trim() {
+            "" | "best" => {}
+            "mp4" => {
+                args.extend([
+                    "-f".into(),
+                    "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b".into(),
+                    "--merge-output-format".into(),
+                    "mp4".into(),
+                ]);
+            }
+            "audio" => {
+                args.extend([
+                    "-x".into(),
+                    "--audio-format".into(),
+                    "mp3".into(),
+                ]);
+            }
+            custom => {
+                if custom.starts_with('-') || custom.contains(['\r', '\n', '\0']) {
+                    return Err("invalid media format selector".into());
+                }
+                args.extend(["-f".into(), custom.to_string()]);
+            }
+        }
+
+        let mut used_profile = String::new();
+        let mut used_cookies = false;
+        let mut used_proxy = false;
+        let mut _relay_guard: Option<netproxy::Relay> = None;
+        let mut tmp_cookie_file: Option<PathBuf> = None;
+
+        if !req.profile.trim().is_empty() {
+            let pid = self.resolve_profile_id(req.profile.trim())?;
+            let prof = self.store.get_profile(&pid).map_err(|e| e.to_string())?;
+            used_profile = prof.name.clone();
+
+            // Route yt-dlp through a local proxy relay so proxy credentials never leak in argv and real IP stays hidden.
+            if !prof.proxy_id.is_empty()
+                && let Some(up) = self.resolve_mobile_upstream(&prof.proxy_id)?
+            {
+                let relay = netproxy::Relay::start(up, 0).await?;
+                args.extend(["--proxy".into(), format!("http://127.0.0.1:{}", relay.port())]);
+                _relay_guard = Some(relay);
+                used_proxy = true;
+            }
+
+            // Export live cookies from the profile into a 0600 Netscape cookies.txt when running.
+            if let Some(conn) = self.launcher.pipe(&pid)
+                && let Ok(resp) = conn
+                    .call("", "Storage.getCookies", Some(json!({})), Duration::from_secs(10))
+                    .await
+                && let Some(list) = resp.get("cookies").and_then(Value::as_array)
+            {
+                let mut netscape = String::from("# Netscape HTTP Cookie File\n");
+                for c in list {
+                    let domain = c.get("domain").and_then(Value::as_str).unwrap_or_default();
+                    let name = c.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let value = c.get("value").and_then(Value::as_str).unwrap_or_default();
+                    if domain.is_empty() || name.is_empty() {
+                        continue;
+                    }
+                    let include_sub = if domain.starts_with('.') { "TRUE" } else { "FALSE" };
+                    let path = c.get("path").and_then(Value::as_str).unwrap_or("/");
+                    let secure = if c.get("secure").and_then(Value::as_bool).unwrap_or(false) {
+                        "TRUE"
+                    } else {
+                        "FALSE"
+                    };
+                    let exp = c
+                        .get("expires")
+                        .and_then(Value::as_f64)
+                        .map(|v| v.max(0.0) as i64)
+                        .unwrap_or(0);
+                    netscape.push_str(&format!(
+                        "{domain}\t{include_sub}\t{path}\t{secure}\t{exp}\t{name}\t{value}\n"
+                    ));
+                }
+                let ck_path = std::env::temp_dir()
+                    .join(format!("ap-media-cookies-{}.txt", Self::random_id()));
+                if write_file_atomic_0600(&ck_path, netscape.as_bytes()).is_ok() {
+                    args.extend(["--cookies".into(), ck_path.to_string_lossy().into_owned()]);
+                    tmp_cookie_file = Some(ck_path);
+                    used_cookies = true;
+                }
+            }
+        }
+
+        let out_tpl = out_dir_path.join("%(title)s.%(ext)s");
+        args.extend([
+            "-o".into(),
+            out_tpl.to_string_lossy().into_owned(),
+            "--print".into(),
+            "after_move:ANYPROFILE_FILE:%(filepath)s".into(),
+            "--print".into(),
+            "ANYPROFILE_META:%(extractor)s\t%(title)s".into(),
+            // End-of-options separator prevents URL argument injection.
+            "--".into(),
+            clean_url.to_string(),
+        ]);
+
+        let output = tokio::process::Command::new(&status.path)
+            .args(&args)
+            .output()
+            .await;
+        if let Some(ck) = tmp_cookie_file {
+            let _ = fs::remove_file(ck);
+        }
+        let output = output.map_err(|e| format!("run yt-dlp: {e}"))?;
         if !output.status.success() {
             return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
         }
-        let path = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        Ok(json!({
-            "path": path,
-            "dir": dir.to_string_lossy(),
-        }))
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let mut files = Vec::new();
+        let mut extractor = String::new();
+        let mut title = String::new();
+        for line in stdout.lines() {
+            if let Some(fp) = line.strip_prefix("ANYPROFILE_FILE:") {
+                let fp = fp.trim();
+                if !fp.is_empty() {
+                    files.push(fp.to_string());
+                }
+            } else if let Some(meta) = line.strip_prefix("ANYPROFILE_META:")
+                && let Some((ext, t)) = meta.split_once('\t')
+            {
+                if extractor.is_empty() {
+                    extractor = ext.trim().to_string();
+                }
+                if title.is_empty() {
+                    title = t.trim().to_string();
+                }
+            }
+        }
+
+        Ok(MediaDownloadResult {
+            files,
+            out_dir: out_dir_path.to_string_lossy().into_owned(),
+            title,
+            extractor,
+            used_profile,
+            used_cookies,
+            used_proxy,
+        })
     }
 }

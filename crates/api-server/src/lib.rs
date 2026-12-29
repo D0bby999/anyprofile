@@ -142,6 +142,12 @@ impl ServerState {
         }
     }
 
+    pub fn release_lease(&self, profile_id: &str) {
+        if let Ok(mut map) = self.sessions.lock() {
+            map.retain(|_, s| s.profile_id != profile_id);
+        }
+    }
+
     fn prune_sessions_locked(map: &mut HashMap<String, SessionLease>, now: i64) {
         map.retain(|_, s| now - s.last_seen <= SESSION_TTL_SECS);
     }
@@ -408,7 +414,14 @@ async fn create_session(
     if !st.verify_auth(&headers) {
         return unauthorized();
     }
-    let profile_id = body.map(|b| b.0.profile).unwrap_or_default();
+    let raw_profile = body.map(|b| b.0.profile).unwrap_or_default();
+    let profile_id = if raw_profile.is_empty() {
+        String::new()
+    } else {
+        st.svc
+            .resolve_profile_id(&raw_profile)
+            .unwrap_or(raw_profile)
+    };
     let now = now_secs();
     let mut map = st.sessions.lock().unwrap();
     ServerState::prune_sessions_locked(&mut map, now);
@@ -578,6 +591,38 @@ async fn act_step(
 ) -> Response {
     if !st.verify_auth(&headers) {
         return unauthorized();
+    }
+    let now = now_secs();
+    {
+        let mut map = st.sessions.lock().unwrap();
+        ServerState::prune_sessions_locked(&mut map, now);
+        if !body.session_id.is_empty() {
+            let Some(lease) = map.get_mut(&body.session_id) else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"ok": false, "error": format!("session {} not found or expired", body.session_id)})),
+                )
+                    .into_response();
+            };
+            lease.last_seen = now;
+        }
+        if let Some(raw_prof) = body.args.get("profile").and_then(Value::as_str)
+            && !raw_prof.is_empty()
+        {
+            let canon = st
+                .svc
+                .resolve_profile_id(raw_prof)
+                .unwrap_or_else(|_| raw_prof.to_string());
+            if let Some((owner_sid, _)) = map.iter().find(|(_, s)| s.profile_id == canon)
+                && owner_sid != &body.session_id
+            {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({"ok": false, "error": format!("profile {canon} is leased by another session")})),
+                )
+                    .into_response();
+            }
+        }
     }
     let res = mcp::dispatch_tool(&st, &body.op, &body.args).await;
     let trace_entry = json!({

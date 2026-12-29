@@ -11,8 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use api_server::ApiServer;
-use core_service::ops::{BulkMobileResult as OpsBulkResult, CompactDiskResult};
-use core_service::pro::pro_base_url;
+use core_service::pro::{pro_base_url, pro_buy_url};
 use core_service::*;
 use mobile_engine::control::Control;
 use mobile_engine::types::Device;
@@ -24,10 +23,8 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
-use crate::{AppState, smoke};
+use crate::{AppState, smoke, tray};
 
-/// Strictly deserialize a required RPC argument so mismatched payloads return an error
-/// instead of silently overwriting user data with `Default::default()`.
 fn req_arg<T: DeserializeOwned>(args: &[Value], idx: usize) -> Result<T, String> {
     let val = args
         .get(idx)
@@ -36,7 +33,6 @@ fn req_arg<T: DeserializeOwned>(args: &[Value], idx: usize) -> Result<T, String>
     serde_json::from_value(val).map_err(|e| format!("invalid argument at index {idx}: {e}"))
 }
 
-/// Deserialize an optional/nullable RPC argument (missing or null falls back to Default).
 fn opt_arg<T: DeserializeOwned + Default>(args: &[Value], idx: usize) -> Result<T, String> {
     match args.get(idx) {
         None | Some(Value::Null) => Ok(T::default()),
@@ -68,6 +64,125 @@ fn to_val(v: impl serde::Serialize) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
 }
 
+/// Write a secret to clipboard and clear it automatically after 90 seconds if unchanged.
+fn copy_secret(app: &AppHandle, secret: String) -> Result<(), String> {
+    app.clipboard()
+        .write_text(secret.clone())
+        .map_err(|e| e.to_string())?;
+    let h = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        if let Ok(cur) = h.clipboard().read_text()
+            && cur == secret
+        {
+            let _ = h.clipboard().write_text(String::new());
+        }
+    });
+    Ok(())
+}
+
+fn mcp_setup_text(client: &str, port: u16, token: &str) -> Result<String, String> {
+    let url = format!("http://127.0.0.1:{port}/mcp");
+    let auth = format!("Bearer {token}");
+    let headers = json!({ "Authorization": auth });
+    let wrap = |top: &str, inner: Value| -> String {
+        let mut s = serde_json::to_string_pretty(&json!({ top: { "anyprofile": inner } }))
+            .unwrap_or_default();
+        s.push('\n');
+        s
+    };
+    match client {
+        "claude" => Ok(format!(
+            r#"claude mcp add --scope user --transport http anyprofile {url} --header "Authorization: {auth}""#
+        )),
+        "gemini" => Ok(format!(
+            r#"gemini mcp add -s user --transport http anyprofile {url} --header "Authorization: {auth}""#
+        )),
+        "codex" => Ok(format!(
+            "[mcp_servers.anyprofile]\nurl = {url:?}\nhttp_headers = {{ \"Authorization\" = {auth:?} }}\n"
+        )),
+        "opencode" => {
+            let mut s = serde_json::to_string_pretty(&json!({
+                "$schema": "https://opencode.ai/config.json",
+                "mcp": { "anyprofile": { "type": "remote", "url": url, "headers": headers } }
+            }))
+            .unwrap_or_default();
+            s.push('\n');
+            Ok(s)
+        }
+        "cursor" => Ok(wrap("mcpServers", json!({ "url": url, "headers": headers }))),
+        "vscode" => Ok(wrap(
+            "servers",
+            json!({ "type": "http", "url": url, "headers": headers }),
+        )),
+        "antigravity" | "windsurf" => Ok(wrap(
+            "mcpServers",
+            json!({ "serverUrl": url, "headers": headers }),
+        )),
+        "other" | "" => Ok(wrap(
+            "mcpServers",
+            json!({ "type": "http", "url": url, "headers": headers }),
+        )),
+        unknown => Err(format!("mcp_client_unknown: no setup for {unknown:?}")),
+    }
+}
+
+fn is_read_only_rpc(method: &str) -> bool {
+    matches!(
+        method,
+        "StartupError"
+            | "SmokeMode"
+            | "SmokePage"
+            | "ReportSmokeResult"
+            | "Onboarded"
+            | "Language"
+            | "FileVaultOn"
+            | "Defaults"
+            | "MaxConcurrentLaunches"
+            | "UpdateStatus"
+            | "CopyDiagnostics"
+            | "ListProfiles"
+            | "ListProfilesPage"
+            | "ListProxies"
+            | "ListFolders"
+            | "Sites"
+            | "ListTemplates"
+            | "ListExtensions"
+            | "Snapshots"
+            | "SnapshotSettings"
+            | "Storage"
+            | "Engines"
+            | "EngineStatus"
+            | "EngineReleases"
+            | "Personas"
+            | "MobileAvailability"
+            | "MobileHostStats"
+            | "MobileFastStart"
+            | "ListMobileDevices"
+            | "MobileMetrics"
+            | "MobileWindowMuted"
+            | "MobileWindowOnTop"
+            | "MobilePlayProtectInfo"
+            | "MobileSyncStatus"
+            | "ListMobileMacros"
+            | "MobileMacroRecording"
+            | "ListAPKs"
+            | "ListTrashedAPKs"
+            | "ListAPKAccounts"
+            | "ListTrashedAPKAccounts"
+            | "APKHostStatus"
+            | "APKHostConfig"
+            | "MediaToolStatus"
+            | "APIStatus"
+            | "AgentProfiles"
+            | "ActiveHandoffs"
+            | "ProStatus"
+            | "ProCheck"
+            | "ProAccountStatus"
+            | "Sessions"
+    )
+}
+
 #[tauri::command]
 pub async fn rpc(
     app: AppHandle,
@@ -75,6 +190,9 @@ pub async fn rpc(
     method: String,
     args: Vec<Value>,
 ) -> Result<Value, String> {
+    if state.db_read_only && !is_read_only_rpc(&method) {
+        return Err(state.startup_error.clone());
+    }
     let svc = Arc::clone(&state.svc);
     match method.as_str() {
         // --- App lifecycle, smoke & updates ---
@@ -131,23 +249,36 @@ pub async fn rpc(
         }
         "TakeWhatsNew" => {
             let last_seen = svc.store.get_setting("whats_new_seen").unwrap_or_default();
-            let show = !state.smoke_mode && !last_seen.is_empty() && last_seen != svc.version;
+            let notes = svc.store.get_setting("update_notes").unwrap_or_default();
+            let show = !state.smoke_mode
+                && !last_seen.is_empty()
+                && last_seen != svc.version
+                && !notes.is_empty();
             if !state.smoke_mode && last_seen != svc.version {
                 let _ = svc.store.set_setting("whats_new_seen", &svc.version);
             }
             to_val(WhatsNew {
-                show,
                 version: if show { svc.version.clone() } else { String::new() },
-                notes: String::new(),
+                notes: if show { notes } else { String::new() },
             })
         }
         "UpdateStatus" => to_val(svc.update_status()),
         "CheckUpdate" => to_val(svc.check_update_live().await),
         "InstallUpdate" => {
-            let _ = app.emit("update:progress", json!({"phase": "opening", "percent": 100}));
-            let _ = app
-                .opener()
-                .open_url("https://github.com/D0bby999/anyprofile/releases/latest", None::<&str>);
+            let running_web = svc.launcher.running_infos().len();
+            let running_mob = svc.avo.running_devices().len();
+            if running_web + running_mob > 0 {
+                return Err(format!(
+                    "profiles_open: close the {} running browser(s) and {} mobile device(s) before updating",
+                    running_web, running_mob
+                ));
+            }
+            app.opener()
+                .open_url(
+                    "https://github.com/D0bby999/anyprofile/releases/latest",
+                    None::<&str>,
+                )
+                .map_err(|e| format!("open release page: {e}"))?;
             Ok(Value::Null)
         }
         "SetUpdateAuto" => {
@@ -169,11 +300,29 @@ pub async fn rpc(
             }
             #[cfg(target_os = "macos")]
             {
-                let _ = Command::new("open").args(["-R", &p]).spawn();
+                Command::new("open")
+                    .args(["-R", &p])
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
             {
-                let _ = app.opener().open_path(&p, None::<&str>);
+                Command::new("explorer")
+                    .arg(format!("/select,{p}"))
+                    .spawn()
+                    .map_err(|e| e.to_string())?;
+            }
+            #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+            {
+                let target = PathBuf::from(&p);
+                let dir = target
+                    .parent()
+                    .unwrap_or(&target)
+                    .to_string_lossy()
+                    .into_owned();
+                app.opener()
+                    .open_path(dir, None::<&str>)
+                    .map_err(|e| e.to_string())?;
             }
             Ok(Value::Null)
         }
@@ -195,9 +344,20 @@ pub async fn rpc(
         }
         "QuickCreate" => {
             let site_id = str_arg(&args, 0);
+            let defs = svc.defaults();
             let inp = NewProfile {
+                engine: defs.engine,
+                proxy_id: if defs.proxy == "auto" {
+                    svc.next_free_proxy().unwrap_or_default()
+                } else {
+                    String::new()
+                },
                 sites: if site_id.is_empty() {
-                    vec![]
+                    if defs.site.is_empty() {
+                        vec![]
+                    } else {
+                        vec![defs.site]
+                    }
                 } else {
                     vec![site_id]
                 },
@@ -207,18 +367,7 @@ pub async fn rpc(
         }
         "CreateProfiles" => {
             let bulk: BulkCreate = req_arg(&args, 0)?;
-            let mut out = Vec::new();
-            for i in 0..bulk.count.max(1) {
-                let mut item = bulk.base.clone();
-                if !bulk.prefix.is_empty() {
-                    item.name = format!("{} #{}", bulk.prefix, i + 1);
-                }
-                if let Some(px) = bulk.proxy_ids.get(i) {
-                    item.proxy_id = px.clone();
-                }
-                out.push(svc.create_profile(&item)?);
-            }
-            to_val(out)
+            to_val(svc.create_profiles(&bulk)?)
         }
         "CreateProfileFromTemplate" => {
             let tpl_id = str_arg(&args, 0);
@@ -257,7 +406,7 @@ pub async fn rpc(
         "TrashProfile" => {
             let id = str_arg(&args, 0);
             if svc.launcher.is_running_or_starting(&id) {
-                let _ = svc.launcher.stop(&id).await;
+                svc.launcher.stop(&id).await?;
             }
             svc.trash_profile(&id)?;
             Ok(Value::Null)
@@ -283,7 +432,14 @@ pub async fn rpc(
             Ok(Value::Null)
         }
         "StopProfile" => {
-            svc.launcher.stop(&str_arg(&args, 0)).await?;
+            let id = str_arg(&args, 0);
+            svc.launcher.stop(&id).await?;
+            if let Ok(g) = state.api.lock()
+                && let Some(a) = g.as_ref()
+            {
+                a.state.release_lease(&id);
+                a.state.resolve_handoff(&id, false);
+            }
             Ok(Value::Null)
         }
         "StartProfiles" => {
@@ -307,7 +463,16 @@ pub async fn rpc(
             to_val(errs)
         }
         "FocusProfile" => to_val(svc.launcher.focus(&str_arg(&args, 0))),
-        "ArrangeWindows" => to_val(svc.launcher.running_infos().len()),
+        "ArrangeWindows" => {
+            let running = svc.launcher.running_infos();
+            let mut focused = 0usize;
+            for info in &running {
+                if svc.launcher.focus(&info.profile_id) {
+                    focused += 1;
+                }
+            }
+            to_val(focused)
+        }
         "MatchExit" => {
             svc.match_exit(&str_arg(&args, 0)).await?;
             Ok(Value::Null)
@@ -328,11 +493,10 @@ pub async fn rpc(
             let ids: Vec<String> = req_arg(&args, 0)?;
             let tag = str_arg(&args, 1);
             for id in ids {
-                if let Ok(mut p) = svc.store.get_profile(&id)
-                    && !p.tags.contains(&tag)
-                {
+                let mut p = svc.store.get_profile(&id).map_err(|e| e.to_string())?;
+                if !p.tags.contains(&tag) {
                     p.tags.push(tag.clone());
-                    let _ = svc.store.update_profile(&p);
+                    svc.store.update_profile(&p).map_err(|e| e.to_string())?;
                 }
             }
             svc.notify("profiles");
@@ -342,10 +506,9 @@ pub async fn rpc(
             let ids: Vec<String> = req_arg(&args, 0)?;
             let pinned = bool_arg(&args, 1);
             for id in ids {
-                if let Ok(mut p) = svc.store.get_profile(&id) {
-                    p.pinned = pinned;
-                    let _ = svc.store.update_profile(&p);
-                }
+                let mut p = svc.store.get_profile(&id).map_err(|e| e.to_string())?;
+                p.pinned = pinned;
+                svc.store.update_profile(&p).map_err(|e| e.to_string())?;
             }
             svc.notify("profiles");
             Ok(Value::Null)
@@ -354,10 +517,9 @@ pub async fn rpc(
             let ids: Vec<String> = req_arg(&args, 0)?;
             let sites: Vec<String> = req_arg(&args, 1)?;
             for id in ids {
-                if let Ok(mut p) = svc.store.get_profile(&id) {
-                    p.sites = sites.clone();
-                    let _ = svc.store.update_profile(&p);
-                }
+                let mut p = svc.store.get_profile(&id).map_err(|e| e.to_string())?;
+                p.sites = sites.clone();
+                svc.store.update_profile(&p).map_err(|e| e.to_string())?;
             }
             svc.notify("profiles");
             Ok(Value::Null)
@@ -367,7 +529,9 @@ pub async fn rpc(
             let ext_id = str_arg(&args, 1);
             let on = bool_arg(&args, 2);
             for id in ids {
-                let _ = svc.store.set_profile_extension(&id, &ext_id, on);
+                svc.store
+                    .set_profile_extension(&id, &ext_id, on)
+                    .map_err(|e| e.to_string())?;
             }
             svc.notify("profiles");
             Ok(Value::Null)
@@ -382,33 +546,7 @@ pub async fn rpc(
         "UpdateProxy" => {
             let id = str_arg(&args, 0);
             let meta: ProxyMeta = req_arg(&args, 1)?;
-            let mut cur = svc.store.get_proxy(&id).map_err(|e| e.to_string())?;
-            cur.label = meta.label;
-            cur.note = meta.note;
-            cur.expires_on = meta.expires_on;
-            if !meta.host.is_empty() && meta.port > 0 {
-                cur.scheme = meta.scheme;
-                cur.host = meta.host;
-                cur.port = meta.port;
-                cur.username = meta.username;
-                svc.store
-                    .update_proxy_connection(&cur, true)
-                    .map_err(|e| e.to_string())?;
-                if !meta.keep_password {
-                    svc.secrets
-                        .set(
-                            storage_core::secrets::SERVICE_PROXY,
-                            &id,
-                            meta.password.as_bytes(),
-                        )
-                        .map_err(|e| format!("save proxy password: {e}"))?;
-                }
-            } else {
-                svc.store
-                    .update_proxy_meta(&id, &cur.label, &cur.note, &cur.expires_on)
-                    .map_err(|e| e.to_string())?;
-            }
-            svc.notify("proxies");
+            svc.update_proxy(&id, &meta)?;
             Ok(Value::Null)
         }
         "DeleteProxy" => {
@@ -417,26 +555,51 @@ pub async fn rpc(
         }
         "CheckProxy" => to_val(svc.check_proxy(&str_arg(&args, 0)).await?),
         "CheckAllProxies" => {
+            use futures_util::stream::{self, StreamExt};
             let list = svc.store.list_proxies().map_err(|e| e.to_string())?;
-            let mut failed = 0;
-            for p in list {
-                if svc.check_proxy(&p.id).await.is_err() {
-                    failed += 1;
-                }
-            }
+            let results: Vec<Result<_, String>> = stream::iter(list)
+                .map(|p| {
+                    let s = Arc::clone(&svc);
+                    async move { s.check_proxy(&p.id).await }
+                })
+                .buffer_unordered(8)
+                .collect()
+                .await;
+            let failed = results.into_iter().filter(|r| r.is_err()).count();
             to_val(failed)
         }
-        "ImportProxies" => to_val(svc.import_proxies(&str_arg(&args, 0), &str_arg(&args, 1))?),
+        "ImportProxies" => {
+            to_val(
+                svc.import_proxies(&str_arg(&args, 0), &str_arg(&args, 1))
+                    .await?,
+            )
+        }
         "AssignProxiesMany" => {
             let ids: Vec<String> = req_arg(&args, 0)?;
-            let proxy_id = str_arg(&args, 1);
+            let proxy_mode = str_arg(&args, 1);
+            let mut free_iter = if proxy_mode == "auto" {
+                svc.free_proxy_ids().into_iter()
+            } else {
+                Vec::new().into_iter()
+            };
             let mut errs = HashMap::new();
             for id in ids {
+                let target_proxy = match proxy_mode.as_str() {
+                    "auto" => match free_iter.next() {
+                        Some(pid) => pid,
+                        None => {
+                            errs.insert(id, "no free proxy available".into());
+                            continue;
+                        }
+                    },
+                    "none" | "" => String::new(),
+                    other => other.to_string(),
+                };
                 match svc.store.get_profile(&id) {
                     Ok(mut p) => {
-                        p.proxy_id = proxy_id.clone();
-                        if let Err(e) = svc.store.update_profile(&p) {
-                            errs.insert(id, e.to_string());
+                        p.proxy_id = target_proxy;
+                        if let Err(e) = svc.update_profile(&p) {
+                            errs.insert(id, e);
                         }
                     }
                     Err(e) => {
@@ -451,7 +614,7 @@ pub async fn rpc(
         // --- Folders, Sites, Templates, Extensions, Accounts, Cookies, Bookmarks ---
         "ListFolders" => {
             let (folders, unfiled) = svc.list_folders()?;
-            to_val(json!({ "folders": folders, "unfiled": unfiled }))
+            to_val(FolderList { folders, unfiled })
         }
         "CreateFolder" => to_val(svc.create_folder(&str_arg(&args, 0), &str_arg(&args, 1))?),
         "RenameFolder" => {
@@ -628,7 +791,7 @@ pub async fn rpc(
         }
         "CopyAccountPassword" => {
             let pw = svc.get_account_password(&str_arg(&args, 0), &str_arg(&args, 1))?;
-            app.clipboard().write_text(pw).map_err(|e| e.to_string())?;
+            copy_secret(&app, pw)?;
             Ok(Value::Null)
         }
         "ClearAccountPassword" => {
@@ -709,7 +872,7 @@ pub async fn rpc(
             to_val(svc.import_bookmarks(&pid, &folder, &html)?)
         }
 
-        // --- Snapshots, Storage & Backups ---
+        // --- Snapshots, Storage & Encrypted Backups ---
         "Snapshots" => to_val(
             svc.store
                 .snapshots(&str_arg(&args, 0))
@@ -760,44 +923,60 @@ pub async fn rpc(
                     .dialog()
                     .file()
                     .set_title("Select Backup Archive")
-                    .add_filter("AnyProfile Backup", &["zip", "apbackup"])
+                    .add_filter("AnyProfile Backup", &["apbackup", "zip"])
                     .blocking_pick_file()
                     .and_then(|p| p.into_path().ok())
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .unwrap_or_default()
             })
             .await
             .map_err(|e| e.to_string())?;
-            to_val(picked)
+            let display = match picked {
+                Some(p) => {
+                    let name = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p.to_string_lossy().into_owned());
+                    if let Ok(mut g) = state.picked_backup.lock() {
+                        *g = Some(p);
+                    }
+                    name
+                }
+                None => String::new(),
+            };
+            to_val(display)
         }
         "ExportBackup" => {
-            let path = str_arg(&args, 0);
-            let dst = if path.is_empty() {
-                let app_c = app.clone();
-                let picked = tokio::task::spawn_blocking(move || {
-                    app_c
-                        .dialog()
-                        .file()
-                        .set_title("Export AnyProfile Backup")
-                        .set_file_name("anyprofile-backup.zip")
-                        .add_filter("ZIP Archive", &["zip"])
-                        .blocking_save_file()
-                        .and_then(|p| p.into_path().ok())
-                })
-                .await
-                .map_err(|e| e.to_string())?;
-                let Some(p) = picked else {
-                    return Err("canceled".into());
-                };
-                p
-            } else {
-                PathBuf::from(path)
+            let password = str_arg(&args, 0);
+            let app_c = app.clone();
+            let default_name = format!(
+                "anyprofile-{}.apbackup",
+                chrono::Utc::now().format("%Y%m%d")
+            );
+            let picked = tokio::task::spawn_blocking(move || {
+                app_c
+                    .dialog()
+                    .file()
+                    .set_title("Export AnyProfile Backup")
+                    .set_file_name(&default_name)
+                    .add_filter("AnyProfile Backup", &["apbackup"])
+                    .blocking_save_file()
+                    .and_then(|p| p.into_path().ok())
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            let Some(dst) = picked else {
+                return to_val(BackupResult::default());
             };
-            to_val(svc.export_backup(&dst)?)
+            to_val(svc.export_backup(&dst, &password)?)
         }
         "ImportBackup" => {
-            let src = PathBuf::from(str_arg(&args, 0));
-            to_val(svc.import_backup(&src)?)
+            let password = str_arg(&args, 0);
+            let src = state
+                .picked_backup
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .ok_or_else(|| "pick a backup file first".to_string())?;
+            to_val(svc.import_backup(&src, &password)?)
         }
 
         // --- Engines ---
@@ -814,6 +993,10 @@ pub async fn rpc(
         }
         "EngineReleases" => {
             let id = str_arg(&args, 0);
+            let all_profiles = svc
+                .store
+                .list_profiles(&ProfileFilter::default())
+                .unwrap_or_default();
             let list: Vec<EngineRelease> = svc
                 .engines
                 .iter()
@@ -823,15 +1006,19 @@ pub async fn rpc(
                         .into_iter()
                         .map(|r| {
                             let st = e.status(&r.version);
+                            let count = all_profiles
+                                .iter()
+                                .filter(|p| p.engine == id && p.engine_version == r.version)
+                                .count() as i32;
                             EngineRelease {
+                                engine: id.clone(),
                                 version: r.version,
                                 chromium: r.chromium,
+                                installed: st.installed,
+                                problem: st.problem,
                                 date: r.date,
                                 notes: r.notes,
-                                installed: st.installed,
-                                current: false,
-                                problem: st.problem,
-                                profiles: 0,
+                                profiles: count,
                             }
                         })
                         .collect()
@@ -839,32 +1026,22 @@ pub async fn rpc(
                 .unwrap_or_default();
             to_val(list)
         }
-        "InstallEngine" | "InstallEngineVersion" => {
+        "InstallEngine" => {
+            let id = str_arg(&args, 0);
+            install_engine(&app, &svc, &id, "").await?;
+            Ok(Value::Null)
+        }
+        "InstallEngineVersion" => {
             let id = str_arg(&args, 0);
             let ver = str_arg(&args, 1);
-            let eng = svc
-                .engines
-                .iter()
-                .find(|e| e.id() == id)
-                .cloned()
-                .ok_or_else(|| format!("unknown engine {id}"))?;
-            let app_prog = app.clone();
-            let eng_id = id.clone();
-            let cb = Arc::new(move |done: u64, total: u64| {
-                let _ = app_prog.emit(
-                    "engine:progress",
-                    json!({"engine": eng_id, "done": done, "total": total}),
-                );
-            });
-            eng.install(&ver, Some(cb)).await?;
-            svc.notify("engines");
+            install_engine(&app, &svc, &id, &ver).await?;
             Ok(Value::Null)
         }
         "RemoveEngineVersion" => {
             svc.remove_engine_version(&str_arg(&args, 0), &str_arg(&args, 1))?;
             Ok(Value::Null)
         }
-        "Personas" => to_val(Vec::<Value>::new()),
+        "Personas" => to_val(Vec::<Persona>::new()),
 
         // --- Mobile & APK ---
         "MobileAvailability" => to_val(svc.mobile_availability()),
@@ -879,6 +1056,7 @@ pub async fn rpc(
                     if bool_arg(&args, 0) { "1" } else { "0" },
                 )
                 .map_err(|e| e.to_string())?;
+            svc.notify("settings");
             Ok(Value::Null)
         }
         "SetMobilePerfMode" => {
@@ -905,16 +1083,15 @@ pub async fn rpc(
             Ok(Value::Null)
         }
         "InstallMobileRuntime" => {
-            let _ = app.emit("apk:progress", json!({"phase": "runtime", "percent": 0}));
-            let _ = app
-                .opener()
-                .open_url(format!("{}/downloads", pro_base_url()), None::<&str>);
+            app.opener()
+                .open_url(format!("{}/downloads", pro_base_url()), None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "OpenMobileRuntimeSource" => {
-            let _ = app
-                .opener()
-                .open_url("https://github.com/D0bby999/anyprofile", None::<&str>);
+            app.opener()
+                .open_url("https://github.com/D0bby999/anyprofile", None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "ListMobileDevices" => {
@@ -922,6 +1099,7 @@ pub async fn rpc(
             to_val(svc.list_mobile_devices(&f)?)
         }
         "CreateMobileDevice" => {
+            svc.require_pro()?;
             let inp: MobileInput = req_arg(&args, 0)?;
             to_val(svc.create_mobile_device(&inp)?)
         }
@@ -954,7 +1132,14 @@ pub async fn rpc(
             if inp.density > 0 {
                 cur.density = inp.density;
             }
-            cur.with_gms = inp.with_gms;
+            if let Some(gms) = inp.with_gms {
+                cur.with_gms = gms;
+            }
+            if let Some(tpl) = inp.identity_template
+                && !tpl.trim().is_empty()
+            {
+                cur.identity_json = CoreService::build_identity_json(&tpl);
+            }
             cur.notes = inp.notes;
             cur.tags = inp.tags;
             cur.pinned = inp.pinned;
@@ -964,7 +1149,7 @@ pub async fn rpc(
         "TrashMobileDevice" | "TrashAPKAccount" => {
             let id = str_arg(&args, 0);
             if svc.avo.is_running_or_starting(&id) {
-                let _ = svc.stop_mobile_device(&id).await;
+                svc.stop_mobile_device(&id).await?;
             }
             svc.store
                 .trash_mobile_device(&id)
@@ -995,15 +1180,14 @@ pub async fn rpc(
             Ok(Value::Null)
         }
         "ResetMobileDevice" => {
-            let id = str_arg(&args, 0);
-            if svc.avo.is_running_or_starting(&id) {
-                svc.stop_mobile_device(&id).await?;
-            }
-            let _ = std::fs::remove_dir_all(svc.dirs.mobile_device(&id).join("inst"));
-            svc.notify("mobile");
+            svc.reset_mobile_device(&str_arg(&args, 0), &str_arg(&args, 1))
+                .await?;
             Ok(Value::Null)
         }
-        "StartMobileDevice" => to_val(svc.start_mobile_device(&str_arg(&args, 0)).await?),
+        "StartMobileDevice" => {
+            svc.require_pro()?;
+            to_val(svc.start_mobile_device(&str_arg(&args, 0)).await?)
+        }
         "StopMobileDevice" => {
             svc.stop_mobile_device(&str_arg(&args, 0)).await?;
             Ok(Value::Null)
@@ -1024,13 +1208,13 @@ pub async fn rpc(
         }
         "BulkSendMobileToAFK" => {
             let ids: Vec<String> = req_arg(&args, 0)?;
-            let mut res = OpsBulkResult::default();
+            let mut res = BulkMobileResult::default();
             for id in ids {
                 match svc.avo.send_to_afk(&id) {
                     Ok(()) => res.ok += 1,
                     Err(e) => {
                         res.failed += 1;
-                        res.errors.insert(id, e);
+                        res.errors.push(format!("{id}: {e}"));
                     }
                 }
             }
@@ -1045,7 +1229,8 @@ pub async fn rpc(
                 match svc.start_mobile_device(&id).await {
                     Ok(_) => res.ok += 1,
                     Err(e) => {
-                        res.failed.insert(id, e);
+                        res.failed += 1;
+                        res.errors.push(format!("{id}: {e}"));
                     }
                 }
             }
@@ -1058,7 +1243,8 @@ pub async fn rpc(
                 match svc.stop_mobile_device(&id).await {
                     Ok(()) => res.ok += 1,
                     Err(e) => {
-                        res.failed.insert(id, e);
+                        res.failed += 1;
+                        res.errors.push(format!("{id}: {e}"));
                     }
                 }
             }
@@ -1072,7 +1258,7 @@ pub async fn rpc(
         "BulkRotateMobileDevices" => {
             let ids: Vec<String> = req_arg(&args, 0)?;
             let mode = str_arg(&args, 1);
-            let mut res = OpsBulkResult::default();
+            let mut res = BulkMobileResult::default();
             for id in ids {
                 let r = if mode.is_empty() {
                     svc.rotate_mobile_device(&id).await
@@ -1083,7 +1269,7 @@ pub async fn rpc(
                     Ok(()) => res.ok += 1,
                     Err(e) => {
                         res.failed += 1;
-                        res.errors.insert(id, e);
+                        res.errors.push(format!("{id}: {e}"));
                     }
                 }
             }
@@ -1091,7 +1277,8 @@ pub async fn rpc(
             to_val(res)
         }
         "SetMobileOrientation" => {
-            svc.avo.set_orientation(&str_arg(&args, 0), &str_arg(&args, 1))?;
+            svc.avo
+                .set_orientation(&str_arg(&args, 0), &str_arg(&args, 1))?;
             svc.notify("mobile");
             Ok(Value::Null)
         }
@@ -1112,13 +1299,14 @@ pub async fn rpc(
                 .avo
                 .adb_for(&id)
                 .ok_or_else(|| format!("device {id} not running"))?;
+            let dur = i64_arg(&args, 5).clamp(1, 60_000) as u32;
             Control::new(&adb)
                 .swipe(
                     i64_arg(&args, 1) as i32,
                     i64_arg(&args, 2) as i32,
                     i64_arg(&args, 3) as i32,
                     i64_arg(&args, 4) as i32,
-                    i64_arg(&args, 5) as u32,
+                    dur,
                 )
                 .await?;
             Ok(Value::Null)
@@ -1145,12 +1333,14 @@ pub async fn rpc(
         "SetMobileWindowMuted" => {
             svc.avo
                 .set_window_muted(&str_arg(&args, 0), bool_arg(&args, 1))?;
+            svc.notify("mobile");
             Ok(Value::Null)
         }
         "MobileWindowOnTop" => to_val(svc.avo.window_on_top(&str_arg(&args, 0))),
         "SetMobileWindowOnTop" => {
             svc.avo
                 .set_window_on_top(&str_arg(&args, 0), bool_arg(&args, 1))?;
+            svc.notify("mobile");
             Ok(Value::Null)
         }
         "SetMobileLocation" => {
@@ -1177,32 +1367,37 @@ pub async fn rpc(
         }
         "CompactMobileDisk" => {
             let id = str_arg(&args, 0);
-            let freed = svc.avo.compact_disk(&id).await?;
+            let (before, after, freed) = svc.avo.compact_disk(&id).await?;
             to_val(CompactDiskResult {
-                before_bytes: freed,
-                after_bytes: 0,
-                freed_bytes: freed,
+                before_mb: before >> 20,
+                after_mb: after >> 20,
+                freed_mb: freed >> 20,
             })
         }
         "CompactAPKHostDisk" => {
-            let freed = if let Some(id) = svc.apk_host_device_id() {
+            let (before, after, freed) = if let Some(id) = svc.apk_host_device_id() {
                 svc.avo.compact_disk(&id).await?
             } else {
-                0
+                (0, 0, 0)
             };
             to_val(CompactDiskResult {
-                before_bytes: freed,
-                after_bytes: 0,
-                freed_bytes: freed,
+                before_mb: before >> 20,
+                after_mb: after >> 20,
+                freed_mb: freed >> 20,
             })
         }
         "OpenMobileSharedFolder" => {
             let dir = svc.avo.shared_dir(&str_arg(&args, 0));
             let s = dir.to_string_lossy().into_owned();
-            let _ = app.opener().open_path(&s, None::<&str>);
+            app.opener()
+                .open_path(&s, None::<&str>)
+                .map_err(|e| e.to_string())?;
             to_val(s)
         }
-        "SyncMobileSharedFolder" => to_val(0),
+        "SyncMobileSharedFolder" => to_val(
+            svc.sync_mobile_shared_folder(&str_arg(&args, 0), &str_arg(&args, 1))
+                .await?,
+        ),
         "PushMobileMedia" => {
             let id = str_arg(&args, 0);
             let adb = svc
@@ -1226,13 +1421,20 @@ pub async fn rpc(
             .await
             .map_err(|e| e.to_string())?;
             let mut pushed = 0usize;
+            let mut last_err = None;
             for f in picked {
                 if let Some(name) = f.file_name().and_then(|s| s.to_str()) {
                     let remote = format!("/sdcard/Download/{name}");
-                    if adb.push(&f, &remote).await.is_ok() {
-                        pushed += 1;
+                    match adb.push(&f, &remote).await {
+                        Ok(()) => pushed += 1,
+                        Err(e) => last_err = Some(e),
                     }
                 }
+            }
+            if pushed == 0
+                && let Some(e) = last_err
+            {
+                return Err(e);
             }
             to_val(pushed)
         }
@@ -1260,10 +1462,17 @@ pub async fn rpc(
             .await
             .map_err(|e| e.to_string())?;
             let mut installed = 0usize;
+            let mut last_err = None;
             for apk_path in picked {
-                if adb.install(&apk_path).await.is_ok() {
-                    installed += 1;
+                match adb.install(&apk_path).await {
+                    Ok(()) => installed += 1,
+                    Err(e) => last_err = Some(e),
                 }
+            }
+            if installed == 0
+                && let Some(e) = last_err
+            {
+                return Err(e);
             }
             to_val(installed)
         }
@@ -1282,21 +1491,21 @@ pub async fn rpc(
             .await
             .map_err(|e| e.to_string())?;
             let Some(apk_path) = picked else {
-                return to_val(OpsBulkResult::default());
+                return to_val(BulkMobileResult::default());
             };
-            let mut res = OpsBulkResult::default();
+            let mut res = BulkMobileResult::default();
             for id in ids {
                 if let Some(adb) = svc.avo.adb_for(&id) {
                     match adb.install(&apk_path).await {
                         Ok(()) => res.ok += 1,
                         Err(e) => {
                             res.failed += 1;
-                            res.errors.insert(id, e);
+                            res.errors.push(format!("{id}: {e}"));
                         }
                     }
                 } else {
                     res.failed += 1;
-                    res.errors.insert(id, "device not running".into());
+                    res.errors.push(format!("{id}: device not running"));
                 }
             }
             to_val(res)
@@ -1316,9 +1525,20 @@ pub async fn rpc(
         }
         "MobilePlayProtectInfo" => {
             let id = str_arg(&args, 0);
+            if let Ok(dev) = svc.store.get_mobile_device(&id)
+                && !dev.play_protect_json.is_empty()
+                && let Ok(parsed) = serde_json::from_str::<PlayProtectInfo>(&dev.play_protect_json)
+            {
+                return to_val(parsed);
+            }
             match svc.verify_play_protect(&id).await {
                 Ok(v) => to_val(v),
-                Err(_) => to_val(json!({"status": "unknown"})),
+                Err(_) => to_val(PlayProtectInfo {
+                    status: "unknown".into(),
+                    kind: "local".into(),
+                    registration_url: "https://www.google.com/android/uncertified/".into(),
+                    ..Default::default()
+                }),
             }
         }
         "VerifyMobilePlayProtect" => to_val(svc.verify_play_protect(&str_arg(&args, 0)).await?),
@@ -1337,13 +1557,9 @@ pub async fn rpc(
         "MobileSyncStatus" => to_val(svc.mobile_sync_status()),
         "StartMobileSync" => {
             let master = str_arg(&args, 0);
-            let slaves: Vec<String> = req_arg(&args, 1)?;
-            let jitter = args
-                .get(2)
-                .and_then(|v| v.get("maxMs").or_else(|| v.get("delayMs")))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            to_val(svc.start_mobile_sync(&master, slaves, jitter))
+            let followers: Vec<String> = req_arg(&args, 1)?;
+            let jitter: Jitter = opt_arg(&args, 2)?;
+            to_val(svc.start_mobile_sync(&master, followers, jitter))
         }
         "StopMobileSync" => to_val(svc.stop_mobile_sync()),
         "ListMobileMacros" => to_val(svc.list_mobile_macros()),
@@ -1356,7 +1572,8 @@ pub async fn rpc(
         "RunMobileMacro" => {
             let macro_id = str_arg(&args, 0);
             let device_ids: Vec<String> = req_arg(&args, 1)?;
-            svc.run_mobile_macro(&macro_id, &device_ids).await?;
+            let opts: PlayOptions = opt_arg(&args, 2)?;
+            svc.run_mobile_macro(&macro_id, &device_ids, opts).await?;
             Ok(Value::Null)
         }
         "StopMobileMacro" => {
@@ -1373,24 +1590,37 @@ pub async fn rpc(
                 .avo
                 .adb_for(&id)
                 .ok_or_else(|| format!("device {id} not running"))?;
+            if let Ok(guard) = state.recording_video.lock()
+                && guard.contains_key(&id)
+            {
+                return Err("recording already active for this device".into());
+            }
             let remote = format!("/sdcard/anyprofile-rec-{}.mp4", CoreService::random_id());
             let ch = Command::new(&adb.bin)
                 .args(["-s", &adb.serial, "shell", "screenrecord", &remote])
                 .spawn()
                 .map_err(|e| format!("start screenrecord: {e}"))?;
-            state.recording_video.lock().unwrap().insert(id, (ch, remote));
+            if let Ok(mut guard) = state.recording_video.lock() {
+                guard.insert(id, (ch, remote));
+            }
             Ok(Value::Null)
         }
         "StopMobileRecording" => {
             let id = str_arg(&args, 0);
-            let entry = state.recording_video.lock().unwrap().remove(&id);
+            let entry = state
+                .recording_video
+                .lock()
+                .ok()
+                .and_then(|mut g| g.remove(&id));
             let Some((mut ch, remote)) = entry else {
                 return Err("no recording active for this device".into());
             };
-            // Signal guest screenrecord with SIGINT so MP4 moov atom flushes cleanly before pull.
             if let Some(adb) = svc.avo.adb_for(&id) {
                 let _ = adb
-                    .shell("pkill -INT screenrecord || killall -2 screenrecord", Duration::from_secs(4))
+                    .shell(
+                        "pkill -INT screenrecord || killall -2 screenrecord",
+                        Duration::from_secs(4),
+                    )
                     .await;
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
@@ -1400,12 +1630,16 @@ pub async fn rpc(
                 .avo
                 .shared_dir(&id)
                 .join(format!("recording-{}.mp4", CoreService::random_id()));
-            if let Some(adb) = svc.avo.adb_for(&id) {
-                let _ = adb.pull(&remote, &local).await;
-                let _ = adb
-                    .shell(&format!("rm -f {remote}"), Duration::from_secs(4))
-                    .await;
-            }
+            let adb = svc
+                .avo
+                .adb_for(&id)
+                .ok_or_else(|| format!("device {id} disconnected before recording could be pulled"))?;
+            adb.pull(&remote, &local)
+                .await
+                .map_err(|e| format!("pull recording: {e}"))?;
+            let _ = adb
+                .shell(&format!("rm -f {remote}"), Duration::from_secs(4))
+                .await;
             to_val(local.to_string_lossy().into_owned())
         }
 
@@ -1418,11 +1652,21 @@ pub async fn rpc(
         ),
         "InspectAPK" => to_val(svc.inspect_apk(&PathBuf::from(str_arg(&args, 0)))?),
         "AddAPK" => {
+            svc.require_pro()?;
             let inp: ApkInput = req_arg(&args, 0)?;
             to_val(svc.add_apk(&inp)?)
         }
         "UpdateAPK" => {
             let u: ApkUpdate = req_arg(&args, 0)?;
+            let cur = svc
+                .store
+                .get_mobile_apk(&u.package)
+                .map_err(|e| e.to_string())?;
+            let identity_json = if u.identity_template.trim().is_empty() {
+                cur.identity_json
+            } else {
+                CoreService::build_identity_json(&u.identity_template)
+            };
             svc.store
                 .update_mobile_apk(
                     &u.package,
@@ -1430,8 +1674,8 @@ pub async fn rpc(
                     &u.orientation,
                     &u.proxy_id,
                     &u.notes,
-                    &u.identity_json,
-                    &u.android_id,
+                    &identity_json,
+                    &cur.android_id,
                 )
                 .map_err(|e| e.to_string())?;
             svc.notify("apk");
@@ -1469,6 +1713,7 @@ pub async fn rpc(
             Ok(Value::Null)
         }
         "LaunchAPK" => {
+            svc.require_pro()?;
             svc.launch_apk(&str_arg(&args, 0), &str_arg(&args, 1))
                 .await?;
             Ok(Value::Null)
@@ -1496,62 +1741,35 @@ pub async fn rpc(
         }
         "ListUncatalogedAPKs" => to_val(svc.list_uncataloged_apks(&str_arg(&args, 0)).await?),
         "ImportInstalledAPK" => {
-            let v: Value = req_arg(&args, 0)?;
-            let pkg = v.get("package").and_then(Value::as_str).unwrap_or_default();
-            let dev_id = v.get("deviceId").and_then(Value::as_str).unwrap_or_default();
-            to_val(svc.import_installed_apk(pkg, dev_id).await?)
+            let inp: ApkImportInput = req_arg(&args, 0)?;
+            to_val(svc.import_installed_apk(&inp).await?)
         }
-        "SearchAPKStore" => to_val(Vec::<Value>::new()),
+        "SearchAPKStore" => {
+            to_val(svc.search_apk_store(&str_arg(&args, 0), &str_arg(&args, 1)).await?)
+        }
         "InstallStoreAPK" => {
-            let v: Value = req_arg(&args, 0)?;
-            let url = v.get("downloadUrl").and_then(Value::as_str).unwrap_or_default();
-            let pkg = v.get("package").and_then(Value::as_str).unwrap_or_default();
-            if url.is_empty() {
-                return Err("download URL is required for store APK install".into());
-            }
-            let info = svc.download_apk_from_url(url, pkg).await?;
-            to_val(svc.add_apk(&ApkInput {
-                file_path: info.file_path,
-                label: info.label,
-                orientation: info.orientation,
-                ..Default::default()
-            })?)
+            svc.require_pro()?;
+            let inp: ApkStoreInstallInput = req_arg(&args, 0)?;
+            to_val(svc.install_store_apk(&inp).await?)
         }
         "OpenAPKStore" => {
-            let v: Value = opt_arg(&args, 0)?;
-            let query = v
-                .get("package")
-                .or_else(|| v.get("query"))
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let req: ApkStoreRequest = opt_arg(&args, 0)?;
+            let query = req.query.trim();
             let url = if query.is_empty() {
-                "https://apkpure.com".to_string()
+                "https://play.google.com/store/apps".to_string()
             } else {
-                format!("https://apkpure.com/search?q={query}")
+                let enc: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
+                format!("https://play.google.com/store/search?q={enc}&c=apps")
             };
-            let _ = app.opener().open_url(&url, None::<&str>);
+            app.opener()
+                .open_url(&url, None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
-        "CheckAPKUpdate" => {
-            let pkg = str_arg(&args, 0);
-            let cur = svc.store.get_mobile_apk(&pkg).map_err(|e| e.to_string())?;
-            to_val(json!({
-                "package": cur.package,
-                "currentVersion": cur.version_name,
-                "latestVersion": cur.version_name,
-                "available": false,
-            }))
-        }
+        "CheckAPKUpdate" => to_val(svc.check_apk_update(&str_arg(&args, 0)).await?),
         "UpgradeAPK" => {
-            let pkg = str_arg(&args, 0);
-            let file_path = str_arg(&args, 1);
-            if !file_path.is_empty() {
-                return to_val(svc.add_apk(&ApkInput {
-                    file_path,
-                    ..Default::default()
-                })?);
-            }
-            to_val(svc.store.get_mobile_apk(&pkg).map_err(|e| e.to_string())?)
+            svc.require_pro()?;
+            to_val(svc.upgrade_apk(&str_arg(&args, 0), &str_arg(&args, 1)).await?)
         }
         "TrashAPK" => {
             svc.store
@@ -1567,26 +1785,31 @@ pub async fn rpc(
             svc.notify("apk");
             Ok(Value::Null)
         }
-        "PurgeAPK" | "DeleteAPK" => {
-            svc.store
-                .delete_mobile_apk(&str_arg(&args, 0))
-                .map_err(|e| e.to_string())?;
-            svc.notify("apk");
+        "PurgeAPK" => {
+            svc.delete_apk(&str_arg(&args, 0), false).await?;
+            Ok(Value::Null)
+        }
+        "DeleteAPK" => {
+            svc.delete_apk(&str_arg(&args, 0), bool_arg(&args, 1))
+                .await?;
             Ok(Value::Null)
         }
         "ListAPKAccounts" => to_val(svc.list_apk_accounts(&str_arg(&args, 0))?),
         "ListTrashedAPKAccounts" => to_val(svc.list_trashed_apk_accounts()?),
         "CloneAPKToMobile" => {
+            svc.require_pro()?;
             let pkg = str_arg(&args, 0);
             let base = str_arg(&args, 1);
             let count = (i64_arg(&args, 2).max(1)) as usize;
             let with_gms = bool_arg(&args, 3);
-            to_val(svc.clone_apk_to_mobile(&pkg, &base, count, with_gms)?)
+            let mode = str_arg(&args, 4);
+            let auto_proxy = bool_arg(&args, 5);
+            to_val(svc.clone_apk_to_mobile(&pkg, &base, count, with_gms, &mode, auto_proxy)?)
         }
         "APKHostStatus" => to_val(svc.apk_host_status()),
         "APKHostConfig" => to_val(svc.apk_host_config()),
         "UpdateAPKHostConfig" => {
-            let cfg: Value = req_arg(&args, 0)?;
+            let cfg: ApkHostConfig = req_arg(&args, 0)?;
             to_val(svc.update_apk_host_config(&cfg)?)
         }
         "PickAPKFile" => {
@@ -1609,12 +1832,7 @@ pub async fn rpc(
 
         // --- Media Downloader ---
         "MediaToolStatus" => to_val(svc.media_tool_status()),
-        "InstallMediaTool" => {
-            let _ = app
-                .opener()
-                .open_url("https://github.com/yt-dlp/yt-dlp#installation", None::<&str>);
-            to_val(svc.media_tool_status())
-        }
+        "InstallMediaTool" => to_val(svc.install_media_tool().await?),
         "ChooseMediaDir" => {
             let app_c = app.clone();
             let picked = tokio::task::spawn_blocking(move || {
@@ -1632,28 +1850,37 @@ pub async fn rpc(
             to_val(picked)
         }
         "DownloadMedia" => {
-            let req: Value = req_arg(&args, 0)?;
+            let req: MediaDownloadRequest = req_arg(&args, 0)?;
             to_val(svc.download_media(&req).await?)
         }
 
-        // --- API, Agent & Handoffs (with live ApiServer reload & token rotation) ---
+        // --- API, Agent & Handoffs ---
         "APIStatus" => {
             let s = svc.api_settings();
-            let running = state.api.lock().unwrap().is_some();
-            to_val(json!({
-                "enabled": s.enabled,
-                "port": s.port,
-                "agentManage": s.agent_manage,
-                "agentMuteAudio": s.agent_mute_audio,
-                "running": running,
-                "error": "",
-            }))
+            let running = state.api.lock().map(|g| g.is_some()).unwrap_or(false);
+            let error = state
+                .api_error
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            to_val(ApiStatus {
+                enabled: s.enabled,
+                port: s.port,
+                agent_manage: s.agent_manage,
+                agent_mute_audio: s.agent_mute_audio,
+                running,
+                error,
+            })
         }
         "SetAPISettings" => {
+            let _reconfig_guard = state.api_reconfig.lock().await;
             let s: ApiSettings = req_arg(&args, 0)?;
             svc.set_api_settings(&s)?;
-            // Only restart TcpListener when enabled state or port actually changes; await clean shutdown first to avoid EADDRINUSE.
-            let current_port = state.api.lock().unwrap().as_ref().map(|a| a.port);
+            let current_port = state
+                .api
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|a| a.port));
             let needs_restart = match (s.enabled, current_port) {
                 (true, Some(p)) => p != s.port,
                 (false, None) => false,
@@ -1662,7 +1889,7 @@ pub async fn rpc(
             let mut api_err = String::new();
             let mut running = current_port.is_some();
             if needs_restart {
-                let old = state.api.lock().unwrap().take();
+                let old = state.api.lock().ok().and_then(|mut g| g.take());
                 if let Some(srv) = old {
                     srv.shutdown().await;
                 }
@@ -1675,56 +1902,63 @@ pub async fn rpc(
                     });
                     match ApiServer::start(Arc::clone(&svc), s.port, &tok, Some(cb)).await {
                         Ok(srv) => {
-                            *state.api.lock().unwrap() = Some(srv);
+                            if let Ok(mut g) = state.api.lock() {
+                                *g = Some(srv);
+                            }
                             running = true;
                         }
                         Err(e) => api_err = e,
                     }
                 }
             }
-            to_val(json!({
-                "enabled": s.enabled,
-                "port": s.port,
-                "agentManage": s.agent_manage,
-                "agentMuteAudio": s.agent_mute_audio,
-                "running": running,
-                "error": api_err,
-            }))
+            if let Ok(mut g) = state.api_error.lock() {
+                *g = api_err.clone();
+            }
+            tray::refresh_tray(&app);
+            to_val(ApiStatus {
+                enabled: s.enabled,
+                port: s.port,
+                agent_manage: s.agent_manage,
+                agent_mute_audio: s.agent_mute_audio,
+                running,
+                error: api_err,
+            })
         }
         "CopyAPIToken" => {
             let tok = svc.ensure_api_token()?;
-            app.clipboard().write_text(tok).map_err(|e| e.to_string())?;
+            copy_secret(&app, tok)?;
             Ok(Value::Null)
         }
         "NewAPIToken" => {
             let tok = svc.rotate_api_token()?;
-            if let Some(srv) = state.api.lock().unwrap().as_ref() {
+            if let Ok(g) = state.api.lock()
+                && let Some(srv) = g.as_ref()
+            {
                 srv.state.update_token(&tok);
             }
+            copy_secret(&app, tok)?;
+            tray::refresh_tray(&app);
             Ok(Value::Null)
         }
         "CopyMCPSetup" => {
+            let client = str_arg(&args, 0);
             let s = svc.api_settings();
             let tok = svc.ensure_api_token()?;
-            let cfg = json!({
-                "mcpServers": {
-                    "anyprofile": {
-                        "url": format!("http://127.0.0.1:{}/mcp", s.port),
-                        "headers": { "Authorization": format!("Bearer {tok}") }
-                    }
-                }
-            });
-            app.clipboard()
-                .write_text(serde_json::to_string_pretty(&cfg).unwrap_or_default())
-                .map_err(|e| e.to_string())?;
+            let text = mcp_setup_text(&client, s.port, &tok)?;
+            copy_secret(&app, text)?;
             Ok(Value::Null)
         }
         "OpenAgentFolder" => {
-            let dir = svc.dirs.root.join("flows");
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = app
-                .opener()
-                .open_path(dir.to_string_lossy().into_owned(), None::<&str>);
+            let which = str_arg(&args, 0);
+            let dir = if which == "recipes" {
+                svc.dirs.recipes()
+            } else {
+                svc.dirs.uploads()
+            };
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            app.opener()
+                .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "AgentProfiles" => to_val(svc.agent_hub.active()),
@@ -1732,90 +1966,135 @@ pub async fn rpc(
             let list = state
                 .api
                 .lock()
-                .unwrap()
-                .as_ref()
-                .map(|a| a.state.active_handoffs())
+                .ok()
+                .and_then(|g| g.as_ref().map(|a| a.state.active_handoffs()))
                 .unwrap_or_default();
             to_val(list)
         }
         "CompleteHandoff" => {
-            if let Some(a) = state.api.lock().unwrap().as_ref() {
+            if let Ok(g) = state.api.lock()
+                && let Some(a) = g.as_ref()
+            {
                 a.state.resolve_handoff(&str_arg(&args, 0), true);
             }
             Ok(Value::Null)
         }
         "CancelHandoff" => {
-            if let Some(a) = state.api.lock().unwrap().as_ref() {
+            if let Ok(g) = state.api.lock()
+                && let Some(a) = g.as_ref()
+            {
                 a.state.resolve_handoff(&str_arg(&args, 0), false);
             }
             Ok(Value::Null)
         }
 
         // --- Pro Licensing & Account ---
-        "ProStatus" | "ProCheck" => to_val(svc.pro_status()),
+        "ProStatus" => to_val(svc.pro_status()),
+        "ProCheck" => to_val(svc.pro_check().await),
         "ProActivate" => {
             let st = svc.pro_activate(&str_arg(&args, 0)).await?;
             if st.active {
-                let _ = app.emit("pro:activated", &st);
+                let _ = app.emit("pro:activated", &svc.version);
             }
             to_val(st)
         }
         "ProRedeemGift" => {
             let st = svc.pro_redeem_gift(&str_arg(&args, 0)).await?;
             if st.active {
-                let _ = app.emit("pro:activated", &st);
+                let _ = app.emit("pro:activated", &svc.version);
             }
             to_val(st)
         }
         "ProDeactivate" => {
-            svc.pro_deactivate()?;
+            svc.pro_deactivate().await?;
             Ok(Value::Null)
         }
         "ProBuy" => {
-            let _ = app
-                .opener()
-                .open_url(format!("{}/buy", pro_base_url()), None::<&str>);
+            let plan = str_arg(&args, 0);
+            app.opener()
+                .open_url(pro_buy_url(&plan), None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "ProBuyGift" => {
-            let _ = app
-                .opener()
-                .open_url(format!("{}/gift", pro_base_url()), None::<&str>);
+            app.opener()
+                .open_url(format!("{}/gift", pro_base_url()), None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "ProCancelBuy" => Ok(Value::Null),
         "ProOpenPortal" => {
-            let _ = app
-                .opener()
-                .open_url(format!("{}/portal", pro_base_url()), None::<&str>);
+            app.opener()
+                .open_url(format!("{}/portal", pro_base_url()), None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "ProOpenScripts" => {
             let dir = svc.dirs.root.join("pro-scripts");
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = app
-                .opener()
-                .open_path(dir.to_string_lossy().into_owned(), None::<&str>);
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            app.opener()
+                .open_path(dir.to_string_lossy().into_owned(), None::<&str>)
+                .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "ProAccountStatus" => to_val(svc.pro_account_status().await),
         "ProAccountLogin" => {
-            let _ = app
-                .opener()
-                .open_url(format!("{}/login", pro_base_url()), None::<&str>);
-            to_val(svc.pro_account_status().await)
+            let app_open = app.clone();
+            let st = svc
+                .pro_account_login(move |url| {
+                    app_open
+                        .opener()
+                        .open_url(url, None::<&str>)
+                        .map_err(|e| e.to_string())
+                })
+                .await?;
+            to_val(st)
         }
-        "ProAccountActivate" => to_val(svc.pro_status()),
-        "ProAccountLink" => to_val(svc.pro_account_status().await),
+        "ProAccountActivate" => to_val(svc.pro_account_activate().await?),
+        "ProAccountLink" => to_val(svc.pro_account_link(&str_arg(&args, 0)).await?),
         "ProAccountSignOut" => {
             svc.pro_account_sign_out();
             Ok(Value::Null)
         }
-        "ProDevices" | "ProAccountDevices" => to_val(Vec::<Value>::new()),
-        "ProRemoveDevice" | "ProAccountRemoveDevice" => Ok(Value::Null),
+        "ProDevices" => to_val(svc.pro_devices().await?),
+        "ProAccountDevices" => to_val(svc.pro_account_devices().await?),
+        "ProRemoveDevice" => {
+            svc.pro_remove_device(&str_arg(&args, 0)).await?;
+            Ok(Value::Null)
+        }
+        "ProAccountRemoveDevice" => {
+            svc.pro_account_remove_device(&str_arg(&args, 0)).await?;
+            Ok(Value::Null)
+        }
 
         other => Err(format!("unknown RPC method: {other}")),
     }
+}
+
+async fn install_engine(
+    app: &AppHandle,
+    svc: &Arc<CoreService>,
+    id: &str,
+    ver: &str,
+) -> Result<(), String> {
+    let eng = svc
+        .engines
+        .iter()
+        .find(|e| e.id() == id)
+        .cloned()
+        .ok_or_else(|| format!("unknown engine {id}"))?;
+    let app_prog = app.clone();
+    let eng_id = id.to_string();
+    let ver_s = ver.to_string();
+    let cb = Arc::new(move |done: u64, total: u64| {
+        let _ = app_prog.emit(
+            "engine:progress",
+            json!({"engine": eng_id, "version": ver_s, "done": done, "total": total}),
+        );
+    });
+    eng.install(ver, Some(cb)).await?;
+    svc.notify("engines");
+    Ok(())
 }
 
 async fn report_smoke(
@@ -1836,7 +2115,6 @@ async fn report_smoke(
         && let Some(ref shot) = state.smoke_screenshot
         && !shot.is_empty()
     {
-        // Let layout & fonts settle briefly before capturing WKWebView snapshot.
         tokio::time::sleep(Duration::from_millis(200)).await;
         match smoke::capture_smoke_screenshot(app, shot).await {
             Ok(()) => detail = format!("{detail} screenshot={shot}"),
@@ -1903,5 +2181,24 @@ mod parity_tests {
             missing.is_empty(),
             "Frontend API methods missing in rpc.rs: {missing:?}"
         );
+    }
+
+    #[test]
+    fn mcp_setup_formats_all_clients() {
+        for client in [
+            "claude",
+            "gemini",
+            "codex",
+            "opencode",
+            "cursor",
+            "vscode",
+            "antigravity",
+            "windsurf",
+            "other",
+        ] {
+            let txt = super::mcp_setup_text(client, 51525, "tok123").expect(client);
+            assert!(txt.contains("51525") && txt.contains("tok123"));
+        }
+        assert!(super::mcp_setup_text("unknown_ide", 51525, "tok").is_err());
     }
 }

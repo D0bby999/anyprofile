@@ -318,3 +318,127 @@ fn clean_rel(p: &Path) -> Option<PathBuf> {
         Some(out)
     }
 }
+
+/// Multi-entry encrypted tar.gz archive compatible with Go `internal/snapshot.NewArchive`.
+pub struct Archive<W: Write> {
+    tar: tar::Builder<GzEncoder<Sealer<W>>>,
+}
+
+impl<W: Write> Archive<W> {
+    pub fn new(w: W, key: &[u8]) -> Result<Self, String> {
+        let sealer = Sealer::new(w, key)?;
+        let gz = GzEncoder::new(sealer, Compression::default());
+        Ok(Self {
+            tar: tar::Builder::new(gz),
+        })
+    }
+
+    pub fn add_file(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        let mut hdr = tar::Header::new_gnu();
+        hdr.set_size(data.len() as u64);
+        hdr.set_mode(0o600);
+        hdr.set_cksum();
+        self.tar
+            .append_data(&mut hdr, name, data)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn add_dir(
+        &mut self,
+        src_dir: &Path,
+        prefix: &str,
+        skip: &dyn Fn(&str, bool) -> bool,
+    ) -> Result<(), String> {
+        append_dir_prefixed(&mut self.tar, src_dir, Path::new(""), Path::new(prefix), skip)
+    }
+
+    pub fn finish(self) -> Result<u64, String> {
+        let gz = self.tar.into_inner().map_err(|e| e.to_string())?;
+        let sealer = gz.finish().map_err(|e| e.to_string())?;
+        sealer.finish().map_err(|e| e.to_string())
+    }
+}
+
+fn append_dir_prefixed<W: Write>(
+    tar: &mut tar::Builder<W>,
+    root: &Path,
+    rel: &Path,
+    prefix: &Path,
+    skip: &dyn Fn(&str, bool) -> bool,
+) -> Result<(), String> {
+    let cur = if rel.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    let Ok(entries) = fs::read_dir(&cur) else {
+        return Ok(());
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        let child_rel = rel.join(entry.file_name());
+        let rel_str = child_rel.to_string_lossy().replace('\\', "/");
+        if skip(&rel_str, ft.is_dir()) {
+            continue;
+        }
+        if ft.is_dir() {
+            append_dir_prefixed(tar, root, &child_rel, prefix, skip)?;
+        } else if ft.is_file() {
+            let tar_name = if prefix.as_os_str().is_empty() {
+                child_rel
+            } else {
+                prefix.join(&child_rel)
+            };
+            tar.append_path_with_name(entry.path(), &tar_name)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Decrypts an APSNAP1 stream into `dst_dir`, holding entries matching `keep` in memory instead of disk.
+pub fn read_keeping<R: Read>(
+    r: R,
+    key: &[u8],
+    dst_dir: &Path,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<std::collections::HashMap<String, Vec<u8>>, String> {
+    let opener = Opener::new(r, key)?;
+    let gz = GzDecoder::new(opener);
+    let mut ar = tar::Archive::new(gz);
+    let mut kept = std::collections::HashMap::new();
+    let mut total = 0u64;
+    for entry in ar.entries().map_err(|e| e.to_string())? {
+        let mut entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+        let rel = clean_rel(&path).ok_or_else(|| format!("unsafe path in backup: {:?}", path))?;
+        let name = rel.to_string_lossy().replace('\\', "/");
+        if entry.header().entry_type().is_dir() {
+            fs::create_dir_all(dst_dir.join(&rel)).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        if keep(&name) {
+            let mut buf = Vec::new();
+            let n = io::copy(&mut entry, &mut buf).map_err(|e| e.to_string())?;
+            total = total.saturating_add(n);
+            kept.insert(name, buf);
+        } else {
+            let target = dst_dir.join(&rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            let mut f = fs::File::create(&target).map_err(|e| e.to_string())?;
+            let n = io::copy(&mut entry, &mut f).map_err(|e| e.to_string())?;
+            total = total.saturating_add(n);
+        }
+        if total > MAX_UNPACKED {
+            return Err("backup exceeds maximum unpacked size".into());
+        }
+    }
+    Ok(kept)
+}

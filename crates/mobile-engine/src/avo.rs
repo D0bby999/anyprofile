@@ -245,6 +245,19 @@ pub struct DeviceMetrics {
     pub reset_ms: i64,
     pub adb_port: u16,
     pub headless: bool,
+    pub actions: i64,
+    pub last_action_ms: i64,
+    pub snapshot_ms: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct StartOptions {
+    pub timezone: String,
+    pub locale: String,
+    pub country: String,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub badge: Option<ViewBadge>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -397,7 +410,7 @@ impl ViewIpc {
                         }
                         let (r, mut w) = stream.into_split();
                         let on_ev = Arc::clone(&on_event);
-                        let read_task = tokio::spawn(async move {
+                        let mut read_task = tokio::spawn(async move {
                             let mut br = BufReader::new(r);
                             let mut line = String::new();
                             loop {
@@ -417,6 +430,7 @@ impl ViewIpc {
                         loop {
                             tokio::select! {
                                 _ = stop_rx.changed() => break,
+                                _ = &mut read_task => break,
                                 msg = rx.recv() => {
                                     let Some(line) = msg else { break };
                                     if w.write_all(line.as_bytes()).await.is_err() {
@@ -594,6 +608,117 @@ impl AvoDriver {
     pub fn is_running_or_starting(&self, device_id: &str) -> bool {
         let st = self.state.lock().unwrap();
         st.procs.contains_key(device_id) || st.starting.contains(device_id)
+    }
+
+    pub fn is_landscape(&self, device_id: &str) -> bool {
+        let st = self.state.lock().unwrap();
+        if let Some(m) = st.orient_modes.get(device_id) {
+            if m == "landscape" {
+                return true;
+            }
+            if m == "portrait" {
+                return false;
+            }
+        }
+        let bounds = self.dirs.mobile_device(device_id).join("window.json");
+        fs::read_to_string(&bounds)
+            .ok()
+            .and_then(|s| serde_json::from_str::<SavedWindow>(&s).ok())
+            .map(|w| w.landscape)
+            .unwrap_or(false)
+    }
+
+    pub fn is_afk_background(&self, device_id: &str) -> bool {
+        let st = self.state.lock().unwrap();
+        st.procs
+            .get(device_id)
+            .is_some_and(|p| p.view_child.is_none() && (p.preset == "afk" || *st.keep_running.get(device_id).unwrap_or(&false)))
+    }
+
+    pub async fn adopt_running(self: &Arc<Self>, devices: &[Device]) {
+        for dev in devices {
+            let short_id: String = dev.id.chars().take(12).collect();
+            let rt_dir = std::env::temp_dir().join(format!("ap-avo-{short_id}"));
+            let ctrl_sock = rt_dir.join("control.sock");
+            let vsock_sock = rt_dir.join("vsock.sock");
+            if !ctrl_sock.exists() {
+                continue;
+            }
+            if send_control(&ctrl_sock, "status").await.is_err() {
+                continue;
+            }
+            let pid = fs::read_to_string(rt_dir.join("vmm.pid"))
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+                .unwrap_or(0);
+            if pid <= 0 {
+                continue;
+            }
+            let Ok(bridge) = AdbBridge::start(vsock_sock).await else {
+                continue;
+            };
+            let adb_port = bridge.port;
+            let adb_bin = self
+                .runtime()
+                .map(|r| r.adb_bin)
+                .unwrap_or_else(|| PathBuf::from("adb"));
+            let adb = Adb::new(adb_bin, format!("127.0.0.1:{adb_port}"));
+            let pid_start_time = process::pid_start_time(pid).unwrap_or_default();
+            let proc_entry = VmProc {
+                device_id: dev.id.clone(),
+                pid,
+                pid_start_time,
+                rt_dir,
+                ctrl_sock,
+                adb,
+                adb_port,
+                bridge: Some(bridge),
+                vnet: None,
+                ipc: None,
+                view_child: None,
+                started_at: Instant::now(),
+                paused: false,
+                preset: dev.preset.clone(),
+                ram_mb: if dev.ram_mb > 0 { dev.ram_mb } else { 3072 },
+                is_apk: !dev.apk_package.is_empty(),
+                balloon_mib: 0,
+                on_top: false,
+            };
+            let mut st = self.state.lock().unwrap();
+            let inserted = !st.procs.contains_key(&dev.id);
+            st.procs.entry(dev.id.clone()).or_insert(proc_entry);
+            drop(st);
+            if inserted {
+                let this_watch = Arc::clone(self);
+                let id_watch = dev.id.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        if !process::alive(pid) {
+                            let removed = {
+                                let mut st = this_watch.state.lock().unwrap();
+                                match st.procs.get(&id_watch) {
+                                    Some(p) if p.pid == pid => st.procs.remove(&id_watch),
+                                    _ => None,
+                                }
+                            };
+                            if let Some(mut p) = removed {
+                                if let Some(b) = p.bridge.take() {
+                                    b.close();
+                                }
+                                this_watch.broadcast_fps();
+                                if let Some(cb) = this_watch.on_exit.lock().unwrap().clone() {
+                                    cb(&id_watch);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+        self.broadcast_fps();
+        self.ensure_balloon_governor();
     }
 
     pub fn metrics_for(&self, device_id: &str) -> DeviceMetrics {
@@ -790,8 +915,7 @@ impl AvoDriver {
         }
         .max(1);
         let rows = n.div_ceil(cols).max(1);
-        let area_w = 1440i32;
-        let area_h = 840i32;
+        let (area_w, area_h) = desktop_work_area();
         let cell_w = (area_w / cols as i32).max(240);
         let cell_h = (area_h / rows as i32).max(220);
         for (i, (_, ipc)) in items.iter().enumerate() {
@@ -945,6 +1069,16 @@ impl AvoDriver {
         dev: &Device,
         upstream: Option<Upstream>,
     ) -> Result<MobileRun, String> {
+        self.start_with_options(dev, upstream, StartOptions::default())
+            .await
+    }
+
+    pub async fn start_with_options(
+        self: &Arc<Self>,
+        dev: &Device,
+        upstream: Option<Upstream>,
+        opts: StartOptions,
+    ) -> Result<MobileRun, String> {
         // Atomic TOCTOU guard preventing duplicate VMs on double-click.
         {
             let mut st = self.state.lock().unwrap();
@@ -978,7 +1112,7 @@ impl AvoDriver {
             }
         }
 
-        let res = self.start_inner(dev, upstream).await;
+        let res = self.start_inner(dev, upstream, opts).await;
         self.state.lock().unwrap().starting.remove(&dev.id);
         res
     }
@@ -987,6 +1121,7 @@ impl AvoDriver {
         self: &Arc<Self>,
         dev: &Device,
         upstream: Option<Upstream>,
+        opts: StartOptions,
     ) -> Result<MobileRun, String> {
         let t0 = Instant::now();
         let rt = self
@@ -1178,6 +1313,10 @@ impl AvoDriver {
             balloon_mib: 0,
             on_top: false,
         };
+        let _ = fs::write(rt_dir.join("vmm.pid"), pid.to_string());
+        if let Some(badge) = opts.badge.clone() {
+            self.set_badge(&dev.id, badge);
+        }
         {
             let mut st = self.state.lock().unwrap();
             st.procs.insert(dev.id.clone(), proc_entry);
@@ -1189,6 +1328,9 @@ impl AvoDriver {
                     reset_ms: 0,
                     adb_port,
                     headless: false,
+                    actions: 0,
+                    last_action_ms: 0,
+                    snapshot_ms: 0,
                 },
             );
         }
@@ -1232,9 +1374,14 @@ impl AvoDriver {
         self.broadcast_fps();
         self.ensure_balloon_governor();
 
-        // Post-boot optimization script: silence noisy logcat tags + disable animations on AFK/APK.
+        // Post-boot optimization + proxy timezone/locale/GPS injection.
         let adb_bg = adb.clone();
         let trim_afk = is_afk;
+        let tz_opt = opts.timezone;
+        let locale_opt = opts.locale;
+        let country_opt = opts.country;
+        let lat_opt = opts.lat;
+        let lon_opt = opts.lon;
         tokio::spawn(async move {
             if adb_bg.wait_boot(Duration::from_secs(90)).await.is_ok() {
                 let mut script = String::from(
@@ -1245,7 +1392,31 @@ impl AvoDriver {
                         "; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; dumpsys deviceidle unforce >/dev/null 2>&1 || true",
                     );
                 }
+                if !tz_opt.is_empty() && tz_opt.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+')) {
+                    script.push_str(&format!(
+                        "; setprop persist.sys.timezone {tz_opt}; service call alarm 3 s16 {tz_opt} >/dev/null 2>&1 || true"
+                    ));
+                }
+                if !locale_opt.is_empty() && locale_opt.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')) {
+                    script.push_str(&format!("; setprop persist.sys.locale {locale_opt}"));
+                }
+                if !country_opt.is_empty() && country_opt.chars().all(|c| c.is_ascii_alphabetic()) {
+                    let cc = country_opt.to_ascii_lowercase();
+                    script.push_str(&format!(
+                        "; setprop gsm.sim.operator.iso-country {cc}; setprop gsm.operator.iso-country {cc}"
+                    ));
+                }
                 let _ = adb_bg.shell(&script, Duration::from_secs(12)).await;
+                if let (Some(lat), Some(lon)) = (lat_opt, lon_opt) {
+                    let _ = adb_bg
+                        .shell(
+                            &format!(
+                                "cmd location providers set-test-provider-enabled gps true 2>/dev/null || true; cmd location providers set-test-provider-location gps --location {lat:.6},{lon:.6} 2>/dev/null || true"
+                            ),
+                            Duration::from_secs(6),
+                        )
+                        .await;
+                }
             }
         });
 
@@ -1402,11 +1573,21 @@ impl AvoDriver {
         if saved.muted {
             args.push("--muted".into());
         }
+        let keep = dev.preset == "afk"
+            || *self
+                .state
+                .lock()
+                .unwrap()
+                .keep_running
+                .get(&dev.id)
+                .unwrap_or(&false);
         if !dev.apk_package.is_empty() {
             args.push("--app-mode".into());
-            args.push("--stop-on-close".into());
+            if !keep {
+                args.push("--stop-on-close".into());
+            }
         }
-        if dev.preset == "afk" {
+        if keep {
             args.push("--keep-running".into());
         }
 
@@ -1478,25 +1659,28 @@ impl AvoDriver {
         let _ = join_all(futs).await;
     }
 
-    pub async fn compact_disk(&self, device_id: &str) -> Result<i64, String> {
+    pub async fn compact_disk(&self, device_id: &str) -> Result<(i64, i64, i64), String> {
         let inst_dir = self.dirs.mobile_device(device_id).join("inst");
         let userdata = inst_dir.join("userdata.img");
         if !userdata.exists() {
-            return Ok(0);
+            return Ok((0, 0, 0));
         }
-        let before = fs::metadata(&userdata).map(|m| m.len() as i64).unwrap_or(0);
+        let before = allocated_file_bytes(&userdata);
         if let Some(adb) = self.adb_for(device_id) {
             let _ = adb
                 .shell("sm fstrim >/dev/null 2>&1 || true", Duration::from_secs(20))
                 .await;
         }
-        let after = fs::metadata(&userdata).map(|m| m.len() as i64).unwrap_or(before);
-        Ok((before - after).max(0))
+        let after = allocated_file_bytes(&userdata);
+        Ok((before, after, (before - after).max(0)))
     }
 
     pub fn clone_instance(&self, src_id: &str, dst_id: &str) -> Result<(), String> {
-        let src_dir = self.dirs.mobile_device(src_id);
-        let dst_dir = self.dirs.mobile_device(dst_id);
+        let src_dir = self.dirs.mobile_device(src_id).join("inst");
+        let dst_dir = self.dirs.mobile_device(dst_id).join("inst");
+        if !src_dir.exists() {
+            return Ok(());
+        }
         fs_cow::clone_dir(&src_dir, &dst_dir).map_err(|e| e.to_string())
     }
 
@@ -1518,11 +1702,15 @@ impl AvoDriver {
                 self.deflate_balloon_for_focus(dev_id);
             }
             "afk-background" => {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .keep_running
-                    .insert(dev_id.to_string(), true);
+                let old_child = {
+                    let mut st = self.state.lock().unwrap();
+                    st.keep_running.insert(dev_id.to_string(), true);
+                    st.procs.get_mut(dev_id).and_then(|p| p.view_child.take())
+                };
+                if let Some(mut c) = old_child {
+                    let _ = c.try_wait();
+                }
+                self.broadcast_fps();
                 if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
                     cb(dev_id, "afk-background", false);
                 }
@@ -1713,6 +1901,42 @@ fn fps_limits_locked(st: &DriverState, dev_id: &str) -> FpsLimits {
             }
         }
     }
+}
+
+fn allocated_file_bytes(path: &Path) -> i64 {
+    let Ok(meta) = fs::metadata(path) else {
+        return 0;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.blocks() * 512) as i64
+    }
+    #[cfg(not(unix))]
+    {
+        meta.len() as i64
+    }
+}
+
+fn desktop_work_area() -> (i32, i32) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("osascript")
+            .args(["-e", "tell application \"Finder\" to get bounds of window of desktop"])
+            .output()
+            && out.status.success()
+        {
+            let s = String::from_utf8_lossy(&out.stdout);
+            let nums: Vec<i32> = s
+                .split(',')
+                .filter_map(|p| p.trim().parse::<i32>().ok())
+                .collect();
+            if nums.len() == 4 && nums[2] > 400 && nums[3] > 300 {
+                return ((nums[2] - nums[0]).max(800), (nums[3] - nums[1] - 60).max(500));
+            }
+        }
+    }
+    (1440, 840)
 }
 
 #[cfg(test)]

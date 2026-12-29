@@ -52,8 +52,38 @@ fn load_config() -> Result<(String, String), String> {
     Err("set ANYPROFILE_URL and ANYPROFILE_TOKEN or configure mcpServers.anyprofile".into())
 }
 
+fn is_numeric_key(k: &str) -> bool {
+    matches!(
+        k,
+        "x" | "y"
+            | "x1"
+            | "y1"
+            | "x2"
+            | "y2"
+            | "dx"
+            | "dy"
+            | "duration_ms"
+            | "timeout_seconds"
+            | "ms"
+            | "port"
+            | "limit"
+            | "offset"
+            | "count"
+            | "ram_mb"
+            | "cpus"
+    )
+}
+
+fn is_bool_key(k: &str) -> bool {
+    matches!(
+        k,
+        "open" | "wait" | "headless" | "with_gms" | "auto_proxy" | "stop_host" | "clear_data"
+    )
+}
+
 fn parse_args(args: &[String]) -> Value {
-    if args.len() == 1 && args[0].trim_start().starts_with('{')
+    if args.len() == 1
+        && args[0].trim_start().starts_with('{')
         && let Ok(v) = serde_json::from_str::<Value>(&args[0])
     {
         return v;
@@ -61,16 +91,19 @@ fn parse_args(args: &[String]) -> Value {
     let mut map = Map::new();
     for arg in args {
         if let Some((k, v)) = arg.split_once('=') {
-            let parsed = if v == "true" {
-                Value::Bool(true)
-            } else if v == "false" {
-                Value::Bool(false)
-            } else if let Ok(n) = v.parse::<i64>() {
-                Value::Number(n.into())
-            } else if let Ok(f) = v.parse::<f64>()
-                && let Some(num) = serde_json::Number::from_f64(f)
-            {
-                Value::Number(num)
+            // Preserve string values like OTP codes ("001234") unless the key is explicitly numeric/boolean.
+            let parsed = if is_bool_key(k) && (v == "true" || v == "false") {
+                Value::Bool(v == "true")
+            } else if is_numeric_key(k) {
+                if let Ok(n) = v.parse::<i64>() {
+                    Value::Number(n.into())
+                } else if let Ok(f) = v.parse::<f64>()
+                    && let Some(num) = serde_json::Number::from_f64(f)
+                {
+                    Value::Number(num)
+                } else {
+                    Value::String(v.to_string())
+                }
             } else {
                 Value::String(v.to_string())
             };
@@ -81,7 +114,11 @@ fn parse_args(args: &[String]) -> Value {
 }
 
 fn session_file() -> PathBuf {
-    env::temp_dir().join("anyprofile-cli.sid")
+    let dir = dirs::cache_dir()
+        .unwrap_or_else(env::temp_dir)
+        .join("anyprofile-cli");
+    let _ = fs::create_dir_all(&dir);
+    dir.join("session.sid")
 }
 
 #[tokio::main]
@@ -167,12 +204,23 @@ async fn main() {
         for item in arr {
             if let Some(t) = item.get("text").and_then(Value::as_str) {
                 println!("{t}");
+            } else if item.get("type").and_then(Value::as_str) == Some("image")
+                && let Some(data) = item.get("data").and_then(Value::as_str)
+            {
+                let mime = item
+                    .get("mimeType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("image/png");
+                println!("data:{mime};base64,{data}");
             }
         }
     } else {
         println!("{}", serde_json::to_string_pretty(&body).unwrap_or_default());
     }
-    if body.pointer("/result/isError").and_then(Value::as_bool) == Some(true) || !status.is_success()
+    let rpc_err = body.get("error").is_some();
+    if rpc_err
+        || body.pointer("/result/isError").and_then(Value::as_bool) == Some(true)
+        || !status.is_success()
     {
         process::exit(1);
     }

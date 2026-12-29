@@ -18,18 +18,31 @@ pub struct MacroStep {
     pub event: ViewInputEvent,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncJitter {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub delay_min_ms: i64,
+    #[serde(default)]
+    pub delay_max_ms: i64,
+    #[serde(default)]
+    pub offset_px: i32,
+}
+
 #[derive(Default)]
 pub struct SyncCoordinator {
     master: Mutex<Option<String>>,
     slaves: Mutex<HashSet<String>>,
-    jitter_ms: Mutex<u64>,
+    jitter: Mutex<SyncJitter>,
     macros: Mutex<HashMap<String, Vec<MacroStep>>>,
 }
 
 impl SyncCoordinator {
-    pub fn start(&self, master: String, slaves: Vec<String>, jitter_ms: u64) {
+    pub fn start(&self, master: String, slaves: Vec<String>, jitter: SyncJitter) {
         *self.master.lock().unwrap() = Some(master);
-        *self.jitter_ms.lock().unwrap() = jitter_ms;
+        *self.jitter.lock().unwrap() = jitter;
         let mut s = self.slaves.lock().unwrap();
         s.clear();
         for id in slaves {
@@ -40,15 +53,16 @@ impl SyncCoordinator {
     pub fn stop_and_take(&self) -> Option<(String, Vec<String>)> {
         let master = self.master.lock().unwrap().take()?;
         let slaves: Vec<String> = self.slaves.lock().unwrap().drain().collect();
-        *self.jitter_ms.lock().unwrap() = 0;
+        *self.jitter.lock().unwrap() = SyncJitter::default();
         Some((master, slaves))
     }
 
-    pub fn status(&self) -> (bool, String, Vec<String>) {
+    pub fn status(&self) -> (bool, String, Vec<String>, SyncJitter) {
         let master = self.master.lock().unwrap().clone().unwrap_or_default();
         let mut slaves: Vec<String> = self.slaves.lock().unwrap().iter().cloned().collect();
         slaves.sort();
-        (!master.is_empty(), master, slaves)
+        let jitter = self.jitter.lock().unwrap().clone();
+        (!master.is_empty(), master, slaves, jitter)
     }
 
     pub fn set_group(&self, master: Option<String>, slaves: Vec<String>) {
@@ -60,7 +74,7 @@ impl SyncCoordinator {
         }
     }
 
-    pub fn targets_for(&self, source_id: &str) -> Option<(Vec<String>, u64)> {
+    pub fn targets_for(&self, source_id: &str) -> Option<(Vec<String>, SyncJitter)> {
         if self.master.lock().unwrap().as_deref() != Some(source_id) {
             return None;
         }
@@ -75,7 +89,7 @@ impl SyncCoordinator {
         if targets.is_empty() {
             return None;
         }
-        Some((targets, *self.jitter_ms.lock().unwrap()))
+        Some((targets, self.jitter.lock().unwrap().clone()))
     }
 
     pub fn save_macro(&self, name: &str, steps: Vec<MacroStep>) {

@@ -6,15 +6,20 @@ license.workspace = true
 authors.workspace = true
 
 [dependencies]
+aes-gcm = { workspace = true }
+argon2 = { workspace = true }
 base64 = { workspace = true }
 browser-agent = { path = "../browser-agent" }
 browser-engine = { path = "../browser-engine" }
 chrono = { workspace = true }
 dirs = { workspace = true }
+flate2 = { workspace = true }
+futures-util = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
 mobile-engine = { path = "../mobile-engine" }
 native-bridge = { path = "../native-bridge" }
+regex = { workspace = true }
 reqwest = { workspace = true }
 ring = { workspace = true }
 serde = { workspace = true }
@@ -24,7 +29,9 @@ tar = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
+zeroize = { workspace = true }
 zip = { workspace = true }
 
 [dev-dependencies]
