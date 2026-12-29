@@ -1,0 +1,1774 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! AVO (Cuttlefish + Hypervisor.framework / WHPX) Android VM driver,
+//! including all Phase 1+2 Lords Mobile multi-VM optimizations:
+//! - Per-VM AFK/APK & 3+ VM FPS limits (30/5/1) + broadcastFPS on open/close/stop
+//! - Automatic Focus Audio under >= 3 VMs or non-normal perf mode
+//! - Auto-Balloon RAM Governor (15s tick, 45s warmup, 256 MiB steps, instant deflate on focus & on drop <2)
+//! - 30 Hz EDID (--refresh-rate 30) & camera omission on AFK/APK VMs
+//! - dalvik.vm.dex2oat64.enabled=true on A12.1 + bg-dexopt skip + blur disable + silent logcat tags
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use browser_engine::netproxy::Upstream;
+use futures_util::future::join_all;
+use native_bridge::{fs_cow, process, sys, window};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use storage_core::Dirs;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::sync::watch;
+
+use crate::adb::Adb;
+use crate::types::{
+    Device, MobileRun, ViewBadge, ViewInputEvent, mac_for, parse_identity, screen_of,
+    valid_prop_value,
+};
+use crate::vnet::{Vnet, VnetConfig, VnetDialer};
+
+pub const BALLOON_TICK: Duration = Duration::from_secs(15);
+pub const BALLOON_WARMUP: Duration = Duration::from_secs(45);
+pub const BALLOON_GUEST_FLOOR_MIB: i32 = 1536;
+pub const BALLOON_MAX_RECLAIM_MIB: i32 = 1024;
+pub const BALLOON_STEP_MIB: i32 = 256;
+pub const BALLOON_HOST_LOW_AVAIL_MIB: i64 = 4096;
+pub const BALLOON_HOST_TIGHT_MIB: i64 = 2048;
+
+pub fn desired_balloon_mib(
+    ram_mb: i32,
+    current_mib: i32,
+    running_vms: usize,
+    host_avail_mib: i64,
+    is_focused: bool,
+    warmed_up: bool,
+) -> i32 {
+    if is_focused || !warmed_up || running_vms < 2 {
+        return 0;
+    }
+    let cap = (ram_mb - BALLOON_GUEST_FLOOR_MIB).min(BALLOON_MAX_RECLAIM_MIB);
+    if cap <= 0 {
+        return 0;
+    }
+    if host_avail_mib >= BALLOON_HOST_LOW_AVAIL_MIB && running_vms < 4 {
+        return (current_mib - BALLOON_STEP_MIB).max(0);
+    }
+    let limit = if host_avail_mib >= BALLOON_HOST_TIGHT_MIB && running_vms < 4 {
+        cap.min(512)
+    } else {
+        cap
+    };
+    if current_mib < limit {
+        (current_mib + BALLOON_STEP_MIB).min(limit)
+    } else {
+        limit
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AvoRuntime {
+    pub root: PathBuf,
+    pub vmm_bin: PathBuf,
+    pub adb_bin: PathBuf,
+    pub view_bin: PathBuf,
+    pub gfxstream_dir: PathBuf,
+    pub layers_dir: PathBuf,
+    pub image_dir: PathBuf,
+    pub image_version: String,
+    pub profiles_dir: PathBuf,
+    pub engine_version: String,
+}
+
+impl AvoRuntime {
+    pub fn discover(dirs: &Dirs) -> Option<Self> {
+        let root = std::env::var("ANYPROFILE_AVO_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs.mobile().join("avo"));
+        let vmm_name = if cfg!(windows) {
+            "anyprofile-vmm.exe"
+        } else {
+            "anyprofile-vmm"
+        };
+        let eng_root = if root.join("engine").join("bin").join(vmm_name).exists() {
+            root.join("engine")
+        } else {
+            root.clone()
+        };
+        let vmm_bin = eng_root.join("bin").join(vmm_name);
+        if !vmm_bin.exists() {
+            return None;
+        }
+        let adb_name = if cfg!(windows) { "adb.exe" } else { "adb" };
+        let adb_bin = [
+            eng_root.join("bin").join(adb_name),
+            root.join("bin").join(adb_name),
+            PathBuf::from(adb_name),
+        ]
+        .into_iter()
+        .find(|p| p.exists() || p == Path::new(adb_name))
+        .unwrap_or_else(|| PathBuf::from(adb_name));
+        let view_bin = resolve_view_binary(&eng_root);
+        let engine_version = fs::read_to_string(eng_root.join("VERSION"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+
+        // Match legacy layout: <avoRoot>/image/current -> <avoRoot>/image/<ver>
+        let image_version = fs::read_to_string(root.join("image").join("current"))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let image_dir = if !image_version.is_empty()
+            && !image_version.contains(['/', '\\'])
+            && image_version != "."
+            && image_version != ".."
+        {
+            root.join("image").join(&image_version)
+        } else {
+            root.join("image")
+        };
+
+        Some(Self {
+            gfxstream_dir: eng_root.join("gfxstream"),
+            layers_dir: eng_root.join("layers"),
+            profiles_dir: eng_root.join("profiles"),
+            image_dir,
+            image_version,
+            root,
+            vmm_bin,
+            adb_bin,
+            view_bin,
+            engine_version,
+        })
+    }
+}
+
+fn resolve_view_binary(eng_root: &Path) -> PathBuf {
+    let view_name = if cfg!(windows) {
+        "anyprofile-view.exe"
+    } else {
+        "anyprofile-view"
+    };
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for rel in [
+            "../Resources/anyprofile-view",
+            view_name,
+            "anyprofile-view-win.exe",
+        ] {
+            let p = dir.join(rel);
+            if p.exists() {
+                return p;
+            }
+        }
+    }
+    let fallback = eng_root.join("bin").join(view_name);
+    if fallback.exists() {
+        return fallback;
+    }
+    PathBuf::from("build/anyprofile-view")
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LaunchSpec {
+    pub properties_text: String,
+    pub fingerprint: String,
+    pub hardware: String,
+    pub cpu_clusters: String,
+}
+
+pub fn build_launch_spec(d: &Device, is_a12: bool) -> LaunchSpec {
+    let mut props: BTreeMap<String, String> = BTreeMap::new();
+    let mut set_prop = |k: &str, v: &str| {
+        if !k.is_empty() && valid_prop_value(v) {
+            props.insert(k.to_string(), v.to_string());
+        }
+    };
+
+    let mut spec = LaunchSpec::default();
+    if let Some(id) = parse_identity(&d.identity_json) {
+        set_prop("ro.product.model", &id.model);
+        set_prop("ro.product.brand", &id.brand);
+        set_prop("ro.product.manufacturer", &id.manufacturer);
+        set_prop("ro.product.device", &id.device);
+        set_prop("ro.product.name", &id.product);
+        set_prop("ro.product.board", &id.board);
+        set_prop("ro.board.platform", &id.platform);
+        set_prop("ro.build.fingerprint", &id.fingerprint);
+        set_prop("ro.build.id", &id.build_id);
+        set_prop("ro.build.version.incremental", &id.incremental);
+        set_prop("ro.serialno", &id.serial);
+        set_prop("ro.boot.serialno", &id.serial);
+        if !id.fingerprint.is_empty() {
+            spec.fingerprint = id.fingerprint;
+        }
+        if !id.hardware.is_empty() {
+            spec.hardware = id.hardware;
+        }
+    }
+    if !d.android_id.is_empty() && valid_prop_value(&d.android_id) {
+        set_prop("persist.anyprofile.android_id", &d.android_id);
+    }
+
+    // Android 12.1 image is arm64-only (no dex2oat32 binary); force dex2oat64 to eliminate 400+ installd errors.
+    if is_a12 {
+        set_prop("dalvik.vm.dex2oat64.enabled", "true");
+    }
+    if d.preset == "afk" || d.preset == "automation" || !d.apk_package.is_empty() {
+        set_prop("pm.dexopt.bg-dexopt", "skip");
+        set_prop("persist.sys.sf.disable_blurs", "1");
+    }
+
+    let mut text = String::new();
+    for (k, v) in props {
+        text.push_str(&k);
+        text.push('=');
+        text.push_str(&v);
+        text.push('\n');
+    }
+    spec.properties_text = text;
+    spec
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceMetrics {
+    pub boot_ms: i64,
+    pub start_ms: i64,
+    pub reset_ms: i64,
+    pub adb_port: u16,
+    pub headless: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct SavedWindow {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    #[serde(default)]
+    on_top: bool,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default)]
+    landscape: bool,
+}
+
+pub struct AdbBridge {
+    pub port: u16,
+    stop_tx: watch::Sender<bool>,
+}
+
+impl AdbBridge {
+    pub async fn start(vsock_path: PathBuf) -> Result<Self, String> {
+        let ln = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("adb bridge bind: {e}"))?;
+        let port = ln.local_addr().map_err(|e| e.to_string())?.port();
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    res = ln.accept() => {
+                        let Ok((mut client, _)) = res else { break };
+                        let vs_path = vsock_path.clone();
+                        tokio::spawn(async move {
+                            let Ok(mut vs) = UnixStream::connect(&vs_path).await else { return };
+                            if vs.write_all(b"CONNECT 5555\n").await.is_err() {
+                                return;
+                            }
+                            let mut br = BufReader::new(vs);
+                            let mut reply = String::new();
+                            if br.read_line(&mut reply).await.is_err() || !reply.starts_with("OK ") {
+                                return;
+                            }
+                            let mut vs_stream = br.into_inner();
+                            let _ = tokio::io::copy_bidirectional(&mut client, &mut vs_stream).await;
+                        });
+                    }
+                }
+            }
+        });
+
+        Ok(Self { port, stop_tx })
+    }
+
+    pub fn close(&self) {
+        let _ = self.stop_tx.send(true);
+    }
+}
+
+impl Drop for AdbBridge {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+pub async fn send_control(sock_path: &Path, cmd: &str) -> Result<String, String> {
+    let mut stream = tokio::time::timeout(Duration::from_secs(4), UnixStream::connect(sock_path))
+        .await
+        .map_err(|_| "control connect timeout".to_string())?
+        .map_err(|e| format!("control connect: {e}"))?;
+    let line_out = format!("{}\n", cmd.trim());
+    stream
+        .write_all(line_out.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut br = BufReader::new(stream);
+    let mut reply = String::new();
+    tokio::time::timeout(Duration::from_secs(6), br.read_line(&mut reply))
+        .await
+        .map_err(|_| format!("control {cmd:?}: timeout"))?
+        .map_err(|e| e.to_string())?;
+    let trimmed = reply.trim().to_string();
+    if trimmed == "ok" || trimmed.starts_with("ok ") {
+        Ok(trimmed)
+    } else if let Some(msg) = trimmed.strip_prefix("error ") {
+        Err(msg.to_string())
+    } else {
+        Err(format!("control {cmd:?}: {trimmed}"))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ViewEvent {
+    #[serde(default)]
+    ev: String,
+    #[serde(default)]
+    muted: bool,
+    #[serde(default)]
+    landscape: bool,
+    #[serde(default)]
+    phase: String,
+    #[serde(default)]
+    rx: f64,
+    #[serde(default)]
+    ry: f64,
+    #[serde(default)]
+    dy: f64,
+    #[serde(default)]
+    code: i32,
+    #[serde(default)]
+    down: bool,
+    #[serde(default)]
+    text: String,
+}
+
+struct ViewIpc {
+    path: PathBuf,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    stop_tx: watch::Sender<bool>,
+}
+
+impl ViewIpc {
+    fn start(
+        path: PathBuf,
+        on_connect: Arc<dyn Fn(&ViewIpc) + Send + Sync>,
+        on_event: Arc<dyn Fn(ViewEvent) + Send + Sync>,
+    ) -> Result<Arc<Self>, String> {
+        let _ = fs::remove_file(&path);
+        let ln = UnixListener::bind(&path).map_err(|e| format!("view ipc bind: {e}"))?;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let ipc = Arc::new(Self {
+            path,
+            tx,
+            stop_tx,
+        });
+        let ipc_weak = Arc::downgrade(&ipc);
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    res = ln.accept() => {
+                        let Ok((stream, _)) = res else { break };
+                        if let Some(strong) = ipc_weak.upgrade() {
+                            on_connect(&strong);
+                        }
+                        let (r, mut w) = stream.into_split();
+                        let on_ev = Arc::clone(&on_event);
+                        let read_task = tokio::spawn(async move {
+                            let mut br = BufReader::new(r);
+                            let mut line = String::new();
+                            loop {
+                                line.clear();
+                                match br.read_line(&mut line).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {
+                                        if let Ok(ev) = serde_json::from_str::<ViewEvent>(&line)
+                                            && !ev.ev.is_empty()
+                                        {
+                                            on_ev(ev);
+                                        }
+                                    }
+                                }
+                            }
+                        });
+                        loop {
+                            tokio::select! {
+                                _ = stop_rx.changed() => break,
+                                msg = rx.recv() => {
+                                    let Some(line) = msg else { break };
+                                    if w.write_all(line.as_bytes()).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        read_task.abort();
+                    }
+                }
+            }
+        });
+
+        Ok(ipc)
+    }
+
+    fn send_json(&self, val: serde_json::Value) -> bool {
+        if let Ok(mut s) = serde_json::to_string(&val) {
+            s.push('\n');
+            return self.tx.send(s).is_ok();
+        }
+        false
+    }
+
+    fn close(&self) {
+        let _ = self.stop_tx.send(true);
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+struct VmProc {
+    device_id: String,
+    pid: i32,
+    pid_start_time: String,
+    rt_dir: PathBuf,
+    ctrl_sock: PathBuf,
+    adb: Adb,
+    adb_port: u16,
+    bridge: Option<AdbBridge>,
+    vnet: Option<Vnet>,
+    ipc: Option<Arc<ViewIpc>>,
+    view_child: Option<Child>,
+    started_at: Instant,
+    paused: bool,
+    preset: String,
+    ram_mb: i32,
+    is_apk: bool,
+    balloon_mib: i32,
+    on_top: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FpsLimits {
+    pub fg: i32,
+    pub bg: i32,
+    pub hidden: i32,
+    pub afk: bool,
+}
+
+struct DriverState {
+    procs: HashMap<String, VmProc>,
+    starting: HashSet<String>,
+    metrics: HashMap<String, DeviceMetrics>,
+    perf_mode: String,
+    focus_audio: bool,
+    focused_id: String,
+    keep_running: HashMap<String, bool>,
+    user_muted: HashMap<String, bool>,
+    badges: HashMap<String, ViewBadge>,
+    orient_modes: HashMap<String, String>,
+    sync_roles: HashMap<String, (String, usize)>,
+    balloon_gov_running: bool,
+    windows_hidden: bool,
+    hotkeys_enabled: bool,
+}
+
+type MasterInputCb = Arc<dyn Fn(&str, ViewInputEvent) + Send + Sync>;
+type ViewStateCb = Arc<dyn Fn(&str, &str, bool) + Send + Sync>;
+type ExitCb = Arc<dyn Fn(&str) + Send + Sync>;
+
+pub struct AvoDriver {
+    dirs: Dirs,
+    state: Arc<Mutex<DriverState>>,
+    on_master_input: Mutex<Option<MasterInputCb>>,
+    on_view_state: Mutex<Option<ViewStateCb>>,
+    on_exit: Mutex<Option<ExitCb>>,
+}
+
+impl AvoDriver {
+    pub fn new(dirs: Dirs) -> Arc<Self> {
+        Arc::new(Self {
+            dirs,
+            state: Arc::new(Mutex::new(DriverState {
+                procs: HashMap::new(),
+                starting: HashSet::new(),
+                metrics: HashMap::new(),
+                perf_mode: "normal".into(),
+                focus_audio: false,
+                focused_id: String::new(),
+                keep_running: HashMap::new(),
+                user_muted: HashMap::new(),
+                badges: HashMap::new(),
+                orient_modes: HashMap::new(),
+                sync_roles: HashMap::new(),
+                balloon_gov_running: false,
+                windows_hidden: false,
+                hotkeys_enabled: true,
+            })),
+            on_master_input: Mutex::new(None),
+            on_view_state: Mutex::new(None),
+            on_exit: Mutex::new(None),
+        })
+    }
+
+    pub fn set_on_view_state(&self, cb: ViewStateCb) {
+        *self.on_view_state.lock().unwrap() = Some(cb);
+    }
+
+    pub fn set_on_master_input(&self, cb: MasterInputCb) {
+        *self.on_master_input.lock().unwrap() = Some(cb);
+    }
+
+    pub fn set_on_exit(&self, cb: ExitCb) {
+        *self.on_exit.lock().unwrap() = Some(cb);
+    }
+
+    pub fn runtime(&self) -> Option<AvoRuntime> {
+        AvoRuntime::discover(&self.dirs)
+    }
+
+    pub fn set_focus_audio(&self, on: bool) {
+        self.state.lock().unwrap().focus_audio = on;
+    }
+
+    pub fn focus_audio(&self) -> bool {
+        self.state.lock().unwrap().focus_audio
+    }
+
+    pub fn set_hotkeys_enabled(&self, on: bool) {
+        self.state.lock().unwrap().hotkeys_enabled = on;
+    }
+
+    pub fn set_perf_mode(&self, mode: &str) {
+        let m = match mode {
+            "eco" | "afk" => mode,
+            _ => "normal",
+        };
+        self.state.lock().unwrap().perf_mode = m.to_string();
+        self.broadcast_fps();
+    }
+
+    pub fn set_keep_running(&self, device_id: &str, on: bool) {
+        {
+            let mut st = self.state.lock().unwrap();
+            if on {
+                st.keep_running.insert(device_id.to_string(), true);
+            } else {
+                st.keep_running.remove(device_id);
+            }
+        }
+        self.broadcast_fps();
+    }
+
+    pub fn afk_count(&self) -> usize {
+        let st = self.state.lock().unwrap();
+        st.procs
+            .iter()
+            .filter(|(id, p)| {
+                p.preset == "afk" || *st.keep_running.get(*id).unwrap_or(&false)
+            })
+            .count()
+    }
+
+    pub fn is_running_or_starting(&self, device_id: &str) -> bool {
+        let st = self.state.lock().unwrap();
+        st.procs.contains_key(device_id) || st.starting.contains(device_id)
+    }
+
+    pub fn metrics_for(&self, device_id: &str) -> DeviceMetrics {
+        self.state
+            .lock()
+            .unwrap()
+            .metrics
+            .get(device_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn shared_dir(&self, device_id: &str) -> PathBuf {
+        let p = self.dirs.mobile_device(device_id).join("shared");
+        let _ = fs::create_dir_all(&p);
+        p
+    }
+
+    pub fn send_to_afk(&self, device_id: &str) -> Result<(), String> {
+        let (ipc, mut old_view) = {
+            let mut st = self.state.lock().unwrap();
+            st.keep_running.insert(device_id.to_string(), true);
+            let p = st
+                .procs
+                .get_mut(device_id)
+                .ok_or_else(|| format!("device {device_id} is not running"))?;
+            (p.ipc.take(), p.view_child.take())
+        };
+        if let Some(ipc) = ipc {
+            ipc.send_json(json!({"cmd": "set-visible", "visible": false}));
+            ipc.close();
+        }
+        if let Some(ref mut ch) = old_view {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+        self.broadcast_fps();
+        Ok(())
+    }
+
+    pub fn window_muted(&self, device_id: &str) -> bool {
+        *self
+            .state
+            .lock()
+            .unwrap()
+            .user_muted
+            .get(device_id)
+            .unwrap_or(&false)
+    }
+
+    pub fn set_window_muted(&self, device_id: &str, muted: bool) -> Result<(), String> {
+        let (adb, ipc) = {
+            let mut st = self.state.lock().unwrap();
+            st.user_muted.insert(device_id.to_string(), muted);
+            let p = st.procs.get(device_id);
+            (
+                p.map(|p| p.adb.clone()),
+                p.and_then(|p| p.ipc.clone()),
+            )
+        };
+        if let Some(ipc) = ipc {
+            ipc.send_json(json!({"cmd": "set-muted", "muted": muted}));
+        }
+        if let Some(adb) = adb {
+            tokio::spawn(async move {
+                let vol = if muted { "0" } else { "10" };
+                let _ = adb
+                    .shell(
+                        &format!("cmd media_session volume --stream 3 --set {vol}"),
+                        Duration::from_secs(4),
+                    )
+                    .await;
+            });
+        }
+        Ok(())
+    }
+
+    pub fn window_on_top(&self, device_id: &str) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .procs
+            .get(device_id)
+            .map(|p| p.on_top)
+            .unwrap_or(false)
+    }
+
+    pub fn set_window_on_top(&self, device_id: &str, on_top: bool) -> Result<(), String> {
+        let ipc = {
+            let mut st = self.state.lock().unwrap();
+            if let Some(p) = st.procs.get_mut(device_id) {
+                p.on_top = on_top;
+                p.ipc.clone()
+            } else {
+                None
+            }
+        };
+        if let Some(ipc) = ipc {
+            ipc.send_json(json!({"cmd": "set-on-top", "onTop": on_top}));
+        }
+        Ok(())
+    }
+
+    pub fn set_orientation(&self, device_id: &str, mode: &str) -> Result<(), String> {
+        let (ipc, adb) = {
+            let mut st = self.state.lock().unwrap();
+            st.orient_modes
+                .insert(device_id.to_string(), mode.to_string());
+            let p = st.procs.get(device_id);
+            (
+                p.and_then(|p| p.ipc.clone()),
+                p.map(|p| p.adb.clone()),
+            )
+        };
+        if let Some(ipc) = ipc {
+            if mode == "landscape" || mode == "portrait" {
+                ipc.send_json(json!({
+                    "cmd": "set-orientation",
+                    "landscape": mode == "landscape",
+                    "silent": false
+                }));
+            } else {
+                ipc.send_json(json!({"cmd": "set-orientation", "mode": "auto", "silent": false}));
+            }
+        }
+        if let Some(adb) = adb {
+            let cmd = match mode {
+                "landscape" => "settings put system accelerometer_rotation 0; settings put system user_rotation 1",
+                "portrait" => "settings put system accelerometer_rotation 0; settings put system user_rotation 0",
+                _ => "settings put system accelerometer_rotation 1",
+            };
+            tokio::spawn(async move {
+                let _ = adb.shell(cmd, Duration::from_secs(4)).await;
+            });
+        }
+        Ok(())
+    }
+
+    pub fn set_sync_role(&self, device_id: &str, role: &str, count: usize) {
+        let ipc = {
+            let mut st = self.state.lock().unwrap();
+            if role.is_empty() {
+                st.sync_roles.remove(device_id);
+            } else {
+                st.sync_roles
+                    .insert(device_id.to_string(), (role.to_string(), count));
+            }
+            st.procs.get(device_id).and_then(|p| p.ipc.clone())
+        };
+        if let Some(ipc) = ipc {
+            ipc.send_json(json!({"cmd": "sync-role", "role": role, "count": count}));
+        }
+    }
+
+    pub fn send_view_input(&self, device_id: &str, ev: &ViewInputEvent) {
+        let ipc = self
+            .state
+            .lock()
+            .unwrap()
+            .procs
+            .get(device_id)
+            .and_then(|p| p.ipc.clone());
+        if let Some(ipc) = ipc {
+            ipc.send_json(json!({
+                "cmd": "inject-input",
+                "kind": ev.kind,
+                "phase": ev.phase,
+                "rx": ev.rx,
+                "ry": ev.ry,
+                "dy": ev.dy,
+                "code": ev.code,
+                "down": ev.down,
+                "text": ev.text,
+            }));
+        }
+    }
+
+    pub fn arrange_windows(&self, layout: &str) -> usize {
+        let items: Vec<(String, Arc<ViewIpc>)> = {
+            let st = self.state.lock().unwrap();
+            st.procs
+                .iter()
+                .filter_map(|(id, p)| p.ipc.clone().map(|ipc| (id.clone(), ipc)))
+                .collect()
+        };
+        let n = items.len();
+        if n == 0 {
+            return 0;
+        }
+        let cols = match layout {
+            "row" => n,
+            "grid" | "grid2x2" => 2,
+            _ => (n as f64).sqrt().ceil() as usize,
+        }
+        .max(1);
+        let rows = n.div_ceil(cols).max(1);
+        let area_w = 1440i32;
+        let area_h = 840i32;
+        let cell_w = (area_w / cols as i32).max(240);
+        let cell_h = (area_h / rows as i32).max(220);
+        for (i, (_, ipc)) in items.iter().enumerate() {
+            let c = (i % cols) as i32;
+            let r = (i / cols) as i32;
+            ipc.send_json(json!({
+                "cmd": "set-frame",
+                "x": c * cell_w + 16,
+                "y": r * cell_h + 36,
+                "w": cell_w - 12,
+                "h": cell_h - 12,
+            }));
+        }
+        n
+    }
+
+    pub fn set_badge(&self, device_id: &str, badge: ViewBadge) {
+        let ipc = {
+            let mut st = self.state.lock().unwrap();
+            st.badges.insert(device_id.to_string(), badge.clone());
+            st.procs.get(device_id).and_then(|p| p.ipc.clone())
+        };
+        if let Some(ipc) = ipc {
+            ipc.send_json(json!({
+                "cmd": "badge",
+                "country": badge.country,
+                "status": badge.status,
+                "label": badge.label,
+            }));
+        }
+    }
+
+    pub fn fps_limits_for(&self, dev_id: &str) -> FpsLimits {
+        let st = self.state.lock().unwrap();
+        fps_limits_locked(&st, dev_id)
+    }
+
+    pub fn broadcast_fps(&self) {
+        let items: Vec<(Arc<ViewIpc>, FpsLimits, bool)> = {
+            let st = self.state.lock().unwrap();
+            st.procs
+                .iter()
+                .filter_map(|(id, p)| {
+                    let ipc = p.ipc.clone()?;
+                    let lim = fps_limits_locked(&st, id);
+                    let kr = lim.afk || *st.keep_running.get(id).unwrap_or(&false);
+                    Some((ipc, lim, kr))
+                })
+                .collect()
+        };
+        for (ipc, lim, kr) in items {
+            ipc.send_json(json!({
+                "cmd": "set-fps",
+                "fg": lim.fg,
+                "bg": lim.bg,
+                "hidden": lim.hidden,
+                "afk": lim.afk,
+                "keepRunning": kr,
+            }));
+        }
+    }
+
+    pub fn toggle_all_windows_visible(&self) -> bool {
+        let (visible, ipcs): (bool, Vec<Arc<ViewIpc>>) = {
+            let mut st = self.state.lock().unwrap();
+            st.windows_hidden = !st.windows_hidden;
+            let vis = !st.windows_hidden;
+            let list = st.procs.values().filter_map(|p| p.ipc.clone()).collect();
+            (vis, list)
+        };
+        for ipc in ipcs {
+            ipc.send_json(json!({"cmd": "set-visible", "visible": visible}));
+        }
+        visible
+    }
+
+    pub fn running_devices(&self) -> Vec<MobileRun> {
+        let st = self.state.lock().unwrap();
+        let mut out: Vec<MobileRun> = st
+            .procs
+            .values()
+            .map(|p| MobileRun {
+                device_id: p.device_id.clone(),
+                pid: p.pid,
+                pid_start_time: p.pid_start_time.clone(),
+                adb_port: p.adb_port,
+                relay_port: 0,
+                state: if p.paused {
+                    "paused".into()
+                } else {
+                    "running".into()
+                },
+                phase: String::new(),
+                error: String::new(),
+            })
+            .collect();
+        for id in &st.starting {
+            if !st.procs.contains_key(id) {
+                out.push(MobileRun {
+                    device_id: id.clone(),
+                    pid: 0,
+                    pid_start_time: String::new(),
+                    adb_port: 0,
+                    relay_port: 0,
+                    state: "starting".into(),
+                    phase: "boot".into(),
+                    error: String::new(),
+                });
+            }
+        }
+        out
+    }
+
+    pub fn adb_for(&self, device_id: &str) -> Option<Adb> {
+        self.state
+            .lock()
+            .unwrap()
+            .procs
+            .get(device_id)
+            .map(|p| p.adb.clone())
+    }
+
+    pub fn set_upstream(&self, device_id: &str, up: Option<Upstream>) -> Result<(), String> {
+        let st = self.state.lock().unwrap();
+        let Some(p) = st.procs.get(device_id) else {
+            return Ok(());
+        };
+        if let Some(ref vnet) = p.vnet {
+            let d = match up {
+                Some(u) => VnetDialer::Proxy(u),
+                None => VnetDialer::Direct,
+            };
+            vnet.set_dialer(d);
+        }
+        Ok(())
+    }
+
+    pub async fn send_control_cmd(&self, device_id: &str, cmd: &str) -> Result<String, String> {
+        let sock = {
+            let st = self.state.lock().unwrap();
+            st.procs
+                .get(device_id)
+                .map(|p| p.ctrl_sock.clone())
+                .ok_or_else(|| format!("device {device_id} not running"))?
+        };
+        send_control(&sock, cmd).await
+    }
+
+    pub async fn start(
+        self: &Arc<Self>,
+        dev: &Device,
+        upstream: Option<Upstream>,
+    ) -> Result<MobileRun, String> {
+        // Atomic TOCTOU guard preventing duplicate VMs on double-click.
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(p) = st.procs.get(&dev.id) {
+                return Ok(MobileRun {
+                    device_id: p.device_id.clone(),
+                    pid: p.pid,
+                    pid_start_time: p.pid_start_time.clone(),
+                    adb_port: p.adb_port,
+                    relay_port: 0,
+                    state: if p.paused {
+                        "paused".into()
+                    } else {
+                        "running".into()
+                    },
+                    phase: String::new(),
+                    error: String::new(),
+                });
+            }
+            if !st.starting.insert(dev.id.clone()) {
+                return Ok(MobileRun {
+                    device_id: dev.id.clone(),
+                    pid: 0,
+                    pid_start_time: String::new(),
+                    adb_port: 0,
+                    relay_port: 0,
+                    state: "starting".into(),
+                    phase: "boot".into(),
+                    error: String::new(),
+                });
+            }
+        }
+
+        let res = self.start_inner(dev, upstream).await;
+        self.state.lock().unwrap().starting.remove(&dev.id);
+        res
+    }
+
+    async fn start_inner(
+        self: &Arc<Self>,
+        dev: &Device,
+        upstream: Option<Upstream>,
+    ) -> Result<MobileRun, String> {
+        let t0 = Instant::now();
+        let rt = self
+            .runtime()
+            .ok_or_else(|| "AVO runtime is not installed".to_string())?;
+        if !rt.image_dir.is_dir() {
+            return Err(format!(
+                "Cuttlefish Android image directory not found at {}",
+                rt.image_dir.display()
+            ));
+        }
+
+        let dev_dir = self.dirs.mobile_device(&dev.id);
+        let inst_dir = dev_dir.join("inst");
+        fs::create_dir_all(&inst_dir).map_err(|e| e.to_string())?;
+        let shared_dir = self.shared_dir(&dev.id);
+
+        // Short runtime dir path so Unix domain sockets never hit the 104-byte macOS sun_path limit.
+        let short_id: String = dev.id.chars().take(12).collect();
+        let rt_dir = std::env::temp_dir().join(format!("ap-avo-{short_id}"));
+        let _ = fs::remove_dir_all(&rt_dir);
+        fs::create_dir_all(&rt_dir).map_err(|e| e.to_string())?;
+
+        let net_sock = rt_dir.join("net.sock");
+        let vsock_sock = rt_dir.join("vsock.sock");
+        let ctrl_sock = rt_dir.join("control.sock");
+
+        let mac_str = mac_for(&dev.id);
+        let mac = Vnet::parse_mac(&mac_str)?;
+        let dialer = match upstream {
+            Some(u) => VnetDialer::Proxy(u),
+            None => VnetDialer::Direct,
+        };
+        let vnet = Vnet::start(VnetConfig {
+            dialer,
+            mac,
+            socket_path: net_sock.clone(),
+        })?;
+
+        let (w, h, dpi) = screen_of(dev);
+        let ram_mb = if dev.ram_mb > 0 { dev.ram_mb } else { 3072 };
+        let cpus = if dev.cpus > 0 { dev.cpus } else { 4 };
+        let is_apk = !dev.apk_package.is_empty();
+        let is_afk = dev.preset == "afk" || is_apk;
+        let is_a12 = rt.image_version.starts_with("a12") || dev.image_version.starts_with("a12");
+        let spec = build_launch_spec(dev, is_a12);
+
+        // Select shared super image honoring dev.with_gms without ever wiping a legacy GMS image.
+        let super_path = if dev.with_gms {
+            let gms = rt.image_dir.join("super-gms.img");
+            if gms.exists() {
+                gms
+            } else {
+                let inst_super = inst_dir.join("super.img");
+                if inst_super.exists() {
+                    inst_super
+                } else {
+                    rt.image_dir.join("super.img")
+                }
+            }
+        } else {
+            rt.image_dir.join("super.img")
+        };
+
+        let mut args = vec![
+            "cuttlefish".to_string(),
+            rt.image_dir.to_string_lossy().into_owned(),
+            "--instance".into(),
+            inst_dir.to_string_lossy().into_owned(),
+            "--runtime".into(),
+            rt_dir.to_string_lossy().into_owned(),
+            "--cpus".into(),
+            cpus.to_string(),
+            "--mem".into(),
+            ram_mb.to_string(),
+            "--display".into(),
+            format!("{w}x{h}"),
+            "--density".into(),
+            dpi.to_string(),
+            "--net-unix".into(),
+            net_sock.to_string_lossy().into_owned(),
+            "--net-mac".into(),
+            mac_str,
+            "--no-microphone".into(),
+        ];
+
+        if !is_afk {
+            args.push("--cameras".into());
+            args.push("back,front".into());
+        }
+        if std::env::var("ANYPROFILE_AVO_DISABLE_SHARED_DIR").as_deref() != Ok("1") {
+            args.push("--shared-dir".into());
+            args.push(shared_dir.to_string_lossy().into_owned());
+        }
+        if std::env::var("ANYPROFILE_AVO_DISABLE_HW_CODEC").as_deref() != Ok("1") {
+            args.push("--hw-codec".into());
+        }
+        match std::env::var("ANYPROFILE_AVO_GPU_MODE")
+            .unwrap_or_default()
+            .trim()
+        {
+            "2d" => {
+                args.push("--gpu".into());
+                args.push("2d".into());
+            }
+            "gfxstream-gles" => {
+                args.push("--gpu".into());
+                args.push("gfxstream-gles".into());
+                args.push("--gfxstream-dir".into());
+                args.push(rt.gfxstream_dir.to_string_lossy().into_owned());
+            }
+            _ => {
+                args.push("--gpu".into());
+                args.push("gfxstream".into());
+                args.push("--gfxstream-dir".into());
+                args.push(rt.gfxstream_dir.to_string_lossy().into_owned());
+            }
+        }
+        if super_path.exists() {
+            args.push("--super".into());
+            args.push(super_path.to_string_lossy().into_owned());
+        }
+
+        let perf_mode = self.state.lock().unwrap().perf_mode.clone();
+        if dev.preset == "interactive" {
+            args.push("--refresh-rate".into());
+            args.push("120".into());
+        } else if is_afk || perf_mode != "normal" {
+            args.push("--refresh-rate".into());
+            args.push("30".into());
+        }
+
+        if !spec.properties_text.is_empty() {
+            let prop_file = inst_dir.join("identity.prop");
+            fs::write(&prop_file, &spec.properties_text).map_err(|e| e.to_string())?;
+            args.push("--properties".into());
+            args.push(prop_file.to_string_lossy().into_owned());
+        }
+        if !spec.hardware.is_empty() {
+            args.push("--hardware".into());
+            args.push(spec.hardware);
+        }
+        if !spec.cpu_clusters.is_empty() {
+            args.push("--cpu-clusters".into());
+            args.push(spec.cpu_clusters);
+        }
+
+        let log_file = fs::File::create(inst_dir.join("vmm.log")).map_err(|e| e.to_string())?;
+        let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
+        let mut child = Command::new(&rt.vmm_bin)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log_file))
+            .stderr(Stdio::from(log_err))
+            .spawn()
+            .map_err(|e| format!("spawn anyprofile-vmm: {e}"))?;
+
+        let pid = child.id() as i32;
+        let pid_start_time = process::pid_start_time(pid).unwrap_or_default();
+        let bridge = match AdbBridge::start(vsock_sock).await {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                vnet.close();
+                return Err(e);
+            }
+        };
+        let adb_port = bridge.port;
+        let adb = Adb::for_port(&rt.adb_bin, adb_port);
+
+        let proc_entry = VmProc {
+            device_id: dev.id.clone(),
+            pid,
+            pid_start_time: pid_start_time.clone(),
+            rt_dir: rt_dir.clone(),
+            ctrl_sock: ctrl_sock.clone(),
+            adb: adb.clone(),
+            adb_port,
+            bridge: Some(bridge),
+            vnet: Some(vnet),
+            ipc: None,
+            view_child: None,
+            started_at: Instant::now(),
+            paused: false,
+            preset: dev.preset.clone(),
+            ram_mb,
+            is_apk,
+            balloon_mib: 0,
+            on_top: false,
+        };
+        {
+            let mut st = self.state.lock().unwrap();
+            st.procs.insert(dev.id.clone(), proc_entry);
+            st.metrics.insert(
+                dev.id.clone(),
+                DeviceMetrics {
+                    boot_ms: t0.elapsed().as_millis() as i64,
+                    start_ms: t0.elapsed().as_millis() as i64,
+                    reset_ms: 0,
+                    adb_port,
+                    headless: false,
+                },
+            );
+        }
+
+        // Background reaper: cleans up Vnet, AdbBridge, ViewIpc, view_child & notifies UI on VMM exit/crash.
+        let this_reap = Arc::clone(self);
+        let dev_id_reap = dev.id.clone();
+        let pid_reap = pid;
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || child.wait()).await;
+            let removed = {
+                let mut st = this_reap.state.lock().unwrap();
+                match st.procs.get(&dev_id_reap) {
+                    Some(p) if p.pid == pid_reap => st.procs.remove(&dev_id_reap),
+                    _ => None,
+                }
+            };
+            if let Some(mut p) = removed {
+                if let Some(ref ipc) = p.ipc {
+                    ipc.close();
+                }
+                if let Some(mut vc) = p.view_child.take() {
+                    let _ = vc.kill();
+                    let _ = vc.wait();
+                }
+                if let Some(b) = p.bridge.take() {
+                    b.close();
+                }
+                if let Some(v) = p.vnet.take() {
+                    v.close();
+                }
+                let _ = fs::remove_dir_all(&p.rt_dir);
+                p.adb.disconnect().await;
+                this_reap.broadcast_fps();
+                if let Some(cb) = this_reap.on_exit.lock().unwrap().clone() {
+                    cb(&dev_id_reap);
+                }
+            }
+        });
+
+        self.broadcast_fps();
+        self.ensure_balloon_governor();
+
+        // Post-boot optimization script: silence noisy logcat tags + disable animations on AFK/APK.
+        let adb_bg = adb.clone();
+        let trim_afk = is_afk;
+        tokio::spawn(async move {
+            if adb_bg.wait_boot(Duration::from_secs(90)).await.is_ok() {
+                let mut script = String::from(
+                    "for t in Scheduler AudioFlinger Finsky PhBaseOp AsyncOperation RILJ; do setprop log.tag.$t ERROR; done",
+                );
+                if trim_afk {
+                    script.push_str(
+                        "; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; settings put global animator_duration_scale 0; dumpsys deviceidle unforce >/dev/null 2>&1 || true",
+                    );
+                }
+                let _ = adb_bg.shell(&script, Duration::from_secs(12)).await;
+            }
+        });
+
+        Ok(MobileRun {
+            device_id: dev.id.clone(),
+            pid,
+            pid_start_time,
+            adb_port,
+            relay_port: 0,
+            state: "running".into(),
+            phase: String::new(),
+            error: String::new(),
+        })
+    }
+
+    pub async fn show_window(self: &Arc<Self>, dev: &Device) -> Result<(), String> {
+        let rt = self
+            .runtime()
+            .ok_or_else(|| "AVO runtime is not installed".to_string())?;
+        if !rt.view_bin.exists() {
+            return Err(format!(
+                "anyprofile-view binary not found at {}",
+                rt.view_bin.display()
+            ));
+        }
+
+        // Focus existing viewport if still alive, otherwise cleanly terminate old viewer before respawning.
+        let (rt_dir, ctrl_sock, adb_port, old_ipc, mut old_view) = {
+            let mut st = self.state.lock().unwrap();
+            let p = st
+                .procs
+                .get_mut(&dev.id)
+                .ok_or_else(|| format!("device {} is not running", dev.id))?;
+            if let Some(ref mut vc) = p.view_child
+                && vc.try_wait().ok().flatten().is_none()
+            {
+                let vpid = vc.id() as i32;
+                if let Some(ref ipc) = p.ipc {
+                    ipc.send_json(json!({"cmd": "set-visible", "visible": true}));
+                }
+                if window::activate(vpid) {
+                    return Ok(());
+                }
+            }
+            (
+                p.rt_dir.clone(),
+                p.ctrl_sock.clone(),
+                p.adb_port,
+                p.ipc.take(),
+                p.view_child.take(),
+            )
+        };
+        if let Some(ipc) = old_ipc {
+            ipc.close();
+        }
+        if let Some(ref mut vc) = old_view {
+            let _ = vc.kill();
+            let _ = vc.wait();
+        }
+
+        let ipc_sock = rt_dir.join("view.sock");
+        let bounds_file = self.dirs.mobile_device(&dev.id).join("window.json");
+        let saved: SavedWindow = fs::read(&bounds_file)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(SavedWindow {
+                x: 80,
+                y: 80,
+                w: 420,
+                h: 760,
+                on_top: false,
+                muted: false,
+                landscape: dev.orientation == "landscape",
+            });
+
+        let this_conn = Arc::clone(self);
+        let dev_id_conn = dev.id.clone();
+        let this_ev = Arc::clone(self);
+        let dev_id_ev = dev.id.clone();
+        let ipc = ViewIpc::start(
+            ipc_sock.clone(),
+            Arc::new(move |v| {
+                let (lim, kr, badge, omode, sync_role) = {
+                    let st = this_conn.state.lock().unwrap();
+                    let lim = fps_limits_locked(&st, &dev_id_conn);
+                    let kr = lim.afk || *st.keep_running.get(&dev_id_conn).unwrap_or(&false);
+                    (
+                        lim,
+                        kr,
+                        st.badges.get(&dev_id_conn).cloned(),
+                        st.orient_modes.get(&dev_id_conn).cloned(),
+                        st.sync_roles.get(&dev_id_conn).cloned(),
+                    )
+                };
+                v.send_json(json!({
+                    "cmd": "set-fps",
+                    "fg": lim.fg,
+                    "bg": lim.bg,
+                    "hidden": lim.hidden,
+                    "afk": lim.afk,
+                    "keepRunning": kr,
+                }));
+                if let Some(om) = omode {
+                    if om == "landscape" || om == "portrait" {
+                        v.send_json(json!({"cmd": "set-orientation", "landscape": om == "landscape", "silent": true}));
+                    } else {
+                        v.send_json(json!({"cmd": "set-orientation", "mode": "auto", "silent": true}));
+                    }
+                }
+                if let Some(b) = badge {
+                    v.send_json(json!({"cmd": "badge", "country": b.country, "status": b.status, "label": b.label}));
+                }
+                if let Some((role, count)) = sync_role {
+                    v.send_json(json!({"cmd": "sync-role", "role": role, "count": count}));
+                }
+            }),
+            Arc::new(move |ev| {
+                this_ev.handle_view_event(&dev_id_ev, ev);
+            }),
+        )?;
+
+        let title = if dev.name.is_empty() {
+            "AnyProfile Mobile"
+        } else {
+            &dev.name
+        };
+        let mut args = vec![
+            "--control".to_string(),
+            ctrl_sock.to_string_lossy().into_owned(),
+            "--title".into(),
+            title.to_string(),
+            "--x".into(),
+            saved.x.to_string(),
+            "--y".into(),
+            saved.y.to_string(),
+            "--w".into(),
+            saved.w.max(240).to_string(),
+            "--h".into(),
+            saved.h.max(220).to_string(),
+            "--bounds-file".into(),
+            bounds_file.to_string_lossy().into_owned(),
+            "--adb-bin".into(),
+            rt.adb_bin.to_string_lossy().into_owned(),
+            "--adb-serial".into(),
+            format!("127.0.0.1:{adb_port}"),
+            "--owner-pid".into(),
+            std::process::id().to_string(),
+            "--view-sock".into(),
+            ipc_sock.to_string_lossy().into_owned(),
+        ];
+        if saved.on_top {
+            args.push("--on-top".into());
+        }
+        if saved.muted {
+            args.push("--muted".into());
+        }
+        if !dev.apk_package.is_empty() {
+            args.push("--app-mode".into());
+            args.push("--stop-on-close".into());
+        }
+        if dev.preset == "afk" {
+            args.push("--keep-running".into());
+        }
+
+        let child = Command::new(&rt.view_bin)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("spawn anyprofile-view: {e}"))?;
+
+        {
+            let mut st = self.state.lock().unwrap();
+            if let Some(p) = st.procs.get_mut(&dev.id) {
+                p.ipc = Some(ipc);
+                p.view_child = Some(child);
+                p.on_top = saved.on_top;
+            }
+        }
+        self.broadcast_fps();
+        Ok(())
+    }
+
+    pub async fn stop(&self, device_id: &str) -> Result<(), String> {
+        let removed = self.state.lock().unwrap().procs.remove(device_id);
+        if let Some(mut p) = removed {
+            if let Some(ref ipc) = p.ipc {
+                ipc.close();
+            }
+            if let Some(mut vc) = p.view_child.take() {
+                let _ = vc.kill();
+                let _ = vc.wait();
+            }
+            let _ = send_control(&p.ctrl_sock, "quit").await;
+            if p.pid > 0 {
+                for _ in 0..20 {
+                    if !process::alive(p.pid) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if process::alive(p.pid) {
+                    process::kill_tree(p.pid);
+                }
+            }
+            if let Some(b) = p.bridge.take() {
+                b.close();
+            }
+            if let Some(v) = p.vnet.take() {
+                v.close();
+            }
+            let _ = fs::remove_dir_all(&p.rt_dir);
+            p.adb.disconnect().await;
+        }
+        self.broadcast_fps();
+        Ok(())
+    }
+
+    pub async fn stop_all(&self) {
+        let ids: Vec<String> = self
+            .state
+            .lock()
+            .unwrap()
+            .procs
+            .keys()
+            .cloned()
+            .collect();
+        let futs: Vec<_> = ids.iter().map(|id| self.stop(id)).collect();
+        let _ = join_all(futs).await;
+    }
+
+    pub async fn compact_disk(&self, device_id: &str) -> Result<i64, String> {
+        let inst_dir = self.dirs.mobile_device(device_id).join("inst");
+        let userdata = inst_dir.join("userdata.img");
+        if !userdata.exists() {
+            return Ok(0);
+        }
+        let before = fs::metadata(&userdata).map(|m| m.len() as i64).unwrap_or(0);
+        if let Some(adb) = self.adb_for(device_id) {
+            let _ = adb
+                .shell("sm fstrim >/dev/null 2>&1 || true", Duration::from_secs(20))
+                .await;
+        }
+        let after = fs::metadata(&userdata).map(|m| m.len() as i64).unwrap_or(before);
+        Ok((before - after).max(0))
+    }
+
+    pub fn clone_instance(&self, src_id: &str, dst_id: &str) -> Result<(), String> {
+        let src_dir = self.dirs.mobile_device(src_id);
+        let dst_dir = self.dirs.mobile_device(dst_id);
+        fs_cow::clone_dir(&src_dir, &dst_dir).map_err(|e| e.to_string())
+    }
+
+    pub fn clone_disk_image(src: &Path, dst: &Path) -> Result<(), String> {
+        fs_cow::clone_or_copy(src, dst).map_err(|e| e.to_string())
+    }
+
+    fn handle_view_event(self: &Arc<Self>, dev_id: &str, ev: ViewEvent) {
+        match ev.ev.as_str() {
+            "mute-toggle" => {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .user_muted
+                    .insert(dev_id.to_string(), ev.muted);
+            }
+            "focus" => {
+                self.apply_focus_audio(dev_id);
+                self.deflate_balloon_for_focus(dev_id);
+            }
+            "afk-background" => {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .keep_running
+                    .insert(dev_id.to_string(), true);
+                if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
+                    cb(dev_id, "afk-background", false);
+                }
+            }
+            "window-close" => {
+                self.state.lock().unwrap().keep_running.remove(dev_id);
+                if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
+                    cb(dev_id, "window-close", false);
+                }
+                self.broadcast_fps();
+            }
+            "orientation" => {
+                if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
+                    cb(dev_id, "orientation", ev.landscape);
+                }
+            }
+            "touch" | "scroll" | "key" | "text" => {
+                if let Some(cb) = self.on_master_input.lock().unwrap().clone() {
+                    cb(
+                        dev_id,
+                        ViewInputEvent {
+                            kind: ev.ev,
+                            phase: ev.phase,
+                            rx: ev.rx,
+                            ry: ev.ry,
+                            dy: ev.dy,
+                            code: ev.code,
+                            down: ev.down,
+                            text: ev.text,
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_focus_audio(&self, focused_id: &str) {
+        let targets: Vec<(Adb, Option<Arc<ViewIpc>>, bool)> = {
+            let mut st = self.state.lock().unwrap();
+            st.focused_id = focused_id.to_string();
+            let active = st.focus_audio || st.procs.len() >= 3 || st.perf_mode != "normal";
+            if !active || st.procs.len() < 2 {
+                return;
+            }
+            st.procs
+                .iter()
+                .map(|(id, p)| {
+                    let should_mute =
+                        id != focused_id || *st.user_muted.get(id).unwrap_or(&false);
+                    (p.adb.clone(), p.ipc.clone(), should_mute)
+                })
+                .collect()
+        };
+        for (adb, ipc, muted) in targets {
+            tokio::spawn(async move {
+                let vol = if muted { "0" } else { "10" };
+                let _ = adb
+                    .shell(
+                        &format!("cmd media_session volume --stream 3 --set {vol}"),
+                        Duration::from_secs(4),
+                    )
+                    .await;
+                if let Some(ipc) = ipc {
+                    ipc.send_json(json!({"cmd": "set-muted", "muted": muted}));
+                }
+            });
+        }
+    }
+
+    fn deflate_balloon_for_focus(&self, dev_id: &str) {
+        let sock = {
+            let mut st = self.state.lock().unwrap();
+            let Some(p) = st.procs.get_mut(dev_id) else {
+                return;
+            };
+            if p.balloon_mib == 0 {
+                return;
+            }
+            p.balloon_mib = 0;
+            p.ctrl_sock.clone()
+        };
+        tokio::spawn(async move {
+            let _ = send_control(&sock, "balloon 0").await;
+        });
+    }
+
+    fn ensure_balloon_governor(self: &Arc<Self>) {
+        {
+            let mut st = self.state.lock().unwrap();
+            if st.balloon_gov_running || st.procs.len() < 2 {
+                return;
+            }
+            st.balloon_gov_running = true;
+        }
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(BALLOON_TICK);
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let avail_mib = sys::host_memory()
+                    .map(|m| m.avail_bytes >> 20)
+                    .unwrap_or(8192);
+                let (stop_after, todo): (bool, Vec<(String, PathBuf, i32)>) = {
+                    let mut st = this.state.lock().unwrap();
+                    let n = st.procs.len();
+                    if n < 2 {
+                        // Release any remaining inflated balloon on the last surviving VM before exiting.
+                        let release: Vec<_> = st
+                            .procs
+                            .iter()
+                            .filter(|(_, p)| p.balloon_mib > 0)
+                            .map(|(id, p)| (id.clone(), p.ctrl_sock.clone(), 0))
+                            .collect();
+                        st.balloon_gov_running = false;
+                        (true, release)
+                    } else {
+                        let focused = st.focused_id.clone();
+                        let list = st
+                            .procs
+                            .iter()
+                            .filter_map(|(id, p)| {
+                                if p.paused {
+                                    return None;
+                                }
+                                let warmed = p.started_at.elapsed() >= BALLOON_WARMUP;
+                                let target = desired_balloon_mib(
+                                    p.ram_mb,
+                                    p.balloon_mib,
+                                    n,
+                                    avail_mib,
+                                    id == &focused,
+                                    warmed,
+                                );
+                                (target != p.balloon_mib)
+                                    .then(|| (id.clone(), p.ctrl_sock.clone(), target))
+                            })
+                            .collect();
+                        (false, list)
+                    }
+                };
+                for (id, sock, target) in todo {
+                    if send_control(&sock, &format!("balloon {target}")).await.is_ok()
+                        && let Some(p) = this.state.lock().unwrap().procs.get_mut(&id)
+                    {
+                        p.balloon_mib = target;
+                    }
+                }
+                if stop_after {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+fn fps_limits_locked(st: &DriverState, dev_id: &str) -> FpsLimits {
+    match st.perf_mode.as_str() {
+        "afk" => FpsLimits {
+            fg: 15,
+            bg: 5,
+            hidden: 1,
+            afk: true,
+        },
+        "eco" => FpsLimits {
+            fg: 30,
+            bg: 5,
+            hidden: 1,
+            afk: false,
+        },
+        _ => {
+            let p = st.procs.get(dev_id);
+            if st.procs.len() >= 3 || p.is_some_and(|p| p.preset == "afk" || p.is_apk) {
+                FpsLimits {
+                    fg: 30,
+                    bg: 5,
+                    hidden: 1,
+                    afk: false,
+                }
+            } else {
+                FpsLimits {
+                    fg: 0,
+                    bg: 15,
+                    hidden: 1,
+                    afk: false,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn balloon_governor_ramp_and_focus_deflate() {
+        assert_eq!(desired_balloon_mib(3072, 0, 5, 3000, true, true), 0);
+        assert_eq!(desired_balloon_mib(3072, 0, 5, 3000, false, false), 0);
+        assert_eq!(desired_balloon_mib(3072, 0, 5, 3000, false, true), 256);
+        assert_eq!(desired_balloon_mib(3072, 768, 5, 3000, false, true), 1024);
+        assert_eq!(desired_balloon_mib(3072, 1024, 5, 3000, false, true), 1024);
+        assert_eq!(desired_balloon_mib(2048, 256, 5, 1500, false, true), 512);
+    }
+
+    #[test]
+    fn launch_spec_enables_dex2oat64_and_afk_props() {
+        let dev = Device {
+            id: "d1".into(),
+            preset: "afk".into(),
+            apk_package: "com.igg.android.lordsmobile".into(),
+            ..Default::default()
+        };
+        let spec = build_launch_spec(&dev, true);
+        assert!(spec.properties_text.contains("dalvik.vm.dex2oat64.enabled=true"));
+        assert!(spec.properties_text.contains("pm.dexopt.bg-dexopt=skip"));
+        assert!(spec.properties_text.contains("persist.sys.sf.disable_blurs=1"));
+    }
+
+    #[test]
+    fn per_vm_afk_and_multi_vm_fps_limits() {
+        let st = DriverState {
+            procs: HashMap::new(),
+            starting: HashSet::new(),
+            metrics: HashMap::new(),
+            perf_mode: "normal".into(),
+            focus_audio: false,
+            focused_id: String::new(),
+            keep_running: HashMap::new(),
+            user_muted: HashMap::new(),
+            badges: HashMap::new(),
+            orient_modes: HashMap::new(),
+            sync_roles: HashMap::new(),
+            balloon_gov_running: false,
+            windows_hidden: false,
+            hotkeys_enabled: true,
+        };
+        assert_eq!(
+            fps_limits_locked(&st, "none"),
+            FpsLimits {
+                fg: 0,
+                bg: 15,
+                hidden: 1,
+                afk: false
+            }
+        );
+    }
+}

@@ -1,0 +1,31 @@
+[package]
+name = "core-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+browser-agent = { path = "../browser-agent" }
+browser-engine = { path = "../browser-engine" }
+chrono = { workspace = true }
+dirs = { workspace = true }
+getrandom = { workspace = true }
+hex = { workspace = true }
+mobile-engine = { path = "../mobile-engine" }
+native-bridge = { path = "../native-bridge" }
+reqwest = { workspace = true }
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+storage-core = { path = "../storage-core" }
+tar = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

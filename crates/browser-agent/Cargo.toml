@@ -1,0 +1,23 @@
+[package]
+name = "browser-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+browser-engine = { path = "../browser-engine" }
+chrono = { workspace = true }
+image = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+storage-core = { path = "../storage-core" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

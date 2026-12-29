@@ -1,0 +1,30 @@
+[package]
+name = "native-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+libc = { workspace = true }
+serde = { workspace = true }
+storage-core = { path = "../storage-core" }
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework-sys = "2"
+core-foundation = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security_Credentials",
+  "Win32_Storage_FileSystem",
+  "Win32_System_JobObjects",
+  "Win32_System_SystemInformation",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

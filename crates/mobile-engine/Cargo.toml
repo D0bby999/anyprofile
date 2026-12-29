@@ -1,0 +1,29 @@
+[package]
+name = "mobile-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+browser-engine = { path = "../browser-engine" }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+native-bridge = { path = "../native-bridge" }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+smoltcp = { workspace = true }
+storage-core = { path = "../storage-core" }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
+tracing = { workspace = true }
+webpki-roots = { workspace = true }
+zip = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

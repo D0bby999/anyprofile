@@ -1,33 +1,22 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-WAILS       ?= $(shell command -v wails 2>/dev/null || echo $(HOME)/go/bin/wails)
-GOVULNCHECK ?= $(shell command -v govulncheck 2>/dev/null || echo $(HOME)/go/bin/govulncheck)
-FURY_CONFIG := tools/fury-config/target/release/fury-config
+SHELL           := /bin/bash
+APP_NAME        := AnyProfile
+ARCH            ?= $(shell if [ "$$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ]; then echo aarch64-apple-darwin; else echo x86_64-apple-darwin; fi)
+VERSION         ?= $(shell python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json"))["version"])')
+CARGO_TARGET    ?= $(shell cargo metadata --format-version 1 --no-deps 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || echo target)
+APP             := $(CARGO_TARGET)/$(ARCH)/release/bundle/macos/$(APP_NAME).app
+FURY_CONFIG     := $(CARGO_TARGET)/release/fury-config
 ANYPROFILE_VIEW := build/anyprofile-view
-APP         := build/bin/AnyProfile.app
-# The app's version, from wails.json; the in-app updater compares against it.
-VERSION     ?= $(shell sed -n 's/.*"productVersion": *"\([^"]*\)".*/\1/p' wails.json)
-LDFLAGS     := -X github.com/D0bby999/anyprofile/internal/update.Current=$(VERSION)
-# The installed AnyMobile runtime, for `make mobile-bench`.
-MOBILE_RUNTIME ?= $(HOME)/Library/Application Support/AnyProfile/mobile/runtime
-BENCH_RUNS     ?= 3
-BENCH_OUT      ?= build/mobile-bench
+SIGN_ID         ?= $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 | grep . || (security find-identity -v -p codesigning 2>/dev/null | grep -q '"AnyProfile Dev"' && echo 'AnyProfile Dev' || echo -))
+SIGN_FLAGS      ?=
 
-.PHONY: dev build build-windows fury-config anyprofile-view prop-seal cli test test-integration lint mobile-bench mobile-faststart
+.PHONY: dev build build-windows frontend fury-config anyprofile-view prop-seal cli dmg test lint smoke qa
 
-prop-seal:
-	@mkdir -p internal/mobile/avo/embed
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o build/ap-prop-seal-arm64 ./cmd/ap-prop-seal
-	gzip -9 -n -c build/ap-prop-seal-arm64 > internal/mobile/avo/embed/ap-prop-seal-arm64.gz
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o build/ap-prop-seal-amd64 ./cmd/ap-prop-seal
-	gzip -9 -n -c build/ap-prop-seal-amd64 > internal/mobile/avo/embed/ap-prop-seal-amd64.gz
-	@rm -f build/ap-prop-seal-arm64 build/ap-prop-seal-amd64
-
-cli:
-	@mkdir -p build
-	go build -o build/anyprofile-cli ./cmd/anyprofile-cli
+frontend:
+	npm --prefix frontend run typecheck && npm --prefix frontend run build
 
 fury-config:
-	cd tools/fury-config && cargo build --release --locked
+	cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
 
 anyprofile-view: tools/anyprofile-view/main.swift
 	@mkdir -p build
@@ -35,67 +24,51 @@ anyprofile-view: tools/anyprofile-view/main.swift
 		-framework CoreImage -framework ImageIO -framework Metal -framework QuartzCore \
 		tools/anyprofile-view/main.swift -o $(ANYPROFILE_VIEW)
 
+prop-seal:
+	@mkdir -p crates/mobile-engine/embed
+	cargo zigbuild --release --target aarch64-unknown-linux-musl -p ap-prop-seal
+	gzip -9 -n -c $(CARGO_TARGET)/aarch64-unknown-linux-musl/release/ap-prop-seal > crates/mobile-engine/embed/ap-prop-seal-arm64.gz
+	cargo zigbuild --release --target x86_64-unknown-linux-musl -p ap-prop-seal
+	gzip -9 -n -c $(CARGO_TARGET)/x86_64-unknown-linux-musl/release/ap-prop-seal > crates/mobile-engine/embed/ap-prop-seal-amd64.gz
+
+cli:
+	cargo build --release -p anyprofile-cli
+	@mkdir -p build
+	cp $(CARGO_TARGET)/release/anyprofile-cli build/anyprofile-cli
+
 dev: fury-config
-	$(WAILS) dev
+	cd apps/desktop/src-tauri && cargo tauri dev
 
-# Signing identity: "AnyProfile Dev" from scripts/make-dev-cert.sh when it
-# exists; ad hoc otherwise. Without an Apple Team ID, macOS still keys
-# Keychain "Always Allow" to each build's cdhash, so a rebuild asks again,
-# once, at launch (secrets.Vault: one Keychain item for every secret).
-SIGN_ID ?= $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 | grep . || (security find-identity -v -p codesigning 2>/dev/null | grep -q '"AnyProfile Dev"' && echo 'AnyProfile Dev' || echo -))
-# A release signed with a Developer ID adds the hardened runtime and a secure
-# timestamp, which notarization requires (release.yml sets both).
-SIGN_FLAGS ?=
+build: frontend fury-config anyprofile-view
+	rm -rf "$(APP)"
+	cd apps/desktop/src-tauri && cargo tauri build --target $(ARCH) --bundles app
+	cp $(FURY_CONFIG) "$(APP)/Contents/Resources/fury-config"
+	cp $(ANYPROFILE_VIEW) "$(APP)/Contents/Resources/anyprofile-view"
+	codesign --force $(SIGN_FLAGS) --sign "$(SIGN_ID)" "$(APP)/Contents/Resources/fury-config"
+	codesign --force $(SIGN_FLAGS) --entitlements tools/anyprofile-view/entitlements.plist --sign "$(SIGN_ID)" "$(APP)/Contents/Resources/anyprofile-view"
+	codesign --force --deep $(SIGN_FLAGS) --entitlements build/darwin/entitlements.plist --sign "$(SIGN_ID)" "$(APP)"
+	codesign --verify --deep --strict "$(APP)"
+	@mkdir -p build/bin
+	rm -rf build/bin/$(APP_NAME).app
+	ditto "$(APP)" build/bin/$(APP_NAME).app
+	codesign --verify --deep --strict build/bin/$(APP_NAME).app
 
-# wails build signs the bundle ad hoc; adding the helper breaks that seal,
-# so the bundle is re-signed after the copy. --deep signs nested bundles but
-# not a bare executable sitting in Resources: fury-config kept the ad hoc
-# signature Rust gives arm64 binaries, and Apple's notary service rejected the
-# archive for it. It is signed on its own first, then sealed by the bundle.
-build: prop-seal fury-config anyprofile-view
-	$(WAILS) build -clean -platform darwin/arm64 -ldflags "$(LDFLAGS)"
-	cp $(FURY_CONFIG) $(APP)/Contents/Resources/fury-config
-	cp $(ANYPROFILE_VIEW) $(APP)/Contents/Resources/anyprofile-view
-	codesign --force $(SIGN_FLAGS) --sign "$(SIGN_ID)" $(APP)/Contents/Resources/fury-config
-	codesign --force $(SIGN_FLAGS) --entitlements tools/anyprofile-view/entitlements.plist --sign "$(SIGN_ID)" $(APP)/Contents/Resources/anyprofile-view
-	codesign --force --deep $(SIGN_FLAGS) --entitlements build/darwin/entitlements.plist --sign "$(SIGN_ID)" $(APP)
-	codesign --verify --deep --strict $(APP)
-
-# The disk image people download (open it, drag AnyProfile to Applications).
 dmg: build
-	scripts/make-dmg.sh $(APP) build/bin/AnyProfile-macos-arm64.dmg
+	scripts/make-dmg.sh "$(APP)" build/bin/AnyProfile-macos-arm64.dmg
 
-# Windows x64 app and installer. Runs on Windows (Git Bash): fury-config needs
-# the MSVC Rust toolchain and the installer NSIS. CI runs the same steps in
-# .github/workflows/windows.yml. Output: build/bin/AnyProfile-amd64-installer.exe.
-build-windows: prop-seal fury-config
-	mkdir -p build/bin
-	cp $(FURY_CONFIG).exe build/bin/fury-config.exe
-	$(WAILS) build -platform windows/amd64 -nsis -ldflags "$(LDFLAGS)"
+build-windows: frontend fury-config
+	cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis
 
-test: fury-config
-	go test ./internal/... -count=1
+test:
+	cargo test --workspace
 	cd frontend && npm run typecheck && npm test
 
-# Needs ANYPROFILE_TEST_FURY_APP=<path to a verified Fury.app>.
-test-integration: fury-config
-	go test -tags integration ./internal/launcher/ ./internal/service/ -count=1 -v
-
-# Headless VM benchmark: create, boot, idle CPU/RSS, screenshot, stop, disk.
-# Writes BENCH_RUNS JSON lines and a CSV under BENCH_OUT. Needs a runtime.
-mobile-bench:
-	RUNS=$(BENCH_RUNS) MOBILE_RUNTIME="$(MOBILE_RUNTIME)" scripts/mobile-bench.sh "$(BENCH_OUT)"
-
-# Save/thaw one device five times, then prove a cold boot loses the RAM marker.
-mobile-faststart:
-	ANYPROFILE_MOBILE_RUNTIME="$(MOBILE_RUNTIME)" go test -tags vmintegration \
-	  -run TestFastStart -count=1 -v -timeout 30m ./internal/mobile/vm/
-
 lint:
-	./scripts/check-spdx.sh
-	gofmt -l . | (! grep .) || (echo "gofmt needed" >&2; exit 1)
-	go vet ./...
-	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet -tags "integration network keychain" ./...
-	$(GOVULNCHECK) ./...
-	cd frontend && npm audit --omit=dev
-	cd tools/fury-config && cargo clippy --release --locked -- -D warnings
+	cargo clippy --workspace --all-targets -- -D warnings
+	cd frontend && npm run typecheck
+
+smoke: frontend
+	cargo run -p anyprofile-desktop -- --smoke-test
+
+qa:
+	/Users/dobby/.agents/skills/desktop-qa/scripts/run-desktop-qa.sh .

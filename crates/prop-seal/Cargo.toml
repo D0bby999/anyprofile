@@ -1,0 +1,13 @@
+[package]
+name = "ap-prop-seal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "ap-prop-seal"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }

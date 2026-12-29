@@ -57,3 +57,4 @@ examples/*/.venv
 .taste-skill
 __pycache__/
 *.pyc
+/target/
