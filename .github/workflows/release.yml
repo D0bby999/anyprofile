@@ -76,14 +76,20 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install frontend dependencies & run tests
+      - name: Install frontend dependencies, test & build
         run: |
           npm --prefix frontend ci
           npm --prefix frontend run typecheck
           npm --prefix frontend test
+          npm --prefix frontend run build
+      - name: Cache Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri*
+          key: tauri-cli-${{ runner.os }}-v2
       - name: Install Tauri CLI & run Rust checks
         run: |
-          cargo install tauri-cli --version "^2" --locked
+          command -v cargo-tauri >/dev/null 2>&1 || cargo install tauri-cli --version "^2" --locked
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
       - name: Import Developer ID certificate
@@ -178,8 +184,13 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run typecheck
           npm --prefix frontend run build
+      - name: Cache Tauri CLI
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri*
+          key: tauri-cli-${{ runner.os }}-v2
       - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+        run: command -v cargo-tauri >/dev/null 2>&1 || cargo install tauri-cli --version "^2" --locked
       - name: Build and stage Windows sidecars
         env:
           WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
@@ -187,11 +198,11 @@ jobs:
         run: |
           cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
           cargo build --manifest-path tools/anyprofile-view-win/Cargo.toml --release --locked
-          fury_dir=$(cargo metadata --manifest-path tools/fury-config/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory)
-          view_dir=$(cargo metadata --manifest-path tools/anyprofile-view-win/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory)
+          fury_dir=$(cargo metadata --manifest-path tools/fury-config/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory | tr -d '\r')
+          view_dir=$(cargo metadata --manifest-path tools/anyprofile-view-win/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory | tr -d '\r')
           mkdir -p apps/desktop/src-tauri/resources
-          cp "$fury_dir/release/fury-config.exe" apps/desktop/src-tauri/resources/
-          cp "$view_dir/release/anyprofile-view.exe" apps/desktop/src-tauri/resources/
+          cp "$fury_dir/release/fury-config.exe" apps/desktop/src-tauri/resources/fury-config.exe
+          cp "$view_dir/release/anyprofile-view-win.exe" apps/desktop/src-tauri/resources/anyprofile-view.exe
           if [ -n "${WIN_CERT_PFX:-}" ]; then
             signtool="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path "*/x64/signtool.exe" 2>/dev/null | sort -V | tail -n 1)"
             test -n "$signtool" || { echo "signtool.exe not found" >&2; exit 1; }
@@ -210,7 +221,7 @@ jobs:
         env:
           WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
         run: |
-          root_dir=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
+          root_dir=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory | tr -d '\r')
           if [ -n "${WIN_SIGNTOOL:-}" ]; then
             cat > "$RUNNER_TEMP/sign.json" <<'EOF'
           {
