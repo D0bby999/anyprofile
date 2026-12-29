@@ -108,11 +108,12 @@ fn spawn_single_instance_listener(
     use tokio::net::UnixListener;
 
     let sock = dirs.root.join("anyprofile.ipc");
-    let _ = std::fs::remove_file(&sock);
-    let Ok(ln) = UnixListener::bind(&sock) else {
-        return;
-    };
+    // Bind inside Tauri's Tokio runtime; setup() runs on the main thread outside any reactor.
     tauri::async_runtime::spawn(async move {
+        let _ = std::fs::remove_file(&sock);
+        let Ok(ln) = UnixListener::bind(&sock) else {
+            return;
+        };
         while let Ok((stream, _)) = ln.accept().await {
             let mut br = BufReader::new(stream);
             let mut line = String::new();
