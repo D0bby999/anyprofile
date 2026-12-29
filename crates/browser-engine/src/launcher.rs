@@ -138,18 +138,39 @@ impl Launcher {
         }
     }
 
-    pub fn focus(&self, profile_id: &str) -> bool {
+    pub async fn focus(&self, profile_id: &str) -> bool {
+        let state = {
+            let guard = self.procs.lock().unwrap();
+            guard.get(profile_id).map(|p| {
+                let info = &p.lock().unwrap().info;
+                (info.state, info.mode, info.pid)
+            })
+        };
+        let Some((State::Running, mode, pid)) = state else {
+            return false;
+        };
+        if mode == Some(Mode::Agent) {
+            return self.start(profile_id, false).await.is_ok();
+        }
+        pid > 0 && window::activate(pid)
+    }
+
+    pub fn focus_visible(&self, profile_id: &str) -> bool {
         let pid = {
             let guard = self.procs.lock().unwrap();
             guard
                 .get(profile_id)
-                .map(|p| p.lock().unwrap().info.pid)
+                .and_then(|p| {
+                    let info = &p.lock().unwrap().info;
+                    if info.state == State::Running && info.mode != Some(Mode::Agent) {
+                        Some(info.pid)
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or(0)
         };
-        if pid <= 0 {
-            return false;
-        }
-        window::activate(pid)
+        pid > 0 && window::activate(pid)
     }
 
     fn max_concurrent(&self) -> usize {
@@ -203,15 +224,10 @@ impl Launcher {
     pub async fn start(&self, profile_id: &str, headless: bool) -> Result<Info, String> {
         let mode = if headless { Mode::Agent } else { Mode::Normal };
 
-        // Atomic TOCTOU guard preventing duplicate browser launches on double-click.
-        {
+        // Atomic TOCTOU guard: check procs and claim `starting` in one critical section
+        // so concurrent clicks or Agent<->Normal promotions cannot race or kill each other.
+        let needs_mode_switch = {
             let procs = self.procs.lock().unwrap();
-            if let Some(rp) = procs.get(profile_id) {
-                let info = rp.lock().unwrap().info.clone();
-                if matches!(info.state, State::Running | State::Starting | State::Queued) {
-                    return Ok(info);
-                }
-            }
             let mut starting = self.starting.lock().unwrap();
             if !starting.insert(profile_id.to_string()) {
                 return Ok(Info {
@@ -223,21 +239,64 @@ impl Launcher {
                     error: String::new(),
                 });
             }
-        }
+            if let Some(rp) = procs.get(profile_id) {
+                let info = rp.lock().unwrap().info.clone();
+                if info.state == State::Running && info.mode != Some(mode) {
+                    true
+                } else if matches!(info.state, State::Running | State::Starting | State::Queued) {
+                    starting.remove(profile_id);
+                    return Ok(info);
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
 
-        let res = self.start_inner(profile_id, headless, mode).await;
-        self.starting.lock().unwrap().remove(profile_id);
-        if let Err(ref err) = res {
-            (self.on_change)(Info {
-                profile_id: profile_id.to_string(),
-                state: State::Stopped,
-                mode: None,
-                pid: 0,
-                cdp_port: 0,
-                error: err.clone(),
-            });
+        struct StartingGuard<'a> {
+            set: &'a Mutex<HashSet<String>>,
+            id: String,
         }
-        res
+        impl Drop for StartingGuard<'_> {
+            fn drop(&mut self) {
+                self.set.lock().unwrap().remove(&self.id);
+            }
+        }
+        let _guard = StartingGuard {
+            set: &self.starting,
+            id: profile_id.to_string(),
+        };
+
+        let force_restore = if needs_mode_switch {
+            self.stop(profile_id).await?;
+            true
+        } else {
+            false
+        };
+
+        let res = self
+            .start_inner(profile_id, headless, mode, force_restore)
+            .await;
+        match res {
+            Ok(info) => {
+                if force_restore && !headless && info.pid > 0 {
+                    let _ = window::activate(info.pid);
+                }
+                Ok(info)
+            }
+            Err(err) => {
+                (self.on_change)(Info {
+                    profile_id: profile_id.to_string(),
+                    state: State::Stopped,
+                    mode: None,
+                    pid: 0,
+                    cdp_port: 0,
+                    error: err.clone(),
+                });
+                Err(err)
+            }
+        }
     }
 
     async fn start_inner(
@@ -245,6 +304,7 @@ impl Launcher {
         profile_id: &str,
         headless: bool,
         mode: Mode,
+        force_restore: bool,
     ) -> Result<Info, String> {
         let prof = self
             .store
@@ -269,7 +329,9 @@ impl Launcher {
         }
 
         self.acquire_launch_slot(&prof.id, mode).await;
-        let result = self.spawn_and_track(&prof, eng, udd, headless, mode).await;
+        let result = self
+            .spawn_and_track(&prof, eng, udd, headless, mode, force_restore)
+            .await;
         self.release_launch_slot();
         result
     }
@@ -281,6 +343,7 @@ impl Launcher {
         udd: std::path::PathBuf,
         headless: bool,
         mode: Mode,
+        force_restore: bool,
     ) -> Result<Info, String> {
         let starting = Info {
             profile_id: prof.id.clone(),
@@ -306,14 +369,18 @@ impl Launcher {
         };
 
         let on_open = self.store.get_setting(SETTING_ON_OPEN).unwrap_or_default();
-        let fresh_start = on_open != "restore";
+        let fresh_start = !force_restore && on_open != "restore";
         let extensions = prof
             .extensions
             .iter()
             .map(|id| self.dirs.extension(id))
             .filter(|p| p.is_dir())
             .collect();
-        let mut start_urls = prof.start_urls();
+        let mut start_urls = if force_restore {
+            Vec::new()
+        } else {
+            prof.start_urls()
+        };
         if headless && start_urls.len() > 1 {
             start_urls.truncate(1);
         }

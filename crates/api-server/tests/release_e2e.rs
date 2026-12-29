@@ -199,6 +199,57 @@ async fn live_sandbox_vault_api_mcp_browser_snapshot_and_backup() {
             .collect();
         assert!(running_ids.contains(&prof.id));
 
+        // Exercise real headless Chromium MCP automation tools end-to-end on a self-contained data: page.
+        let mcp_call = |name: &str, arguments: serde_json::Value| {
+            let client = client.clone();
+            let base = base.clone();
+            let token = token.clone();
+            let name = name.to_string();
+            async move {
+                let res: serde_json::Value = client
+                    .post(format!("{base}/mcp"))
+                    .bearer_auth(&token)
+                    .json(&serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": 99,
+                        "method": "tools/call",
+                        "params": { "name": name, "arguments": arguments }
+                    }))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert!(
+                    !res["result"]["isError"].as_bool().unwrap_or(false),
+                    "MCP tool {name} returned error: {res}"
+                );
+                res["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            }
+        };
+
+        let html = "data:text/html,<html><head><title>MCPTest</title></head><body><h1>Hello AnyProfile</h1><input id='u' name='user'/><select id='plan'><option value='free'>Free</option><option value='pro'>Pro</option></select><button id='go' onclick=\"document.getElementById('out').textContent=document.getElementById('u').value+':'+document.getElementById('plan').value\">Apply Now</button><div id='out'>idle</div></body></html>";
+        mcp_call("navigate", serde_json::json!({"profile": prof.id, "url": html})).await;
+        mcp_call("wait_for", serde_json::json!({"profile": prof.id, "text": "Hello AnyProfile", "timeout_ms": 5000})).await;
+        let snap_txt = mcp_call("snapshot", serde_json::json!({"profile": prof.id, "mode": "interactive"})).await;
+        assert!(snap_txt.contains("Apply Now"), "snapshot missing button: {snap_txt}");
+        let found = mcp_call("find", serde_json::json!({"profile": prof.id, "text": "Apply Now"})).await;
+        assert!(found.contains("Apply Now"), "find missing button: {found}");
+        mcp_call("fill_form", serde_json::json!({"profile": prof.id, "fields": {"#u": "dobby"}})).await;
+        mcp_call("select_option", serde_json::json!({"profile": prof.id, "selector": "#plan", "value": "pro"})).await;
+        mcp_call("click_text", serde_json::json!({"profile": prof.id, "text": "Apply Now"})).await;
+        let page_txt = mcp_call("read_page", serde_json::json!({"profile": prof.id})).await;
+        assert!(page_txt.contains("dobby:pro"), "read_page did not reflect click result: {page_txt}");
+        let extracted = mcp_call("extract", serde_json::json!({"profile": prof.id, "selector": "#out"})).await;
+        assert!(extracted.contains("dobby:pro"), "extract mismatch: {extracted}");
+        let cap = mcp_call("captcha_check", serde_json::json!({"profile": prof.id})).await;
+        assert!(cap.contains("\"detected\": false") || cap.contains("\"detected\":false"), "unexpected captcha: {cap}");
+        mcp_call("scroll", serde_json::json!({"profile": prof.id, "direction": "down", "amount": 200})).await;
+
         // Ensure profile stops cleanly and releases its process.
         let stop_resp = client
             .post(format!("{base}/v1/profiles/{}/stop", prof.id))

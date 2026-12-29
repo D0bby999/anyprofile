@@ -23,6 +23,7 @@ fn load_config() -> Result<(String, String), String> {
 
     let home = dirs::home_dir().ok_or("cannot determine home directory")?;
     let candidates = [
+        home.join(".gemini/antigravity/mcp_config.json"),
         home.join(".gemini/config/mcp_config.json"),
         home.join(".cursor/mcp.json"),
         home.join(".claude.json"),
@@ -60,14 +61,22 @@ fn is_numeric_key(k: &str) -> bool {
             | "y1"
             | "x2"
             | "y2"
+            | "from_x"
+            | "from_y"
+            | "to_x"
+            | "to_y"
             | "dx"
             | "dy"
+            | "amount"
             | "duration_ms"
+            | "timeout_ms"
             | "timeout_seconds"
             | "ms"
             | "port"
             | "limit"
             | "offset"
+            | "max_chars"
+            | "lines"
             | "count"
             | "ram_mb"
             | "cpus"
@@ -77,7 +86,18 @@ fn is_numeric_key(k: &str) -> bool {
 fn is_bool_key(k: &str) -> bool {
     matches!(
         k,
-        "open" | "wait" | "headless" | "with_gms" | "auto_proxy" | "stop_host" | "clear_data"
+        "open"
+            | "wait"
+            | "headless"
+            | "exact"
+            | "clear"
+            | "submit"
+            | "audio_only"
+            | "playlist"
+            | "with_gms"
+            | "auto_proxy"
+            | "stop_host"
+            | "clear_data"
     )
 }
 
@@ -223,5 +243,44 @@ async fn main() {
         || !status.is_success()
     {
         process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_numeric_boolean_and_string_args_accurately() {
+        let args: Vec<String> = [
+            "from_x=10",
+            "to_y=250.5",
+            "amount=400",
+            "max_chars=8000",
+            "timeout_ms=5000",
+            "lines=50",
+            "exact=true",
+            "clear=true",
+            "submit=false",
+            "audio_only=true",
+            "playlist=false",
+            "text=001234",
+        ]
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+        let v = parse_args(&args);
+        assert_eq!(v["from_x"], json!(10));
+        assert_eq!(v["to_y"], json!(250.5));
+        assert_eq!(v["amount"], json!(400));
+        assert_eq!(v["max_chars"], json!(8000));
+        assert_eq!(v["timeout_ms"], json!(5000));
+        assert_eq!(v["lines"], json!(50));
+        assert_eq!(v["exact"], json!(true));
+        assert_eq!(v["clear"], json!(true));
+        assert_eq!(v["submit"], json!(false));
+        assert_eq!(v["audio_only"], json!(true));
+        assert_eq!(v["playlist"], json!(false));
+        assert_eq!(v["text"], json!("001234"));
     }
 }

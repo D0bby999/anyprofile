@@ -1812,7 +1812,11 @@ impl CoreService {
             .and_then(|s| s.parse::<u16>().ok())
             .filter(|&p| p > 0)
             .unwrap_or(51525);
-        let agent_manage = self.store.get_setting("api_agent_manage").unwrap_or_default() == "1";
+        // Legacy Go v2.0.x stored this under "agent_manage"; fall back to "api_agent_manage".
+        let agent_manage = match self.store.get_setting("agent_manage").ok().filter(|v| !v.is_empty()) {
+            Some(v) => v == "1",
+            None => self.store.get_setting("api_agent_manage").unwrap_or_default() == "1",
+        };
         let agent_mute_audio =
             self.store.get_setting(SETTING_AGENT_MUTE_AUDIO).unwrap_or_default() != "0";
         ApiSettings {
@@ -1834,7 +1838,7 @@ impl CoreService {
         }
         self.store
             .set_setting(
-                "api_agent_manage",
+                "agent_manage",
                 if s.agent_manage { "1" } else { "0" },
             )
             .map_err(|e| e.to_string())?;
@@ -1849,7 +1853,8 @@ impl CoreService {
     }
 
     pub fn ensure_api_token(&self) -> Result<String, String> {
-        if let Ok(b) = self.secrets.get(SERVICE_API_TOKEN, "local")
+        // Legacy Go v2.0.x stored the Local API / MCP token under account "app".
+        if let Ok(b) = self.secrets.get(SERVICE_API_TOKEN, "app")
             && let Ok(s) = String::from_utf8(b)
             && !s.is_empty()
         {
@@ -1863,8 +1868,9 @@ impl CoreService {
         getrandom::getrandom(&mut raw).map_err(|e| e.to_string())?;
         let tok = format!("ap_{}", hex::encode(raw));
         self.secrets
-            .set(SERVICE_API_TOKEN, "local", tok.as_bytes())
+            .set(SERVICE_API_TOKEN, "app", tok.as_bytes())
             .map_err(|e| e.to_string())?;
+        let _ = self.secrets.delete(SERVICE_API_TOKEN, "local");
         Ok(tok)
     }
 

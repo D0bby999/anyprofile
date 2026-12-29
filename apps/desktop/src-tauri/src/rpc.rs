@@ -459,12 +459,12 @@ pub async fn rpc(
             }
             to_val(errs)
         }
-        "FocusProfile" => to_val(svc.launcher.focus(&str_arg(&args, 0))),
+        "FocusProfile" => to_val(svc.launcher.focus(&str_arg(&args, 0)).await),
         "ArrangeWindows" => {
             let running = svc.launcher.running_infos();
             let mut focused = 0usize;
             for info in &running {
-                if svc.launcher.focus(&info.profile_id) {
+                if svc.launcher.focus_visible(&info.profile_id) {
                     focused += 1;
                 }
             }

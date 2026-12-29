@@ -194,7 +194,12 @@ impl ApiServer {
             .route("/v1/act", post(act_step))
             .route("/v1/run", post(run_steps))
             .route("/v1/mobile/{id}/stream", get(mobile_stream_ws))
-            .route("/mcp", post(mcp::handle_post).delete(mcp::handle_delete))
+            .route(
+                "/mcp",
+                get(mcp::handle_get)
+                    .post(mcp::handle_post)
+                    .delete(mcp::handle_delete),
+            )
             .with_state(Arc::clone(&state));
 
         let addr = SocketAddr::from(([127, 0, 0, 1], port));

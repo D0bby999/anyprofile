@@ -108,6 +108,7 @@ dependencies = [
  "chrono",
  "core-service",
  "futures-util",
+ "getrandom 0.2.17",
  "mobile-engine",
  "native-bridge",
  "objc2",

@@ -392,17 +392,7 @@ impl Browser {
         self.touch();
         let _fg = self.fg_lock.lock().await;
         let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
-        for ty in ["keyDown", "keyUp"] {
-            self.conn
-                .call(
-                    &sid,
-                    "Input.dispatchKeyEvent",
-                    Some(json!({"type": ty, "key": key})),
-                    CALL_TIMEOUT,
-                )
-                .await?;
-        }
-        Ok(())
+        self.dispatch_key(&sid, key).await
     }
 
     pub async fn eval_string(&self, tab_id: &str, expr: &str) -> Result<String, String> {
@@ -460,6 +450,979 @@ impl Browser {
         let st = self.state.lock().unwrap();
         let tid = if tab_id.is_empty() { &st.current } else { tab_id };
         st.tabs.get(tid).map(|t| t.console.clone()).unwrap_or_default()
+    }
+
+    pub async fn click_element(
+        &self,
+        tab_id: &str,
+        reference: &str,
+        selector: &str,
+        button: &str,
+        click_count: i32,
+    ) -> Result<(f64, f64), String> {
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let (x, y, _) = self.resolve_element_center(&sid, reference, selector).await?;
+        let btn = match button {
+            "right" => "right",
+            "middle" => "middle",
+            _ => "left",
+        };
+        self.dispatch_click(&sid, x, y, btn, click_count.clamp(1, 2))
+            .await?;
+        Ok((x, y))
+    }
+
+    pub async fn hover_element(
+        &self,
+        tab_id: &str,
+        reference: &str,
+        selector: &str,
+    ) -> Result<(f64, f64), String> {
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let (x, y, _) = self.resolve_element_center(&sid, reference, selector).await?;
+        self.dispatch_mouse(&sid, "mouseMoved", x, y, "none", 0)
+            .await?;
+        Ok((x, y))
+    }
+
+    pub async fn click_text(
+        &self,
+        tab_id: &str,
+        text: &str,
+        exact: bool,
+    ) -> Result<(f64, f64), String> {
+        const JS: &str = r#"(function(needle, exact) {
+  const skip = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK']);
+  const needleLower = needle.toLowerCase();
+  const getText = (el) => {
+    const raw = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA')
+      ? (el.value || '')
+      : (el.innerText || el.textContent || '');
+    return raw.trim().replace(/\s+/g, ' ');
+  };
+  const matches = (t) => t && (exact ? t === needle : t.toLowerCase().includes(needleLower));
+  const better = (a, b) => {
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return false;
+  };
+  let best = null;
+  let bestScore = null;
+  for (const el of document.querySelectorAll('*')) {
+    if (skip.has(el.tagName)) continue;
+    const t = getText(el);
+    if (!matches(t)) continue;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const hasChildMatch = Array.from(el.children).some((c) => {
+      if (skip.has(c.tagName)) return false;
+      const cr = c.getBoundingClientRect();
+      return cr.width > 0 && cr.height > 0 && matches(getText(c));
+    });
+    const leaf = hasChildMatch ? 0 : 1;
+    const clickable = (el.closest('a,button,label,summary,[role="button"],[role="link"],[role="tab"],[role="menuitem"],[role="option"],[onclick]')
+      || el.matches('input[type="button"],input[type="submit"]')
+      || cs.cursor === 'pointer') ? 1 : 0;
+    const exactMatch = t === needle ? 1 : 0;
+    const score = [leaf, clickable, exactMatch, -t.length, -(r.width * r.height)];
+    if (!bestScore || better(score, bestScore)) {
+      best = el;
+      bestScore = score;
+    }
+  }
+  if (!best) return null;
+  best.scrollIntoView({block: 'center', inline: 'center'});
+  const r = best.getBoundingClientRect();
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+})"#;
+        if text.is_empty() {
+            return Err("text is required".to_string());
+        }
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let text_js = Self::js_quote(text)?;
+        let val = self.eval_value(&sid, &format!("{JS}({text_js}, {exact})")).await?;
+        let (x, y) = Self::extract_xy(&val)
+            .ok_or_else(|| format!("visible element not found for text: {text}"))?;
+        self.dispatch_click(&sid, x, y, "left", 1).await?;
+        Ok((x, y))
+    }
+
+    pub async fn type_into(
+        &self,
+        tab_id: &str,
+        reference: &str,
+        selector: &str,
+        text: &str,
+        clear: bool,
+        submit: bool,
+    ) -> Result<(), String> {
+        const SELECT_ALL_JS: &str = r#"(() => {
+  const el = document.activeElement;
+  if (!el) return;
+  if (typeof el.select === 'function') {
+    el.select();
+  } else if (el.isContentEditable) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+})()"#;
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        if !reference.trim().is_empty() || !selector.is_empty() {
+            let (x, y, _) = self.resolve_element_center(&sid, reference, selector).await?;
+            self.dispatch_click(&sid, x, y, "left", 1).await?;
+        }
+        if clear {
+            let _ = self.eval_value(&sid, SELECT_ALL_JS).await;
+            self.dispatch_key(&sid, "Backspace").await?;
+        }
+        if !text.is_empty() {
+            self.conn
+                .call(&sid, "Input.insertText", Some(json!({"text": text})), CALL_TIMEOUT)
+                .await?;
+        }
+        if submit {
+            self.dispatch_key(&sid, "Enter").await?;
+        }
+        Ok(())
+    }
+
+    pub async fn scroll(
+        &self,
+        tab_id: &str,
+        direction: &str,
+        amount: f64,
+        selector: &str,
+    ) -> Result<(), String> {
+        const JS: &str = r#"(function(dir, amt, sel) {
+  const el = sel ? document.querySelector(sel) : null;
+  if (sel && !el) return false;
+  const target = el || document.scrollingElement || document.documentElement;
+  if (dir === 'top') {
+    if (el) el.scrollTop = 0; else window.scrollTo(window.scrollX, 0);
+  } else if (dir === 'bottom') {
+    if (el) el.scrollTop = el.scrollHeight; else window.scrollTo(window.scrollX, target.scrollHeight);
+  } else if (dir === 'down') {
+    if (el) el.scrollBy(0, amt); else window.scrollBy(0, amt);
+  } else if (dir === 'up') {
+    if (el) el.scrollBy(0, -amt); else window.scrollBy(0, -amt);
+  } else if (dir === 'right') {
+    if (el) el.scrollBy(amt, 0); else window.scrollBy(amt, 0);
+  } else if (dir === 'left') {
+    if (el) el.scrollBy(-amt, 0); else window.scrollBy(-amt, 0);
+  }
+  return true;
+})"#;
+        if !matches!(direction, "down" | "up" | "left" | "right" | "top" | "bottom") {
+            return Err(format!("invalid scroll direction: {direction}"));
+        }
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let dist = if amount > 0.0 && amount.is_finite() {
+            amount
+        } else {
+            500.0
+        };
+        let dir_js = Self::js_quote(direction)?;
+        let sel_js = Self::js_quote(selector)?;
+        let ok = self
+            .eval_value(&sid, &format!("{JS}({dir_js}, {dist}, {sel_js})"))
+            .await?
+            .as_bool()
+            .unwrap_or(false);
+        if !ok {
+            return Err(format!("element not found for selector: {selector}"));
+        }
+        Ok(())
+    }
+
+    pub async fn drag(
+        &self,
+        tab_id: &str,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+    ) -> Result<(), String> {
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        self.dispatch_mouse(&sid, "mouseMoved", from_x, from_y, "none", 0)
+            .await?;
+        self.dispatch_mouse(&sid, "mousePressed", from_x, from_y, "left", 1)
+            .await?;
+        let steps = 10_u32;
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let x = from_x + (to_x - from_x) * t;
+            let y = from_y + (to_y - from_y) * t;
+            self.conn
+                .call(
+                    &sid,
+                    "Input.dispatchMouseEvent",
+                    Some(json!({
+                        "type": "mouseMoved",
+                        "x": x,
+                        "y": y,
+                        "button": "left",
+                        "buttons": 1,
+                        "clickCount": 0,
+                    })),
+                    CALL_TIMEOUT,
+                )
+                .await?;
+        }
+        self.dispatch_mouse(&sid, "mouseReleased", to_x, to_y, "left", 1)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn select_option(
+        &self,
+        tab_id: &str,
+        reference: &str,
+        selector: &str,
+        value: &str,
+        label: &str,
+    ) -> Result<String, String> {
+        const SELECT_FN: &str = r#"function(val, lbl) {
+  if (!this || this.tagName !== 'SELECT') return {err: 'element is not a <select>'};
+  const opts = Array.from(this.options || []);
+  let match = null;
+  if (val) match = opts.find((o) => o.value === val);
+  if (!match && lbl) {
+    const target = lbl.trim();
+    match = opts.find((o) => (o.textContent || '').trim() === target);
+    if (!match) {
+      const lower = target.toLowerCase();
+      match = opts.find((o) => (o.textContent || '').trim().toLowerCase() === lower);
+    }
+  }
+  if (!match && !val && !lbl) match = opts.find((o) => o.value === '');
+  if (!match) return {err: 'option not found'};
+  this.value = match.value;
+  match.selected = true;
+  this.dispatchEvent(new Event('input', {bubbles: true}));
+  this.dispatchEvent(new Event('change', {bubbles: true}));
+  return {value: match.value};
+}"#;
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let res = if let Some(backend_id) = Self::parse_backend_node_id(reference) {
+            let obj_id = self.resolve_node_object_id(&sid, backend_id).await?;
+            self.call_fn_on(
+                &sid,
+                &obj_id,
+                SELECT_FN,
+                json!([{"value": value}, {"value": label}]),
+            )
+            .await?
+        } else if !selector.is_empty() {
+            let sel_js = Self::js_quote(selector)?;
+            let val_js = Self::js_quote(value)?;
+            let lbl_js = Self::js_quote(label)?;
+            let expr = format!(
+                "((sel, val, lbl, fn) => {{ const el = document.querySelector(sel); if (!el) return {{err: 'element not found'}}; return fn.call(el, val, lbl); }})({sel_js}, {val_js}, {lbl_js}, {SELECT_FN})"
+            );
+            self.eval_value(&sid, &expr).await?
+        } else if !reference.trim().is_empty() {
+            return Err(format!("invalid element reference: {reference}"));
+        } else {
+            return Err("reference or selector is required".to_string());
+        };
+        if let Some(err) = res.get("err").and_then(Value::as_str) {
+            return Err(err.to_string());
+        }
+        Ok(res
+            .get("value")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    pub async fn fill_form(
+        &self,
+        tab_id: &str,
+        fields: &[(String, String)],
+    ) -> Result<usize, String> {
+        const SET_FIELD_FN: &str = r#"function(val) {
+  if (!this) return false;
+  const tag = this.tagName;
+  if (tag === 'SELECT') {
+    const opts = Array.from(this.options || []);
+    const m = opts.find((o) => o.value === val || (o.textContent || '').trim() === val.trim());
+    if (!m) return false;
+    this.value = m.value;
+  } else if (tag === 'INPUT' && (this.type === 'checkbox' || this.type === 'radio')) {
+    this.checked = val === 'true' || val === '1' || val === 'on' || val === 'yes';
+  } else if (tag === 'INPUT' || tag === 'TEXTAREA') {
+    const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    if (setter) setter.call(this, val);
+    else this.value = val;
+  } else if (this.isContentEditable) {
+    this.focus();
+    this.textContent = val;
+  } else {
+    return false;
+  }
+  this.dispatchEvent(new Event('input', {bubbles: true}));
+  this.dispatchEvent(new Event('change', {bubbles: true}));
+  return true;
+}"#;
+        const FIND_AND_SET_FN: &str = r#"(function(target, val, setFn) {
+  let el = null;
+  try {
+    el = document.querySelector(target);
+  } catch (_) {}
+  if (!el) {
+    const lower = target.toLowerCase();
+    const inputs = Array.from(document.querySelectorAll('input, textarea, select, [contenteditable="true"]'));
+    const attrs = (e) => [
+      e.getAttribute('name') || '',
+      e.id || '',
+      e.getAttribute('placeholder') || '',
+      e.getAttribute('aria-label') || '',
+    ];
+    el = inputs.find((e) => attrs(e).includes(target))
+      || inputs.find((e) => attrs(e).some((a) => a.toLowerCase() === lower));
+  }
+  if (!el) return false;
+  return setFn.call(el, val);
+})"#;
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let mut filled = 0_usize;
+        for (target, value) in fields {
+            if let Some(backend_id) = Self::parse_backend_node_id(target) {
+                if let Ok(obj_id) = self.resolve_node_object_id(&sid, backend_id).await
+                    && self
+                        .call_fn_on(&sid, &obj_id, SET_FIELD_FN, json!([{"value": value}]))
+                        .await
+                        .ok()
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                {
+                    filled += 1;
+                }
+                continue;
+            }
+            let target_js = Self::js_quote(target)?;
+            let val_js = Self::js_quote(value)?;
+            let ok = self
+                .eval_value(&sid, &format!("{FIND_AND_SET_FN}({target_js}, {val_js}, {SET_FIELD_FN})"))
+                .await?
+                .as_bool()
+                .unwrap_or(false);
+            if ok {
+                filled += 1;
+            }
+        }
+        Ok(filled)
+    }
+
+    pub async fn read_page(
+        &self,
+        tab_id: &str,
+        selector: &str,
+        max_chars: usize,
+    ) -> Result<String, String> {
+        const JS: &str = r#"(function(sel) {
+  const el = sel ? document.querySelector(sel) : document.body;
+  if (!el) return null;
+  return (el.innerText || '').trim();
+})"#;
+        self.touch();
+        let tid = self.resolve_tab_id(tab_id).await?;
+        let sid = self.ensure_session(&tid).await?;
+        let sel_js = Self::js_quote(selector)?;
+        let val = self.eval_value(&sid, &format!("{JS}({sel_js})")).await?;
+        if val.is_null() && !selector.is_empty() {
+            return Err(format!("element not found for selector: {selector}"));
+        }
+        let limit = if max_chars == 0 { MAX_TEXT } else { max_chars };
+        let body = Self::truncate_chars(val.as_str().unwrap_or_default(), limit);
+        let info = self.describe_tab(&tid, &sid).await;
+        let mut head = format!("Tab {}: {}\nURL: {}\n", info.id, info.title, info.url);
+        if !info.dialog.is_empty() {
+            head.push_str(&format!("Dialog: {}\n", info.dialog));
+        }
+        Ok(format!("{head}\n{body}"))
+    }
+
+    pub async fn extract(
+        &self,
+        tab_id: &str,
+        selector: &str,
+        attr: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, String> {
+        const JS: &str = r#"(function(sel, attr, cap) {
+  const out = [];
+  for (const el of document.querySelectorAll(sel)) {
+    if (out.length >= cap) break;
+    let v;
+    if (!attr || attr === 'text' || attr === 'innerText') {
+      v = el.innerText;
+    } else if (attr === 'textContent') {
+      v = el.textContent;
+    } else if (attr === 'html' || attr === 'innerHTML') {
+      v = el.innerHTML;
+    } else if (attr === 'outerHTML') {
+      v = el.outerHTML;
+    } else if (attr === 'value' && 'value' in el) {
+      v = el.value;
+    } else {
+      v = el.getAttribute(attr);
+    }
+    if (v !== null && v !== undefined) {
+      const s = String(v).trim();
+      if (s) out.push(s);
+    }
+  }
+  return out;
+})"#;
+        if selector.is_empty() {
+            return Err("selector is required".to_string());
+        }
+        self.touch();
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let sel_js = Self::js_quote(selector)?;
+        let attr_js = Self::js_quote(attr)?;
+        let cap = if limit == 0 { 100 } else { limit };
+        let val = self
+            .eval_value(&sid, &format!("{JS}({sel_js}, {attr_js}, {cap})"))
+            .await?;
+        let out = val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(out)
+    }
+
+    pub async fn find(
+        &self,
+        tab_id: &str,
+        text: &str,
+        role: &str,
+        selector: &str,
+    ) -> Result<String, String> {
+        const JS: &str = r#"(function(sel, text, role) {
+  const textLower = text.toLowerCase();
+  const roleLower = role.toLowerCase();
+  const out = [];
+  for (const el of document.querySelectorAll(sel)) {
+    if (out.length >= 100) break;
+    const r = (el.getAttribute('role') || '').trim();
+    if (roleLower && r.toLowerCase() !== roleLower) continue;
+    const snippet = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+    if (textLower && !snippet.toLowerCase().includes(textLower)) continue;
+    let desc = el.tagName.toLowerCase();
+    if (el.id) desc += '#' + el.id;
+    const cls = Array.from(el.classList || []).slice(0, 3);
+    if (cls.length) desc += '.' + cls.join('.');
+    if (r) desc += '[role="' + r + '"]';
+    const nm = el.getAttribute('name');
+    if (nm) desc += '[name="' + nm + '"]';
+    if (snippet) desc += ' ' + JSON.stringify(snippet);
+    out.push(desc);
+  }
+  return out.join('\n');
+})"#;
+        self.touch();
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        if !selector.is_empty() {
+            let sel_js = Self::js_quote(selector)?;
+            let text_js = Self::js_quote(text)?;
+            let role_js = Self::js_quote(role)?;
+            let val = self
+                .eval_value(&sid, &format!("{JS}({sel_js}, {text_js}, {role_js})"))
+                .await?;
+            return Ok(Self::truncate_chars(val.as_str().unwrap_or_default(), MAX_TEXT));
+        }
+
+        let ax = self
+            .conn
+            .call(&sid, "Accessibility.getFullAXTree", Some(json!({})), CALL_TIMEOUT)
+            .await?;
+        let Some(nodes) = ax.get("nodes").and_then(Value::as_array) else {
+            return Ok(String::new());
+        };
+        let text_lower = text.to_lowercase();
+        let mut out = String::new();
+        for n in nodes {
+            if n.get("ignored").and_then(Value::as_bool).unwrap_or(false) {
+                continue;
+            }
+            let node_role = n
+                .get("role")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if node_role.is_empty()
+                || matches!(node_role, "generic" | "none" | "presentation" | "InlineTextBox")
+            {
+                continue;
+            }
+            if !role.is_empty() && !node_role.eq_ignore_ascii_case(role) {
+                continue;
+            }
+            let name = n
+                .get("name")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            let val = n
+                .get("value")
+                .and_then(|r| r.get("value"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim();
+            if !text_lower.is_empty()
+                && !name.to_lowercase().contains(&text_lower)
+                && !val.to_lowercase().contains(&text_lower)
+            {
+                continue;
+            }
+            if name.is_empty() && val.is_empty() && role.is_empty() {
+                continue;
+            }
+            let dom_id = n.get("backendDOMNodeId").and_then(Value::as_i64).unwrap_or(0);
+            let val_part = if val.is_empty() {
+                String::new()
+            } else {
+                format!(" = {val:?}")
+            };
+            let line = if dom_id > 0 {
+                format!("[e{dom_id}] {node_role} {name:?}{val_part}\n")
+            } else {
+                format!("{node_role} {name:?}{val_part}\n")
+            };
+            if out.len() + line.len() > MAX_TEXT {
+                out.push_str("... (truncated)\n");
+                break;
+            }
+            out.push_str(&line);
+        }
+        Ok(out)
+    }
+
+    pub async fn wait_for(
+        &self,
+        tab_id: &str,
+        text: &str,
+        selector: &str,
+        url_contains: &str,
+        timeout_ms: u64,
+    ) -> Result<String, String> {
+        const JS: &str = r#"(function(text, sel, urlPart) {
+  if (urlPart && !location.href.includes(urlPart)) return null;
+  if (sel && !document.querySelector(sel)) return null;
+  if (text) {
+    const body = (document.body && document.body.innerText) || '';
+    if (!body.includes(text)) return null;
+  }
+  return location.href;
+})"#;
+        if text.is_empty() && selector.is_empty() && url_contains.is_empty() {
+            return Err("text, selector, or url_contains is required".to_string());
+        }
+        self.touch();
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let text_js = Self::js_quote(text)?;
+        let sel_js = Self::js_quote(selector)?;
+        let url_js = Self::js_quote(url_contains)?;
+        let expr = format!("{JS}({text_js}, {sel_js}, {url_js})");
+        let timeout = Duration::from_millis(timeout_ms.clamp(500, 30_000));
+        let deadline = Instant::now() + timeout;
+        loop {
+            if let Ok(Value::String(url)) = self.eval_value(&sid, &expr).await {
+                return Ok(url);
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "timeout after {}ms waiting for condition",
+                    timeout.as_millis()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    }
+
+    pub async fn upload_file(
+        &self,
+        tab_id: &str,
+        reference: &str,
+        selector: &str,
+        files: &[String],
+    ) -> Result<(), String> {
+        self.touch();
+        let _fg = self.fg_lock.lock().await;
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        if let Some(backend_id) = Self::parse_backend_node_id(reference) {
+            self.conn
+                .call(
+                    &sid,
+                    "DOM.setFileInputFiles",
+                    Some(json!({"backendNodeId": backend_id, "files": files})),
+                    CALL_TIMEOUT,
+                )
+                .await?;
+            return Ok(());
+        }
+        if !selector.is_empty() {
+            let doc = self
+                .conn
+                .call(&sid, "DOM.getDocument", Some(json!({"depth": 0})), CALL_TIMEOUT)
+                .await?;
+            let root_id = doc
+                .get("root")
+                .and_then(|r| r.get("nodeId"))
+                .and_then(Value::as_i64)
+                .ok_or("getDocument missing root nodeId")?;
+            let q = self
+                .conn
+                .call(
+                    &sid,
+                    "DOM.querySelector",
+                    Some(json!({"nodeId": root_id, "selector": selector})),
+                    CALL_TIMEOUT,
+                )
+                .await?;
+            let node_id = q.get("nodeId").and_then(Value::as_i64).unwrap_or(0);
+            if node_id <= 0 {
+                return Err(format!("element not found for selector: {selector}"));
+            }
+            self.conn
+                .call(
+                    &sid,
+                    "DOM.setFileInputFiles",
+                    Some(json!({"nodeId": node_id, "files": files})),
+                    CALL_TIMEOUT,
+                )
+                .await?;
+            return Ok(());
+        }
+        if !reference.trim().is_empty() {
+            return Err(format!("invalid element reference: {reference}"));
+        }
+        Err("reference or selector is required".to_string())
+    }
+
+    pub async fn captcha_check(&self, tab_id: &str) -> Result<Value, String> {
+        const JS: &str = r#"(() => {
+  const checks = [
+    ['recaptcha', '.g-recaptcha, iframe[src*="recaptcha"], textarea[name="g-recaptcha-response"], [data-sitekey][id*="recaptcha"]'],
+    ['hcaptcha', '.h-captcha, iframe[src*="hcaptcha.com"], [data-hcaptcha-widget-id], textarea[name="h-captcha-response"]'],
+    ['turnstile', '.cf-turnstile, iframe[src*="challenges.cloudflare.com/turnstile"], input[name="cf-turnstile-response"]'],
+    ['altcha', 'altcha-widget, [data-altcha], input[name="altcha"]'],
+  ];
+  let kind = '';
+  let count = 0;
+  for (const [name, sel] of checks) {
+    const n = document.querySelectorAll(sel).length;
+    if (n > 0) {
+      if (!kind) kind = name;
+      count += n;
+    }
+  }
+  return {detected: count > 0, kind, count};
+})()"#;
+        self.touch();
+        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let val = self.eval_value(&sid, JS).await?;
+        if val.is_object() {
+            Ok(val)
+        } else {
+            Ok(json!({"detected": false, "kind": "", "count": 0}))
+        }
+    }
+
+    async fn resolve_element_center(
+        &self,
+        sid: &str,
+        reference: &str,
+        selector: &str,
+    ) -> Result<(f64, f64, Option<i64>), String> {
+        const RECT_FN: &str = r#"function() {
+  const r = this.getBoundingClientRect();
+  if (!r) return null;
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+}"#;
+        const SEL_JS: &str = r#"(function(sel) {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  el.scrollIntoView({block: 'center', inline: 'center'});
+  const r = el.getBoundingClientRect();
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+})"#;
+        if let Some(backend_id) = Self::parse_backend_node_id(reference) {
+            let _ = self
+                .conn
+                .call(
+                    sid,
+                    "DOM.scrollIntoViewIfNeeded",
+                    Some(json!({"backendNodeId": backend_id})),
+                    CALL_TIMEOUT,
+                )
+                .await;
+            if let Ok(bm) = self
+                .conn
+                .call(
+                    sid,
+                    "DOM.getBoxModel",
+                    Some(json!({"backendNodeId": backend_id})),
+                    CALL_TIMEOUT,
+                )
+                .await
+                && let Some(content) = bm
+                    .get("model")
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                && content.len() >= 8
+            {
+                let q: Vec<f64> = content.iter().take(8).filter_map(Value::as_f64).collect();
+                if q.len() == 8 {
+                    let x = (q[0] + q[2] + q[4] + q[6]) / 4.0;
+                    let y = (q[1] + q[3] + q[5] + q[7]) / 4.0;
+                    if x.is_finite() && y.is_finite() {
+                        return Ok((x, y, Some(backend_id)));
+                    }
+                }
+            }
+            let obj_id = self.resolve_node_object_id(sid, backend_id).await?;
+            let val = self.call_fn_on(sid, &obj_id, RECT_FN, json!([])).await?;
+            let (x, y) = Self::extract_xy(&val)
+                .ok_or_else(|| format!("element e{backend_id} has no bounding box"))?;
+            return Ok((x, y, Some(backend_id)));
+        }
+        if !selector.is_empty() {
+            let sel_js = Self::js_quote(selector)?;
+            let val = self.eval_value(sid, &format!("{SEL_JS}({sel_js})")).await?;
+            let (x, y) = Self::extract_xy(&val)
+                .ok_or_else(|| format!("element not found for selector: {selector}"))?;
+            return Ok((x, y, None));
+        }
+        if !reference.trim().is_empty() {
+            return Err(format!("invalid element reference: {reference}"));
+        }
+        Err("reference or selector is required".to_string())
+    }
+
+    async fn resolve_node_object_id(
+        &self,
+        sid: &str,
+        backend_node_id: i64,
+    ) -> Result<String, String> {
+        let r = self
+            .conn
+            .call(
+                sid,
+                "DOM.resolveNode",
+                Some(json!({"backendNodeId": backend_node_id})),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        r.get("object")
+            .and_then(|o| o.get("objectId"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("resolveNode missing objectId for e{backend_node_id}"))
+    }
+
+    async fn eval_value(&self, sid: &str, expr: &str) -> Result<Value, String> {
+        let r = self
+            .conn
+            .call(
+                sid,
+                "Runtime.evaluate",
+                Some(json!({
+                    "expression": expr,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                })),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        Self::extract_eval_result(&r)
+    }
+
+    async fn call_fn_on(
+        &self,
+        sid: &str,
+        object_id: &str,
+        fn_decl: &str,
+        args: Value,
+    ) -> Result<Value, String> {
+        let r = self
+            .conn
+            .call(
+                sid,
+                "Runtime.callFunctionOn",
+                Some(json!({
+                    "objectId": object_id,
+                    "functionDeclaration": fn_decl,
+                    "arguments": args,
+                    "returnByValue": true,
+                })),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        Self::extract_eval_result(&r)
+    }
+
+    async fn dispatch_mouse(
+        &self,
+        sid: &str,
+        ty: &str,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: i32,
+    ) -> Result<(), String> {
+        self.conn
+            .call(
+                sid,
+                "Input.dispatchMouseEvent",
+                Some(json!({
+                    "type": ty,
+                    "x": x,
+                    "y": y,
+                    "button": button,
+                    "clickCount": click_count,
+                })),
+                CALL_TIMEOUT,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn dispatch_click(
+        &self,
+        sid: &str,
+        x: f64,
+        y: f64,
+        button: &str,
+        click_count: i32,
+    ) -> Result<(), String> {
+        self.dispatch_mouse(sid, "mouseMoved", x, y, button, 0)
+            .await?;
+        for c in 1..=click_count {
+            self.dispatch_mouse(sid, "mousePressed", x, y, button, c)
+                .await?;
+            self.dispatch_mouse(sid, "mouseReleased", x, y, button, c)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_key(&self, sid: &str, key: &str) -> Result<(), String> {
+        let (norm_key, code, vk, text) = match key {
+            "Enter" | "Return" => ("Enter", Some("Enter"), Some(13), Some("\r")),
+            "Backspace" => ("Backspace", Some("Backspace"), Some(8), None),
+            "Tab" => ("Tab", Some("Tab"), Some(9), None),
+            "Escape" | "Esc" => ("Escape", Some("Escape"), Some(27), None),
+            "Delete" => ("Delete", Some("Delete"), Some(46), None),
+            "Space" | " " => (" ", Some("Space"), Some(32), Some(" ")),
+            "ArrowLeft" => ("ArrowLeft", Some("ArrowLeft"), Some(37), None),
+            "ArrowUp" => ("ArrowUp", Some("ArrowUp"), Some(38), None),
+            "ArrowRight" => ("ArrowRight", Some("ArrowRight"), Some(39), None),
+            "ArrowDown" => ("ArrowDown", Some("ArrowDown"), Some(40), None),
+            "Home" => ("Home", Some("Home"), Some(36), None),
+            "End" => ("End", Some("End"), Some(35), None),
+            "PageUp" => ("PageUp", Some("PageUp"), Some(33), None),
+            "PageDown" => ("PageDown", Some("PageDown"), Some(34), None),
+            other => (other, None, None, None),
+        };
+        for ty in ["keyDown", "keyUp"] {
+            let mut params = json!({"type": ty, "key": norm_key});
+            if let Some(obj) = params.as_object_mut() {
+                if let Some(c) = code {
+                    obj.insert("code".to_string(), json!(c));
+                }
+                if let Some(v) = vk {
+                    obj.insert("windowsVirtualKeyCode".to_string(), json!(v));
+                    obj.insert("nativeVirtualKeyCode".to_string(), json!(v));
+                }
+                if ty == "keyDown"
+                    && let Some(t) = text
+                {
+                    obj.insert("text".to_string(), json!(t));
+                }
+            }
+            self.conn
+                .call(sid, "Input.dispatchKeyEvent", Some(params), CALL_TIMEOUT)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn extract_eval_result(r: &Value) -> Result<Value, String> {
+        if let Some(exc) = r.get("exceptionDetails") {
+            let msg = exc
+                .get("exception")
+                .and_then(|e| e.get("description"))
+                .and_then(Value::as_str)
+                .or_else(|| exc.get("text").and_then(Value::as_str))
+                .unwrap_or("js evaluation error");
+            return Err(msg.to_string());
+        }
+        Ok(r.get("result")
+            .and_then(|o| o.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    fn parse_backend_node_id(reference: &str) -> Option<i64> {
+        let trimmed = reference.trim();
+        let digits = trimmed.strip_prefix('e').unwrap_or(trimmed);
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let id = digits.parse::<i64>().ok()?;
+        (id > 0).then_some(id)
+    }
+
+    fn js_quote(s: &str) -> Result<String, String> {
+        serde_json::to_string(s).map_err(|e| e.to_string())
+    }
+
+    fn extract_xy(val: &Value) -> Option<(f64, f64)> {
+        let x = val.get("x").and_then(Value::as_f64)?;
+        let y = val.get("y").and_then(Value::as_f64)?;
+        (x.is_finite() && y.is_finite()).then_some((x, y))
+    }
+
+    fn truncate_chars(s: &str, max_chars: usize) -> String {
+        if let Some((idx, _)) = s.char_indices().nth(max_chars) {
+            let mut out = s[..idx].to_string();
+            out.push_str("\n... (truncated)");
+            out
+        } else {
+            s.to_string()
+        }
     }
 
     async fn resolve_tab_id(&self, tab_id: &str) -> Result<String, String> {

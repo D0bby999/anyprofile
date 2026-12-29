@@ -72,9 +72,20 @@ mod tests {
         assert_eq!(cloned[0].density, 180);
         assert_eq!(cloned[0].preset, "afk");
 
-        let tok1 = svc.ensure_api_token().unwrap();
-        assert!(tok1.starts_with("ap_"));
-        assert_eq!(svc.ensure_api_token().unwrap(), tok1);
+        // Preserve legacy Go v2.0.x API token stored under account "app".
+        svc.secrets
+            .set(storage_core::secrets::SERVICE_API_TOKEN, "app", b"legacy_go_tok")
+            .unwrap();
+        assert_eq!(svc.ensure_api_token().unwrap(), "legacy_go_tok");
+        let rotated = svc.rotate_api_token().unwrap();
+        assert!(rotated.starts_with("ap_"));
+        assert_eq!(svc.ensure_api_token().unwrap(), rotated);
+        assert_eq!(
+            svc.secrets
+                .get(storage_core::secrets::SERVICE_API_TOKEN, "app")
+                .unwrap(),
+            rotated.as_bytes()
+        );
     }
 
     #[test]

@@ -52,7 +52,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-15
+    runs-on: macos-14
     env:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
       MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -227,6 +227,10 @@ jobs:
             cat > "$RUNNER_TEMP/sign.json" <<'EOF'
           {
             "bundle": {
+              "resources": {
+                "resources/fury-config.exe": "fury-config.exe",
+                "resources/anyprofile-view.exe": "anyprofile-view.exe"
+              },
               "windows": {
                 "signCommand": {
                   "cmd": "powershell",
@@ -243,8 +247,11 @@ jobs:
           EOF
             (cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --config "$(cygpath -w "$RUNNER_TEMP/sign.json")")
           else
-            (cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis)
+            (cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --config tauri.windows.conf.json)
           fi
+          # Verify Tauri NSIS script actually bundles both Windows sidecars.
+          nsis_nsi=$(ls "$root_dir/x86_64-pc-windows-msvc/release/nsis/x64/installer.nsi" 2>/dev/null || find "$root_dir/x86_64-pc-windows-msvc/release/nsis" -name 'installer.nsi' | head -n 1)
+          test -n "$nsis_nsi" && grep -q 'fury-config.exe' "$nsis_nsi" && grep -q 'anyprofile-view.exe' "$nsis_nsi" || { echo "NSIS bundle missing Windows sidecars" >&2; exit 1; }
           mkdir -p build/bin
           if [ -f "$root_dir/x86_64-pc-windows-msvc/release/AnyProfile.exe" ]; then
             cp "$root_dir/x86_64-pc-windows-msvc/release/AnyProfile.exe" build/bin/AnyProfile.exe

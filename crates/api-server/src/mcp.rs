@@ -2,15 +2,18 @@
 
 //! Streamable HTTP MCP JSON-RPC 2.0 endpoint (/mcp) with complete JSON Schemas and legacy tool parity.
 
+use std::collections::HashMap;
+use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
 use axum::extract::State;
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use core_service::dto::{MediaDownloadRequest, NewProfile};
 use mobile_engine::control::Control;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -28,6 +31,16 @@ pub struct JsonRpcReq {
     pub method: String,
     #[serde(default)]
     pub params: Value,
+}
+
+pub async fn handle_get(State(st): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
+    if !st.verify_auth(&headers) {
+        return unauthorized();
+    }
+    let mut resp = StatusCode::METHOD_NOT_ALLOWED.into_response();
+    resp.headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("POST, DELETE"));
+    resp
 }
 
 pub async fn handle_delete(State(st): State<Arc<ServerState>>, headers: HeaderMap) -> Response {
@@ -53,37 +66,125 @@ pub async fn handle_post(
         .map(ToOwned::to_owned)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
+    if req.method.starts_with("notifications/") {
+        let mut resp = StatusCode::ACCEPTED.into_response();
+        if let Ok(hv) = HeaderValue::from_str(&sid) {
+            resp.headers_mut().insert("mcp-session-id", hv);
+        }
+        return resp;
+    }
+
     let id = req.id.clone().unwrap_or(Value::Null);
     let body = match req.method.as_str() {
-        "initialize" => json!({
+        "initialize" => {
+            let requested = req
+                .params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or("2025-03-26");
+            let version = match requested {
+                "2024-11-05" | "2025-03-26" | "2025-06-18" => requested,
+                _ => "2025-03-26",
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {
+                        "tools": {},
+                        "prompts": {}
+                    },
+                    "serverInfo": {
+                        "name": "anyprofile",
+                        "version": st.svc.version,
+                    },
+                    "instructions": INSTRUCTIONS,
+                }
+            })
+        }
+        "ping" => json!({
             "jsonrpc": "2.0",
             "id": id,
-            "result": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {
-                    "tools": {},
-                    "prompts": {}
-                },
-                "serverInfo": {
-                    "name": "anyprofile",
-                    "version": st.svc.version,
-                },
-                "instructions": INSTRUCTIONS,
-            }
+            "result": {}
         }),
-        "notifications/initialized" => {
-            return StatusCode::ACCEPTED.into_response();
-        }
         "tools/list" => json!({
             "jsonrpc": "2.0",
             "id": id,
             "result": { "tools": tool_definitions() }
         }),
-        "prompts/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "prompts": [] }
-        }),
+        "prompts/list" => {
+            let (recipes, _) = browser_agent::recipe::load(&st.svc.dirs.root.join("recipes"));
+            let prompts: Vec<Value> = recipes
+                .into_iter()
+                .map(|r| {
+                    let args: Vec<Value> = r
+                        .args
+                        .into_iter()
+                        .map(|a| {
+                            json!({
+                                "name": a.name,
+                                "description": a.description,
+                                "required": a.required,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "name": r.name,
+                        "description": r.description,
+                        "arguments": args,
+                    })
+                })
+                .collect();
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": { "prompts": prompts }
+            })
+        }
+        "prompts/get" => {
+            let name = req
+                .params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let mut arg_map = HashMap::new();
+            if let Some(obj) = req.params.get("arguments").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    let s = match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    arg_map.insert(k.clone(), s);
+                }
+            }
+            let (recipes, _) = browser_agent::recipe::load(&st.svc.dirs.root.join("recipes"));
+            match recipes.into_iter().find(|r| r.name == name) {
+                Some(r) => match r.render(&arg_map) {
+                    Ok(rendered) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "description": r.description,
+                            "messages": [{
+                                "role": "user",
+                                "content": { "type": "text", "text": rendered }
+                            }]
+                        }
+                    }),
+                    Err(err) => json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": { "code": -32602, "message": err.to_string() }
+                    }),
+                },
+                None => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32602, "message": format!("prompt not found: {name}") }
+                }),
+            }
+        }
         "tools/call" => {
             let name = req
                 .params
@@ -95,9 +196,8 @@ pub async fn handle_post(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match tokio::time::timeout(Duration::from_secs(90), dispatch_tool(&st, name, &args))
-                .await
-            {
+            let timeout = tool_timeout(name, &args);
+            match tokio::time::timeout(timeout, dispatch_tool(&st, name, &args)).await {
                 Ok(Ok(content)) => json!({
                     "jsonrpc": "2.0",
                     "id": id,
@@ -150,6 +250,30 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
 
 fn i32_arg(args: &Value, key: &str) -> i32 {
     args.get(key).and_then(Value::as_i64).unwrap_or(0) as i32
+}
+
+fn u32_arg_default(args: &Value, key: &str, default: u32, min: u32, max: u32) -> u32 {
+    match args.get(key).and_then(Value::as_i64) {
+        Some(v) => v.clamp(min as i64, max as i64) as u32,
+        None => default.clamp(min, max),
+    }
+}
+
+fn tool_timeout(name: &str, args: &Value) -> Duration {
+    match name {
+        "request_human" => {
+            let secs = args
+                .get("timeout_seconds")
+                .and_then(Value::as_u64)
+                .unwrap_or(180)
+                .min(300);
+            Duration::from_secs(secs + 10)
+        }
+        "open_device" | "open_apk" | "open_apk_account" | "download_media" => {
+            Duration::from_secs(300)
+        }
+        _ => Duration::from_secs(90),
+    }
 }
 
 pub(crate) async fn dispatch_tool(
@@ -209,7 +333,7 @@ async fn dispatch_tool_depth(
                 match op {
                     "tap" => ctl.tap(i32_arg(&step, "x"), i32_arg(&step, "y")).await?,
                     "swipe" => {
-                        let dur = i32_arg(&step, "duration_ms").clamp(1, 60_000) as u32;
+                        let dur = u32_arg_default(&step, "duration_ms", 300, 1, 60_000);
                         ctl.swipe(
                             i32_arg(&step, "x1"),
                             i32_arg(&step, "y1"),
@@ -321,6 +445,10 @@ async fn dispatch_tool_depth(
                 ..Default::default()
             };
             let mut rows = st.svc.list_profiles(&f)?;
+            let site = str_arg(args, "site");
+            if !site.is_empty() {
+                rows.retain(|r| r.profile.sites.iter().any(|s| s.eq_ignore_ascii_case(site)));
+            }
             if args.get("open").and_then(Value::as_bool).unwrap_or(false) {
                 rows.retain(|r| r.state == "running");
             }
@@ -328,7 +456,8 @@ async fn dispatch_tool_depth(
         }
         "open_profile" => {
             let pid = st.svc.resolve_profile_id(str_arg(args, "profile"))?;
-            let headless = str_arg(args, "mode") != "normal";
+            let headless = !(str_arg(args, "mode") == "normal"
+                || args.get("headless").and_then(Value::as_bool) == Some(false));
             let info = st.svc.launcher.start(&pid, headless).await?;
             json_result(&info)
         }
@@ -339,7 +468,7 @@ async fn dispatch_tool_depth(
         }
         "show_profile" => {
             let pid = st.svc.resolve_profile_id(str_arg(args, "profile"))?;
-            let ok = st.svc.launcher.focus(&pid);
+            let ok = st.svc.launcher.focus(&pid).await;
             text_result(if ok { "focused" } else { "not focused" })
         }
         "list_tabs" => {
@@ -366,6 +495,64 @@ async fn dispatch_tool_depth(
             let mode = str_arg(args, "mode");
             text_result(b.snapshot(str_arg(args, "tab"), mode).await?)
         }
+        "click" => {
+            let b = browser_for(st, args)?;
+            let (x, y) = b
+                .click_element(
+                    str_arg(args, "tab"),
+                    str_arg(args, "ref"),
+                    str_arg(args, "selector"),
+                    "left",
+                    1,
+                )
+                .await?;
+            text_result(format!("clicked ({x:.0}, {y:.0})"))
+        }
+        "double_click" => {
+            let b = browser_for(st, args)?;
+            let (x, y) = b
+                .click_element(
+                    str_arg(args, "tab"),
+                    str_arg(args, "ref"),
+                    str_arg(args, "selector"),
+                    "left",
+                    2,
+                )
+                .await?;
+            text_result(format!("double clicked ({x:.0}, {y:.0})"))
+        }
+        "right_click" => {
+            let b = browser_for(st, args)?;
+            let (x, y) = b
+                .click_element(
+                    str_arg(args, "tab"),
+                    str_arg(args, "ref"),
+                    str_arg(args, "selector"),
+                    "right",
+                    1,
+                )
+                .await?;
+            text_result(format!("right clicked ({x:.0}, {y:.0})"))
+        }
+        "hover" => {
+            let b = browser_for(st, args)?;
+            let (x, y) = b
+                .hover_element(
+                    str_arg(args, "tab"),
+                    str_arg(args, "ref"),
+                    str_arg(args, "selector"),
+                )
+                .await?;
+            text_result(format!("hovered ({x:.0}, {y:.0})"))
+        }
+        "click_text" => {
+            let b = browser_for(st, args)?;
+            let exact = args.get("exact").and_then(Value::as_bool).unwrap_or(false);
+            let (x, y) = b
+                .click_text(str_arg(args, "tab"), str_arg(args, "text"), exact)
+                .await?;
+            text_result(format!("clicked text ({x:.0}, {y:.0})"))
+        }
         "click_at" => {
             let b = browser_for(st, args)?;
             let x = args.get("x").and_then(Value::as_f64).unwrap_or(0.0);
@@ -375,8 +562,24 @@ async fn dispatch_tool_depth(
         }
         "type" => {
             let b = browser_for(st, args)?;
-            b.type_text(str_arg(args, "tab"), str_arg(args, "text"))
+            let reference = str_arg(args, "ref");
+            let selector = str_arg(args, "selector");
+            let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+            let submit = args.get("submit").and_then(Value::as_bool).unwrap_or(false);
+            if !reference.is_empty() || !selector.is_empty() || clear || submit {
+                b.type_into(
+                    str_arg(args, "tab"),
+                    reference,
+                    selector,
+                    str_arg(args, "text"),
+                    clear,
+                    submit,
+                )
                 .await?;
+            } else {
+                b.type_text(str_arg(args, "tab"), str_arg(args, "text"))
+                    .await?;
+            }
             text_result("typed")
         }
         "press_key" => {
@@ -384,6 +587,280 @@ async fn dispatch_tool_depth(
             b.press_key(str_arg(args, "tab"), str_arg(args, "key"))
                 .await?;
             text_result("pressed")
+        }
+        "scroll" => {
+            let b = browser_for(st, args)?;
+            let dir = str_arg(args, "direction").if_empty_then(|| "down");
+            let amount = args.get("amount").and_then(Value::as_f64).unwrap_or(500.0);
+            b.scroll(str_arg(args, "tab"), dir, amount, str_arg(args, "selector"))
+                .await?;
+            text_result("scrolled")
+        }
+        "drag" => {
+            let b = browser_for(st, args)?;
+            let fx = args.get("from_x").and_then(Value::as_f64).unwrap_or(0.0);
+            let fy = args.get("from_y").and_then(Value::as_f64).unwrap_or(0.0);
+            let tx = args.get("to_x").and_then(Value::as_f64).unwrap_or(0.0);
+            let ty = args.get("to_y").and_then(Value::as_f64).unwrap_or(0.0);
+            b.drag(str_arg(args, "tab"), fx, fy, tx, ty).await?;
+            text_result("dragged")
+        }
+        "select_option" => {
+            let b = browser_for(st, args)?;
+            let chosen = b
+                .select_option(
+                    str_arg(args, "tab"),
+                    str_arg(args, "ref"),
+                    str_arg(args, "selector"),
+                    str_arg(args, "value"),
+                    str_arg(args, "label"),
+                )
+                .await?;
+            text_result(format!("selected {chosen}"))
+        }
+        "fill_form" => {
+            let b = browser_for(st, args)?;
+            let mut pairs = Vec::new();
+            if let Some(obj) = args.get("fields").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    let s = match v {
+                        Value::String(s) => s.clone(),
+                        other => other.to_string(),
+                    };
+                    pairs.push((k.clone(), s));
+                }
+            } else if let Some(arr) = args.get("fields").and_then(Value::as_array) {
+                for item in arr {
+                    let target = str_arg(item, "ref")
+                        .if_empty_then(|| str_arg(item, "selector"))
+                        .if_empty_then(|| str_arg(item, "target"))
+                        .if_empty_then(|| str_arg(item, "name"));
+                    let val = match item.get("value") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(other) => other.to_string(),
+                        None => String::new(),
+                    };
+                    if !target.is_empty() {
+                        pairs.push((target.to_string(), val));
+                    }
+                }
+            }
+            let n = b.fill_form(str_arg(args, "tab"), &pairs).await?;
+            text_result(format!("filled {n} field(s)"))
+        }
+        "read_page" => {
+            let b = browser_for(st, args)?;
+            let max_chars = args
+                .get("max_chars")
+                .and_then(Value::as_u64)
+                .unwrap_or(24_000) as usize;
+            text_result(
+                b.read_page(str_arg(args, "tab"), str_arg(args, "selector"), max_chars)
+                    .await?,
+            )
+        }
+        "extract" => {
+            let b = browser_for(st, args)?;
+            let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+            let items = b
+                .extract(
+                    str_arg(args, "tab"),
+                    str_arg(args, "selector"),
+                    str_arg(args, "attr"),
+                    limit,
+                )
+                .await?;
+            json_result(&items)
+        }
+        "find" => {
+            let b = browser_for(st, args)?;
+            text_result(
+                b.find(
+                    str_arg(args, "tab"),
+                    str_arg(args, "text"),
+                    str_arg(args, "role"),
+                    str_arg(args, "selector"),
+                )
+                .await?,
+            )
+        }
+        "wait_for" => {
+            let b = browser_for(st, args)?;
+            let ms = args
+                .get("timeout_ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(10_000);
+            text_result(
+                b.wait_for(
+                    str_arg(args, "tab"),
+                    str_arg(args, "text"),
+                    str_arg(args, "selector"),
+                    str_arg(args, "url"),
+                    ms,
+                )
+                .await?,
+            )
+        }
+        "upload_file" => {
+            let b = browser_for(st, args)?;
+            let mut raw_files = Vec::new();
+            if let Some(arr) = args.get("files").and_then(Value::as_array) {
+                for v in arr {
+                    if let Some(s) = v.as_str()
+                        && !s.is_empty()
+                    {
+                        raw_files.push(s.to_string());
+                    }
+                }
+            }
+            let single = str_arg(args, "path").if_empty_then(|| str_arg(args, "file"));
+            if !single.is_empty() {
+                raw_files.push(single.to_string());
+            }
+            let uploads_dir = st.svc.dirs.root.join("uploads");
+            let files = resolve_safe_upload_paths(&uploads_dir, &raw_files)?;
+            b.upload_file(
+                str_arg(args, "tab"),
+                str_arg(args, "ref"),
+                str_arg(args, "selector"),
+                &files,
+            )
+            .await?;
+            text_result("uploaded")
+        }
+        "list_uploads" => {
+            let dir = st.svc.dirs.root.join("uploads");
+            let mut names = Vec::new();
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for ent in rd.flatten() {
+                    if ent.path().is_file()
+                        && let Some(n) = ent.file_name().to_str()
+                    {
+                        names.push(n.to_string());
+                    }
+                }
+            }
+            names.sort();
+            json_result(&names)
+        }
+        "delete_upload" => {
+            let name = str_arg(args, "name").trim();
+            if name.is_empty()
+                || name.contains('/')
+                || name.contains('\\')
+                || name.contains("..")
+                || name == "."
+            {
+                return Err("invalid upload filename".into());
+            }
+            let p = st.svc.dirs.root.join("uploads").join(name);
+            if p.is_file() {
+                fs::remove_file(&p).map_err(|e| e.to_string())?;
+            }
+            text_result("deleted")
+        }
+        "captcha_check" => {
+            let b = browser_for(st, args)?;
+            json_result(&b.captcha_check(str_arg(args, "tab")).await?)
+        }
+        "download_media" => {
+            let profile = str_arg(args, "profile").to_string();
+            let audio_only = args
+                .get("audio_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let format = if audio_only {
+                "audio".to_string()
+            } else {
+                str_arg(args, "format")
+                    .if_empty_then(|| str_arg(args, "quality"))
+                    .to_string()
+            };
+            let req = MediaDownloadRequest {
+                url: str_arg(args, "url").into(),
+                profile,
+                format,
+                out_dir: str_arg(args, "out_dir").into(),
+                playlist: args
+                    .get("playlist")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            };
+            json_result(&st.svc.download_media(&req).await?)
+        }
+
+        // --- App Management (requires agent_manage setting) ---
+        "profile_create" => {
+            require_agent_manage(st)?;
+            let inp = NewProfile {
+                name: str_arg(args, "name").into(),
+                engine: str_arg(args, "engine").into(),
+                proxy_id: str_arg(args, "proxy_id").into(),
+                notes: str_arg(args, "notes").into(),
+                start_url: str_arg(args, "start_url").into(),
+                sites: str_vec_arg(args, "sites"),
+                tags: str_vec_arg(args, "tags"),
+                ..Default::default()
+            };
+            json_result(&st.svc.create_profile(&inp)?)
+        }
+        "profile_update" => {
+            require_agent_manage(st)?;
+            let pid = st.svc.resolve_profile_id(str_arg(args, "profile"))?;
+            let mut p = st.svc.store.get_profile(&pid).map_err(|e| e.to_string())?;
+            if let Some(v) = args.get("name").and_then(Value::as_str)
+                && !v.trim().is_empty()
+            {
+                p.name = v.trim().to_string();
+            }
+            if let Some(v) = args.get("notes").and_then(Value::as_str) {
+                p.notes = v.to_string();
+            }
+            if let Some(v) = args.get("start_url").and_then(Value::as_str) {
+                p.start_url = v.to_string();
+            }
+            if let Some(v) = args.get("proxy_id").and_then(Value::as_str) {
+                p.proxy_id = v.to_string();
+            }
+            if args.get("tags").is_some() {
+                p.tags = str_vec_arg(args, "tags");
+            }
+            if args.get("sites").is_some() {
+                p.sites = str_vec_arg(args, "sites");
+            }
+            st.svc.update_profile(&p)?;
+            json_result(&p)
+        }
+        "profile_trash" => {
+            require_agent_manage(st)?;
+            let pid = st.svc.resolve_profile_id(str_arg(args, "profile"))?;
+            st.svc.trash_profile(&pid)?;
+            text_result("trashed")
+        }
+        "profile_restore" => {
+            require_agent_manage(st)?;
+            let pid = st.svc.resolve_profile_id(str_arg(args, "profile"))?;
+            st.svc.restore_profile(&pid)?;
+            text_result("restored")
+        }
+        "profile_purge" => {
+            require_agent_manage(st)?;
+            let pid = st.svc.resolve_profile_id(str_arg(args, "profile"))?;
+            st.svc.purge_profile(&pid)?;
+            text_result("purged")
+        }
+        "proxy_assign" => {
+            require_agent_manage(st)?;
+            let pid = st.svc.resolve_profile_id(str_arg(args, "profile"))?;
+            let mut p = st.svc.store.get_profile(&pid).map_err(|e| e.to_string())?;
+            p.proxy_id = str_arg(args, "proxy_id").into();
+            st.svc.update_profile(&p)?;
+            text_result("assigned")
+        }
+        "proxy_check" => {
+            require_agent_manage(st)?;
+            let id = str_arg(args, "proxy_id").if_empty_then(|| str_arg(args, "id"));
+            json_result(&st.svc.check_proxy(id).await?)
         }
         "screenshot" => {
             let b = browser_for(st, args)?;
@@ -432,15 +909,42 @@ async fn dispatch_tool_depth(
             if !wait {
                 return text_result(format!("handoff requested for {id}: {reason}"));
             }
+            struct HandoffCleanup {
+                st: Arc<ServerState>,
+                id: String,
+                done: bool,
+            }
+            impl Drop for HandoffCleanup {
+                fn drop(&mut self) {
+                    if !self.done {
+                        self.st.resolve_handoff(&self.id, false);
+                    }
+                }
+            }
+            let mut guard = HandoffCleanup {
+                st: Arc::clone(st),
+                id: id.clone(),
+                done: false,
+            };
             let secs = args
                 .get("timeout_seconds")
                 .and_then(Value::as_u64)
                 .unwrap_or(180)
                 .min(300);
             match tokio::time::timeout(Duration::from_secs(secs), rx).await {
-                Ok(Ok(true)) => text_result("human completed handoff"),
-                Ok(Ok(false)) => Err("human canceled handoff".into()),
-                _ => Err("handoff timed out".into()),
+                Ok(Ok(true)) => {
+                    guard.done = true;
+                    text_result("human completed handoff")
+                }
+                Ok(Ok(false)) => {
+                    guard.done = true;
+                    Err("human canceled handoff".into())
+                }
+                _ => {
+                    st.resolve_handoff(&id, false);
+                    guard.done = true;
+                    Err("handoff timed out".into())
+                }
             }
         }
         "resume_from_human" => {
@@ -490,7 +994,7 @@ async fn dispatch_tool_depth(
         }
         "device_long_press" => {
             let adb = device_adb(st, args)?;
-            let dur = i32_arg(args, "duration_ms").clamp(1, 60_000) as u32;
+            let dur = u32_arg_default(args, "duration_ms", 800, 1, 60_000);
             Control::new(&adb)
                 .long_press(i32_arg(args, "x"), i32_arg(args, "y"), dur)
                 .await?;
@@ -498,7 +1002,7 @@ async fn dispatch_tool_depth(
         }
         "device_swipe" => {
             let adb = device_adb(st, args)?;
-            let dur = i32_arg(args, "duration_ms").clamp(1, 60_000) as u32;
+            let dur = u32_arg_default(args, "duration_ms", 300, 1, 60_000);
             Control::new(&adb)
                 .swipe(
                     i32_arg(args, "x1"),
@@ -558,18 +1062,129 @@ async fn dispatch_tool_depth(
             Control::new(&adb).open_url(str_arg(args, "url")).await?;
             text_result("opened")
         }
+        "device_clear_app" => {
+            let adb = device_adb(st, args)?;
+            Control::new(&adb)
+                .clear_app(str_arg(args, "package"))
+                .await?;
+            text_result("cleared")
+        }
+        "device_rotate" => {
+            let id = resolve_device_id(st, str_arg(args, "device"))?;
+            st.svc.rotate_mobile_device(&id).await?;
+            text_result("rotated")
+        }
+        "device_logs" => {
+            let adb = device_adb(st, args)?;
+            let lines = i32_arg(args, "lines").clamp(1, 500);
+            let n = if args.get("lines").is_some() { lines } else { 100 };
+            text_result(
+                adb.shell(&format!("logcat -d -t {n}"), Duration::from_secs(10))
+                    .await?,
+            )
+        }
+        "device_notifications" => {
+            let adb = device_adb(st, args)?;
+            text_result(
+                adb.shell(
+                    "dumpsys notification --noredact | head -c 12000",
+                    Duration::from_secs(10),
+                )
+                .await?,
+            )
+        }
+        "device_tap_text" => {
+            let adb = device_adb(st, args)?;
+            let xml = Control::new(&adb).dump_ui_xml().await?;
+            let (x, y) = find_android_text_center(&xml, str_arg(args, "text"))?;
+            Control::new(&adb).tap(x, y).await?;
+            text_result(format!("tapped ({x}, {y})"))
+        }
         "list_apks" => json_result(&st.svc.store.list_mobile_apks().map_err(|e| e.to_string())?),
-        "open_apk" => {
+        "open_apk" | "open_apk_account" => {
             st.svc.require_pro()?;
             st.svc
                 .launch_apk(str_arg(args, "package"), str_arg(args, "device"))
                 .await?;
             text_result("launched")
         }
-        "close_apk" => {
+        "close_apk" | "close_apk_account" => {
             let stop_host = args.get("stop_host").and_then(Value::as_bool).unwrap_or(false);
             st.svc.close_apk(str_arg(args, "package"), stop_host).await?;
             text_result("closed")
+        }
+        "apk_screenshot" | "apk_account_screenshot" => {
+            let adb = apk_adb(st, args)?;
+            let png = adb.screencap_png().await?;
+            Ok(vec![json!({
+                "type": "image",
+                "data": BASE64.encode(png),
+                "mimeType": "image/png",
+            })])
+        }
+        "apk_snapshot" => {
+            let adb = apk_adb(st, args)?;
+            text_result(Control::new(&adb).dump_ui_xml().await?)
+        }
+        "apk_tap" => {
+            let adb = apk_adb(st, args)?;
+            Control::new(&adb)
+                .tap(i32_arg(args, "x"), i32_arg(args, "y"))
+                .await?;
+            text_result("tapped")
+        }
+        "apk_tap_text" => {
+            let adb = apk_adb(st, args)?;
+            let xml = Control::new(&adb).dump_ui_xml().await?;
+            let (x, y) = find_android_text_center(&xml, str_arg(args, "text"))?;
+            Control::new(&adb).tap(x, y).await?;
+            text_result(format!("tapped ({x}, {y})"))
+        }
+        "apk_swipe" => {
+            let adb = apk_adb(st, args)?;
+            let dur = u32_arg_default(args, "duration_ms", 300, 1, 60_000);
+            Control::new(&adb)
+                .swipe(
+                    i32_arg(args, "x1"),
+                    i32_arg(args, "y1"),
+                    i32_arg(args, "x2"),
+                    i32_arg(args, "y2"),
+                    dur,
+                )
+                .await?;
+            text_result("swiped")
+        }
+        "apk_type" => {
+            let adb = apk_adb(st, args)?;
+            Control::new(&adb).type_text(str_arg(args, "text")).await?;
+            text_result("typed")
+        }
+        "apk_press_key" => {
+            let adb = apk_adb(st, args)?;
+            Control::new(&adb).press_key(str_arg(args, "key")).await?;
+            text_result("pressed")
+        }
+        "apk_afk" => {
+            let id = resolve_apk_device_id(st, args)?;
+            st.svc.avo.send_to_afk(&id)?;
+            text_result("sent to AFK")
+        }
+        "apk_stop_app" => {
+            let adb = apk_adb(st, args)?;
+            Control::new(&adb).stop_app(str_arg(args, "package")).await?;
+            text_result("stopped")
+        }
+        "apk_clear_app" => {
+            let adb = apk_adb(st, args)?;
+            Control::new(&adb)
+                .clear_app(str_arg(args, "package"))
+                .await?;
+            text_result("cleared")
+        }
+        "apk_open_url" => {
+            let adb = apk_adb(st, args)?;
+            Control::new(&adb).open_url(str_arg(args, "url")).await?;
+            text_result("opened")
         }
         "list_apk_accounts" => json_result(&st.svc.list_apk_accounts(str_arg(args, "package"))?),
         "apk_create_accounts" => {
@@ -632,6 +1247,132 @@ fn device_adb(st: &Arc<ServerState>, args: &Value) -> Result<mobile_engine::adb:
         .ok_or_else(|| format!("mobile device {id} is not running"))
 }
 
+fn resolve_apk_device_id(st: &Arc<ServerState>, args: &Value) -> Result<String, String> {
+    let dev = str_arg(args, "device");
+    if !dev.is_empty() {
+        return resolve_device_id(st, dev);
+    }
+    st.svc
+        .apk_host_device_id()
+        .ok_or_else(|| "APK host VM is not configured or running".to_string())
+}
+
+fn apk_adb(st: &Arc<ServerState>, args: &Value) -> Result<mobile_engine::adb::Adb, String> {
+    let id = resolve_apk_device_id(st, args)?;
+    st.svc
+        .avo
+        .adb_for(&id)
+        .ok_or_else(|| format!("APK host device {id} is not running"))
+}
+
+fn require_agent_manage(st: &Arc<ServerState>) -> Result<(), String> {
+    if !st.svc.api_settings().agent_manage {
+        return Err(
+            "agent management tools are disabled; enable 'Allow agents to manage profiles' in Settings"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn str_vec_arg(args: &Value, key: &str) -> Vec<String> {
+    args.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn resolve_safe_upload_paths(
+    uploads_dir: &std::path::Path,
+    raw_files: &[String],
+) -> Result<Vec<String>, String> {
+    if raw_files.is_empty() {
+        return Err("at least one file path or upload filename is required".into());
+    }
+    let _ = fs::create_dir_all(uploads_dir);
+    let canon_root = fs::canonicalize(uploads_dir)
+        .map_err(|e| format!("uploads directory unavailable: {e}"))?;
+    let mut out = Vec::with_capacity(raw_files.len());
+    for raw in raw_files {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let candidate = {
+            let p = std::path::PathBuf::from(trimmed);
+            if p.is_absolute() {
+                p
+            } else {
+                uploads_dir.join(p)
+            }
+        };
+        let canon = fs::canonicalize(&candidate)
+            .map_err(|_| format!("upload file not found in uploads folder: {trimmed}"))?;
+        if !canon.starts_with(&canon_root) || !canon.is_file() {
+            return Err(format!(
+                "upload_file only allows files inside AnyProfile uploads folder: {trimmed}"
+            ));
+        }
+        let mut path_str = canon.to_string_lossy().into_owned();
+        if let Some(stripped) = path_str.strip_prefix(r"\\?\") {
+            path_str = stripped.to_string();
+        }
+        out.push(path_str);
+    }
+    if out.is_empty() {
+        return Err("at least one valid upload file is required".into());
+    }
+    Ok(out)
+}
+
+fn xml_attr_value<'a>(node: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{attr}=\"");
+    let start = node.find(&needle)? + needle.len();
+    let rest = &node[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn find_android_text_center(xml: &str, needle: &str) -> Result<(i32, i32), String> {
+    let q = needle.trim().to_lowercase();
+    if q.is_empty() {
+        return Err("text is required".into());
+    }
+    let mut best: Option<(i64, i32, i32)> = None;
+    for node in xml.split("<node ").skip(1) {
+        let txt = xml_attr_value(node, "text").unwrap_or_default().trim();
+        let desc = xml_attr_value(node, "content-desc").unwrap_or_default().trim();
+        let matched = (!txt.is_empty() && txt.to_lowercase().contains(&q))
+            || (!desc.is_empty() && desc.to_lowercase().contains(&q));
+        if !matched {
+            continue;
+        }
+        let Some(bounds) = xml_attr_value(node, "bounds") else {
+            continue;
+        };
+        let coords: Vec<i32> = bounds
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<i32>().ok())
+            .collect();
+        if coords.len() == 4 {
+            let area = ((coords[2] - coords[0]).max(1) as i64)
+                * ((coords[3] - coords[1]).max(1) as i64);
+            let cx = (coords[0] + coords[2]) / 2;
+            let cy = (coords[1] + coords[3]) / 2;
+            if best.is_none_or(|(b_area, _, _)| area < b_area) {
+                best = Some((area, cx, cy));
+            }
+        }
+    }
+    best.map(|(_, cx, cy)| (cx, cy))
+        .ok_or_else(|| format!("text not found in Android UI tree: {needle}"))
+}
+
 trait StrExt<'a> {
     fn if_empty_then(self, f: impl FnOnce() -> &'a str) -> &'a str;
 }
@@ -679,18 +1420,45 @@ fn tool_definitions() -> Vec<Value> {
         tool("vm_subscribe_events", "Return WebSocket event stream path for a running mobile VM.", json!({"device": s("Device ID, #serial, or name")}), &["device"]),
 
         // Browser Profiles & Automation
-        tool("list_profiles", "List isolated browser profiles.", json!({"query": s("Optional search filter"), "tag": s("Optional tag filter"), "open": b("Only return running profiles")}), &[]),
-        tool("open_profile", "Start a browser profile (headless by default).", json!({"profile": s("Profile ID, #serial, or name"), "mode": s("'agent' (headless) or 'normal' (visible window)")}), &["profile"]),
+        tool("list_profiles", "List isolated browser profiles.", json!({"query": s("Optional search filter"), "tag": s("Optional tag filter"), "site": s("Optional platform/site filter"), "open": b("Only return running profiles")}), &[]),
+        tool("open_profile", "Start a browser profile (headless by default).", json!({"profile": s("Profile ID, #serial, or name"), "mode": s("'agent' (headless) or 'normal' (visible window)"), "headless": b("Set false for a visible window")}), &["profile"]),
         tool("close_profile", "Stop a running browser profile.", json!({"profile": s("Profile ID, #serial, or name")}), &["profile"]),
         tool("show_profile", "Bring a running browser profile window to front.", json!({"profile": s("Profile ID, #serial, or name")}), &["profile"]),
         tool("list_tabs", "List open tabs in a running profile.", json!({"profile": s("Profile ID, #serial, or name")}), &["profile"]),
         tool("open_tab", "Open a new tab in a running profile.", json!({"profile": s("Profile ID, #serial, or name"), "url": s("Initial URL")}), &["profile", "url"]),
         tool("close_tab", "Close a tab in a running profile.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Tab target ID")}), &["profile", "tab"]),
         tool("navigate", "Navigate a tab to a URL.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "url": s("Destination URL")}), &["profile", "url"]),
-        tool("snapshot", "Capture accessibility tree snapshot.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "mode": s("'interactive', 'full', or 'diff'")}), &["profile"]),
+        tool("snapshot", "Capture accessibility tree snapshot with [e<id>] refs.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "mode": s("'interactive', 'full', or 'diff'")}), &["profile"]),
+        tool("click", "Click an element by snapshot ref (e123) or CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref from snapshot"), "selector": s("CSS selector")}), &["profile"]),
+        tool("double_click", "Double-click an element by ref or CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref"), "selector": s("CSS selector")}), &["profile"]),
+        tool("right_click", "Right-click an element by ref or CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref"), "selector": s("CSS selector")}), &["profile"]),
+        tool("hover", "Hover over an element by ref or CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref"), "selector": s("CSS selector")}), &["profile"]),
+        tool("click_text", "Click a visible element matching text.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "text": s("Visible text"), "exact": b("Exact match")}), &["profile", "text"]),
         tool("click_at", "Click viewport coordinates (x, y).", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "x": n("X coordinate"), "y": n("Y coordinate")}), &["profile", "x", "y"]),
-        tool("type", "Type text into the focused element.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "text": s("Text to type")}), &["profile", "text"]),
+        tool("type", "Type text into the focused element or target ref/selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Optional element ref"), "selector": s("Optional CSS selector"), "text": s("Text to type"), "clear": b("Clear existing value first"), "submit": b("Press Enter after typing")}), &["profile", "text"]),
         tool("press_key", "Press a keyboard key.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "key": s("Key name (Enter, Escape, Tab, etc.)")}), &["profile", "key"]),
+        tool("scroll", "Scroll the page or a container.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "direction": s("down, up, left, right, top, or bottom"), "amount": n("Scroll pixels"), "selector": s("Optional container selector")}), &["profile"]),
+        tool("drag", "Drag mouse from (from_x, from_y) to (to_x, to_y).", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "from_x": n("Start X"), "from_y": n("Start Y"), "to_x": n("End X"), "to_y": n("End Y")}), &["profile", "from_x", "from_y", "to_x", "to_y"]),
+        tool("select_option", "Select an option in a <select> dropdown.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref"), "selector": s("CSS selector"), "value": s("Option value"), "label": s("Option label")}), &["profile"]),
+        tool("fill_form", "Fill multiple form fields at once.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "fields": {"description": "Map of ref/selector/name to value, or array of {target, value}"}}), &["profile", "fields"]),
+        tool("read_page", "Read clean text content from the page or a selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "selector": s("Optional CSS selector"), "max_chars": i("Max characters to return")}), &["profile"]),
+        tool("extract", "Extract text or attribute values from elements matching a CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "selector": s("CSS selector"), "attr": s("Optional HTML attribute"), "limit": i("Max results")}), &["profile", "selector"]),
+        tool("find", "Find elements by text, ARIA role, or CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "text": s("Text query"), "role": s("ARIA role"), "selector": s("CSS selector")}), &["profile"]),
+        tool("wait_for", "Wait until text, selector, or URL substring appears.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "text": s("Text to wait for"), "selector": s("Selector to wait for"), "url": s("URL substring"), "timeout_ms": i("Timeout in ms (max 30000)")}), &["profile"]),
+        tool("upload_file", "Set file(s) on a file input element.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref"), "selector": s("CSS selector"), "path": s("File path"), "files": {"type": "array", "items": {"type": "string"}}}), &["profile"]),
+        tool("list_uploads", "List staged files in the AnyProfile uploads folder.", json!({}), &[]),
+        tool("delete_upload", "Delete a file from the AnyProfile uploads folder.", json!({"name": s("Filename")}), &["name"]),
+        tool("captcha_check", "Check whether the page currently displays a CAPTCHA/anti-bot challenge.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID")}), &["profile"]),
+        tool("download_media", "Download video or audio via yt-dlp using optional profile proxy/cookies.", json!({"url": s("Media URL"), "profile": s("Optional profile ID/name"), "audio_only": b("Extract audio only"), "quality": s("Target quality"), "out_dir": s("Optional output directory")}), &["url"]),
+
+        // App Management (gated by agent_manage)
+        tool("profile_create", "Create a new browser profile (requires agent_manage).", json!({"name": s("Profile name"), "engine": s("Browser engine"), "proxy_id": s("Proxy ID"), "notes": s("Notes"), "start_url": s("Start URL"), "sites": {"type": "array", "items": {"type": "string"}}, "tags": {"type": "array", "items": {"type": "string"}}}), &["name"]),
+        tool("profile_update", "Update an existing browser profile (requires agent_manage).", json!({"profile": s("Profile ID, #serial, or name"), "name": s("New name"), "notes": s("Notes"), "start_url": s("Start URL"), "proxy_id": s("Proxy ID"), "sites": {"type": "array", "items": {"type": "string"}}, "tags": {"type": "array", "items": {"type": "string"}}}), &["profile"]),
+        tool("profile_trash", "Move a browser profile to trash (requires agent_manage).", json!({"profile": s("Profile ID, #serial, or name")}), &["profile"]),
+        tool("profile_restore", "Restore a trashed browser profile (requires agent_manage).", json!({"profile": s("Profile ID, #serial, or name")}), &["profile"]),
+        tool("profile_purge", "Permanently delete a trashed browser profile (requires agent_manage).", json!({"profile": s("Profile ID, #serial, or name")}), &["profile"]),
+        tool("proxy_assign", "Assign or clear a proxy on a profile (requires agent_manage).", json!({"profile": s("Profile ID, #serial, or name"), "proxy_id": s("Proxy ID (empty to clear)")}), &["profile"]),
+        tool("proxy_check", "Check proxy connectivity and exit IP (requires agent_manage).", json!({"proxy_id": s("Proxy ID")}), &["proxy_id"]),
         tool("screenshot", "Capture JPEG screenshot of the active tab.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID")}), &["profile"]),
         tool("network_requests", "Return captured network responses.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID")}), &["profile"]),
         tool("console_errors", "Return captured console messages.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID")}), &["profile"]),
@@ -715,10 +1483,83 @@ fn tool_definitions() -> Vec<Value> {
         tool("device_launch_app", "Launch an installed Android app.", json!({"device": s("Device ID, #serial, or name"), "package": s("Android package name"), "activity": s("Optional activity name")}), &["device", "package"]),
         tool("device_stop_app", "Force-stop an Android app.", json!({"device": s("Device ID, #serial, or name"), "package": s("Android package name")}), &["device", "package"]),
         tool("device_open_url", "Open a URL on an Android VM.", json!({"device": s("Device ID, #serial, or name"), "url": s("URL to open")}), &["device", "url"]),
+        tool("device_clear_app", "Clear app data/cache on an Android VM.", json!({"device": s("Device ID, #serial, or name"), "package": s("Android package name")}), &["device", "package"]),
+        tool("device_rotate", "Toggle portrait/landscape rotation on an Android VM.", json!({"device": s("Device ID, #serial, or name")}), &["device"]),
+        tool("device_logs", "Fetch recent Android logcat lines.", json!({"device": s("Device ID, #serial, or name"), "lines": i("Number of lines (max 500)")}), &["device"]),
+        tool("device_notifications", "Dump current Android notifications.", json!({"device": s("Device ID, #serial, or name")}), &["device"]),
+        tool("device_tap_text", "Find and tap visible UI text on an Android VM.", json!({"device": s("Device ID, #serial, or name"), "text": s("Text to tap")}), &["device", "text"]),
         tool("list_apks", "List installed standalone APK catalog.", json!({}), &[]),
         tool("open_apk", "Launch an APK app (and its host/account VM if stopped).", json!({"package": s("Android package name"), "device": s("Optional account device ID")}), &["package"]),
+        tool("open_apk_account", "Launch a specific isolated APK account VM.", json!({"package": s("Android package name"), "device": s("Account device ID")}), &["package", "device"]),
         tool("close_apk", "Force-stop an APK app (optionally stopping the host VM).", json!({"package": s("Android package name"), "stop_host": b("Also stop host VM")}), &["package"]),
+        tool("close_apk_account", "Force-stop an APK account app.", json!({"package": s("Android package name"), "stop_host": b("Also stop VM")}), &["package"]),
+        tool("apk_screenshot", "Capture PNG screenshot of the APK VM.", json!({"device": s("Optional account device ID")}), &[]),
+        tool("apk_account_screenshot", "Capture PNG screenshot of a specific APK account VM.", json!({"device": s("Account device ID")}), &["device"]),
+        tool("apk_snapshot", "Dump Android UI XML of the APK VM.", json!({"device": s("Optional account device ID")}), &[]),
+        tool("apk_tap", "Tap coordinates on the APK VM.", json!({"device": s("Optional account device ID"), "x": i("X pixel"), "y": i("Y pixel")}), &["x", "y"]),
+        tool("apk_tap_text", "Tap visible text on the APK VM.", json!({"device": s("Optional account device ID"), "text": s("Text to tap")}), &["text"]),
+        tool("apk_swipe", "Swipe on the APK VM.", json!({"device": s("Optional account device ID"), "x1": i("Start X"), "y1": i("Start Y"), "x2": i("End X"), "y2": i("End Y"), "duration_ms": i("Swipe duration in ms")}), &["x1", "y1", "x2", "y2"]),
+        tool("apk_type", "Type text on the APK VM.", json!({"device": s("Optional account device ID"), "text": s("Text to type")}), &["text"]),
+        tool("apk_press_key", "Press Android key on the APK VM.", json!({"device": s("Optional account device ID"), "key": s("Key name")}), &["key"]),
+        tool("apk_afk", "Send APK VM into headless AFK background mode.", json!({"device": s("Optional account device ID")}), &[]),
+        tool("apk_stop_app", "Force-stop an APK package on its VM.", json!({"device": s("Optional account device ID"), "package": s("Android package name")}), &["package"]),
+        tool("apk_clear_app", "Clear data for an APK package on its VM.", json!({"device": s("Optional account device ID"), "package": s("Android package name")}), &["package"]),
+        tool("apk_open_url", "Open a URL on the APK VM.", json!({"device": s("Optional account device ID"), "url": s("URL to open")}), &["url"]),
         tool("list_apk_accounts", "List isolated multi-account instances for an APK.", json!({"package": s("Optional Android package name")}), &[]),
         tool("apk_create_accounts", "Create isolated multi-account VMs for an APK.", json!({"package": s("Android package name"), "name": s("Base account name"), "count": i("Number of accounts to create"), "with_gms": b("Include Google Play Services")}), &["package"]),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn android_text_center_ignores_resource_id_and_picks_smallest_node() {
+        let xml = r#"<hierarchy>
+            <node text="" resource-id="com.app:id/login_container" class="android.widget.FrameLayout" bounds="[0,0][1080,1920]">
+                <node text="Login Now" content-desc="" bounds="[100,200][500,300]"/>
+                <node text="Login" content-desc="" bounds="[200,800][400,880]"/>
+            </node>
+        </hierarchy>"#;
+        let (x, y) = find_android_text_center(xml, "login").unwrap();
+        assert_eq!((x, y), (300, 840));
+        assert!(find_android_text_center(xml, "FrameLayout").is_err());
+    }
+
+    #[test]
+    fn upload_paths_stay_jailed_to_uploads_dir() {
+        let tmp = tempdir().unwrap();
+        let uploads = tmp.path().join("uploads");
+        fs::create_dir_all(&uploads).unwrap();
+        let ok_file = uploads.join("doc.txt");
+        fs::write(&ok_file, "ok").unwrap();
+        let secret = tmp.path().join("secrets.vault");
+        fs::write(&secret, "secret").unwrap();
+
+        let res = resolve_safe_upload_paths(&uploads, &["doc.txt".into()]).unwrap();
+        assert_eq!(res.len(), 1);
+        assert!(resolve_safe_upload_paths(&uploads, &["../secrets.vault".into()]).is_err());
+        assert!(
+            resolve_safe_upload_paths(&uploads, &[secret.to_string_lossy().into_owned()]).is_err()
+        );
+    }
+
+    #[test]
+    fn tool_timeouts_and_duration_defaults_are_sane() {
+        assert_eq!(tool_timeout("request_human", &json!({})), Duration::from_secs(190));
+        assert_eq!(
+            tool_timeout("request_human", &json!({"timeout_seconds": 300})),
+            Duration::from_secs(310)
+        );
+        assert_eq!(tool_timeout("open_device", &json!({})), Duration::from_secs(300));
+        assert_eq!(tool_timeout("list_profiles", &json!({})), Duration::from_secs(90));
+        assert_eq!(u32_arg_default(&json!({}), "duration_ms", 800, 1, 60_000), 800);
+        assert_eq!(u32_arg_default(&json!({}), "duration_ms", 300, 1, 60_000), 300);
+        assert_eq!(
+            u32_arg_default(&json!({"duration_ms": 1200}), "duration_ms", 300, 1, 60_000),
+            1200
+        );
+    }
 }

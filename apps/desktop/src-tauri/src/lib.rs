@@ -94,8 +94,36 @@ fn try_forward_to_existing_instance(dirs: &Dirs, launch_apk: Option<&str>) -> bo
 }
 
 #[cfg(not(unix))]
-fn try_forward_to_existing_instance(_dirs: &Dirs, _launch_apk: Option<&str>) -> bool {
-    false
+fn try_forward_to_existing_instance(dirs: &Dirs, launch_apk: Option<&str>) -> bool {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{SocketAddr, TcpStream};
+
+    let sock_file = dirs.root.join("anyprofile.ipc");
+    let Ok(raw) = std::fs::read_to_string(&sock_file) else {
+        return false;
+    };
+    let Some((port_str, nonce)) = raw.trim().split_once(':') else {
+        return false;
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(500)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let cmd = match launch_apk {
+        Some(pkg) if !pkg.is_empty() => format!("{nonce} launch-apk:{pkg}\n"),
+        _ => format!("{nonce} focus\n"),
+    };
+    if stream.write_all(cmd.as_bytes()).is_err() {
+        return false;
+    }
+    let mut reply = String::new();
+    let mut br = BufReader::new(stream);
+    br.read_line(&mut reply).is_ok() && reply.trim() == "ok"
 }
 
 #[cfg(unix)]
@@ -137,10 +165,50 @@ fn spawn_single_instance_listener(
 
 #[cfg(not(unix))]
 fn spawn_single_instance_listener(
-    _dirs: &Dirs,
-    _handle: tauri::AppHandle,
-    _svc: Arc<CoreService>,
+    dirs: &Dirs,
+    handle: tauri::AppHandle,
+    svc: Arc<CoreService>,
 ) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let sock_file = dirs.root.join("anyprofile.ipc");
+    tauri::async_runtime::spawn(async move {
+        let Ok(ln) = TcpListener::bind(("127.0.0.1", 0)).await else {
+            return;
+        };
+        let Ok(addr) = ln.local_addr() else {
+            return;
+        };
+        let mut rnd = [0u8; 16];
+        let _ = getrandom::getrandom(&mut rnd);
+        let nonce: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let _ = std::fs::write(&sock_file, format!("{}:{nonce}", addr.port()));
+        while let Ok((stream, _)) = ln.accept().await {
+            let mut br = BufReader::new(stream);
+            let mut line = String::new();
+            if br.read_line(&mut line).await.is_ok() {
+                let Some((got_nonce, cmd)) = line.trim().split_once(' ') else {
+                    continue;
+                };
+                if got_nonce != nonce {
+                    continue;
+                }
+                let _ = br.into_inner().write_all(b"ok\n").await;
+                if let Some(pkg) = cmd.strip_prefix("launch-apk:") {
+                    let s = Arc::clone(&svc);
+                    let pkg = pkg.to_string();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = s.launch_apk(&pkg, "").await;
+                    });
+                } else if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+        }
+    });
 }
 
 pub fn run() -> i32 {
