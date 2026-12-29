@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
+#[cfg(unix)]
 use std::io::Write;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};

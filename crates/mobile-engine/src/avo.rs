@@ -21,7 +21,9 @@ use native_bridge::{fs_cow, process, sys, window};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use storage_core::Dirs;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(unix)]
 use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::watch;
 
@@ -280,6 +282,7 @@ pub struct AdbBridge {
 }
 
 impl AdbBridge {
+    #[cfg(unix)]
     pub async fn start(vsock_path: PathBuf) -> Result<Self, String> {
         let ln = TcpListener::bind("127.0.0.1:0")
             .await
@@ -315,6 +318,11 @@ impl AdbBridge {
         Ok(Self { port, stop_tx })
     }
 
+    #[cfg(not(unix))]
+    pub async fn start(_vsock_path: PathBuf) -> Result<Self, String> {
+        Err("AVO vsock ADB bridge is not yet supported on this platform".into())
+    }
+
     pub fn close(&self) {
         let _ = self.stop_tx.send(true);
     }
@@ -326,6 +334,7 @@ impl Drop for AdbBridge {
     }
 }
 
+#[cfg(unix)]
 pub async fn send_control(sock_path: &Path, cmd: &str) -> Result<String, String> {
     let mut stream = tokio::time::timeout(Duration::from_secs(4), UnixStream::connect(sock_path))
         .await
@@ -350,6 +359,11 @@ pub async fn send_control(sock_path: &Path, cmd: &str) -> Result<String, String>
     } else {
         Err(format!("control {cmd:?}: {trimmed}"))
     }
+}
+
+#[cfg(not(unix))]
+pub async fn send_control(_sock_path: &Path, _cmd: &str) -> Result<String, String> {
+    Err("AVO control socket is not yet supported on this platform".into())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -383,6 +397,7 @@ struct ViewIpc {
 }
 
 impl ViewIpc {
+    #[cfg(unix)]
     fn start(
         path: PathBuf,
         on_connect: Arc<dyn Fn(&ViewIpc) + Send + Sync>,
@@ -446,6 +461,15 @@ impl ViewIpc {
         });
 
         Ok(ipc)
+    }
+
+    #[cfg(not(unix))]
+    fn start(
+        _path: PathBuf,
+        _on_connect: Arc<dyn Fn(&ViewIpc) + Send + Sync>,
+        _on_event: Arc<dyn Fn(ViewEvent) + Send + Sync>,
+    ) -> Result<Arc<Self>, String> {
+        Err("AVO view IPC socket is not yet supported on this platform".into())
     }
 
     fn send_json(&self, val: serde_json::Value) -> bool {

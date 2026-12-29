@@ -16,15 +16,18 @@ mod tests {
     use std::io::Write;
 
     use tempfile::tempdir;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::UnixStream;
 
     use crate::apk;
-    use crate::types::mac_for;
-    use crate::vnet::{GATEWAY_IP, GUEST_IP, Vnet, VnetConfig, VnetDialer};
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn vnet_dhcp_discover_returns_static_guest_lease() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::UnixStream;
+
+        use crate::types::mac_for;
+        use crate::vnet::{GATEWAY_IP, GUEST_IP, Vnet, VnetConfig, VnetDialer};
+
         let dir = tempdir().unwrap();
         let sock = dir.path().join("net.sock");
         let mac = Vnet::parse_mac(&mac_for("dev-test")).unwrap();

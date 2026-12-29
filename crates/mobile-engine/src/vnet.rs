@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 //! Userspace TCP/IP stack (smoltcp) replacing gvisor-tap-vsock for Android VM networking.
 //!
@@ -32,7 +33,9 @@ use smoltcp::wire::{
     IpListenEndpoint, IpProtocol, Ipv4Packet, TcpPacket, UdpPacket,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpStream, UnixListener, UnixStream};
+use tokio::net::TcpStream;
+#[cfg(unix)]
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsConnector;
@@ -96,11 +99,11 @@ impl Vnet {
         Ok(out)
     }
 
+    #[cfg(unix)]
     pub fn start(cfg: VnetConfig) -> Result<Self, String> {
         let _ = std::fs::remove_file(&cfg.socket_path);
         let ln = UnixListener::bind(&cfg.socket_path)
             .map_err(|e| format!("bind vnet {}: {e}", cfg.socket_path.display()))?;
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(
@@ -125,6 +128,11 @@ impl Vnet {
             socket_path: cfg.socket_path,
             stop_tx,
         })
+    }
+
+    #[cfg(not(unix))]
+    pub fn start(_cfg: VnetConfig) -> Result<Self, String> {
+        Err("AF_UNIX vnet transport is not yet supported on this platform".into())
     }
 
     pub fn set_dialer(&self, dialer: VnetDialer) {
@@ -200,6 +208,7 @@ impl Device for QueueDevice {
     }
 }
 
+#[cfg(unix)]
 async fn run_vnet_server(
     ln: UnixListener,
     guest_mac: [u8; 6],
@@ -246,6 +255,7 @@ impl ActiveFlow {
     }
 }
 
+#[cfg(unix)]
 async fn run_guest_link(
     stream: UnixStream,
     guest_mac: [u8; 6],

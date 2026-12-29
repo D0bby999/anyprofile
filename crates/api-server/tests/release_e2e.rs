@@ -113,17 +113,20 @@ async fn live_sandbox_vault_api_mcp_browser_snapshot_and_backup() {
     vault.unlock().unwrap();
 
     // Symlink installed host AnyBrowser engine read-only into sandbox if present on this machine.
-    let mut has_real_browser = false;
-    if let Some(cfg_dir) = dirs::config_dir() {
+    #[cfg(unix)]
+    let has_real_browser = if let Some(cfg_dir) = dirs::config_dir() {
         let host_anybrowser = cfg_dir.join("AnyProfile/engines/anybrowser");
         if host_anybrowser.exists() {
-            #[cfg(unix)]
-            {
-                let _ = std::os::unix::fs::symlink(&host_anybrowser, dirs.engines().join("anybrowser"));
-                has_real_browser = true;
-            }
+            let _ = std::os::unix::fs::symlink(&host_anybrowser, dirs.engines().join("anybrowser"));
+            true
+        } else {
+            false
         }
-    }
+    } else {
+        false
+    };
+    #[cfg(not(unix))]
+    let has_real_browser = false;
 
     let svc = CoreService::new(store, vault, dirs.clone(), "2.1.0", None, None);
     let token = svc.ensure_api_token().unwrap();
