@@ -47,6 +47,10 @@ type proc struct {
 	rt             Runtime
 	rtDir          string
 	instDir        string
+	preset         string
+	ramMB          int
+	isAPK          bool
+	balloonMiB     int
 	startedAt      time.Time
 	startDiskBytes int64
 	skipAutoTrim   bool
@@ -90,8 +94,10 @@ type Driver struct {
 	keepRunning   map[string]bool
 	orientations  map[string]viewOrientation
 	orientModes   map[string]string // "auto" (default), "portrait", "landscape"
-	windowsHidden bool
-	badges           map[string]ViewBadge
+	windowsHidden     bool
+	focusedID         string
+	balloonGovRunning bool
+	badges            map[string]ViewBadge
 	syncRoles        map[string]syncRoleState
 	onMasterInput    func(deviceID string, ev ViewInputEvent)
 	onViewState      func(deviceID, ev string, landscape bool)
@@ -318,6 +324,7 @@ func (d *Driver) Start(ctx context.Context, dev mobile.Device, o mobile.StartOpt
 		Headless: o.Headless,
 	}
 	d.mu.Unlock()
+	d.ensureBalloonGovernor()
 	return run, nil
 }
 
@@ -384,6 +391,12 @@ func (d *Driver) applyPostBoot(ctx context.Context, dev mobile.Device, o mobile.
 		batch.WriteString("setprop persist.sys.sf.disable_blurs 1 >/dev/null 2>&1 || true\n")
 		batch.WriteString("setprop persist.logd.size 64K >/dev/null 2>&1 || true\n")
 		batch.WriteString("setprop pm.dexopt.bg-dexopt skip >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop log.tag.Scheduler ERROR >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop log.tag.AudioFlinger ERROR >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop log.tag.Finsky ERROR >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop log.tag.PhBaseOp ERROR >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop log.tag.AsyncOperation ERROR >/dev/null 2>&1 || true\n")
+		batch.WriteString("setprop log.tag.RILJ ERROR >/dev/null 2>&1 || true\n")
 	}
 	if layersReady {
 		batch.WriteString(gpuLayerPropsScript)
@@ -630,8 +643,10 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 		"--density", strconv.Itoa(dpi),
 		"--net-unix", netSock,
 		"--net-mac", mac,
-		"--cameras", "back,front",
 		"--no-microphone",
+	}
+	if dev.APKPackage == "" && dev.Preset != "afk" {
+		args = append(args, "--cameras", "back,front")
 	}
 	if os.Getenv("ANYPROFILE_AVO_DISABLE_SHARED_DIR") != "1" &&
 		vmmSupportsSharedDir(rt.VMM) {
@@ -651,8 +666,14 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 	if useSharedSuper {
 		args = append(args, "--super", superPath)
 	}
-	if dev.Preset == "interactive" {
+	d.mu.Lock()
+	perfMode := d.perfMode
+	d.mu.Unlock()
+	switch {
+	case dev.Preset == "interactive":
 		args = append(args, "--refresh-rate", "120")
+	case dev.Preset == "afk" || dev.APKPackage != "" || perfMode != "normal":
+		args = append(args, "--refresh-rate", "30")
 	}
 
 	spec := BuildLaunchSpec(rt, dev, exists(filepath.Join(instDir, ".gpu_layers_ready")))
@@ -715,6 +736,9 @@ func (d *Driver) launchVMM(ctx context.Context, rt Runtime, dev mobile.Device, i
 		rt:             rt,
 		rtDir:          rtDir,
 		instDir:        instDir,
+		preset:         dev.Preset,
+		ramMB:          mem,
+		isAPK:          dev.APKPackage != "",
 		startDiskBytes: startDiskBytes,
 		skipAutoTrim:   true,
 		ctrlSock:       ctrlSock,
@@ -809,10 +833,14 @@ func (d *Driver) Stop(ctx context.Context, dev mobile.Device) error {
 	d.mu.Lock()
 	p := d.procs[dev.ID]
 	delete(d.procs, dev.ID)
+	if d.focusedID == dev.ID {
+		d.focusedID = ""
+	}
 	d.mu.Unlock()
 	if p == nil {
 		return nil
 	}
+	d.broadcastFPS()
 	d.closeWindow(p)
 	// resume is idempotent; always thaw before shutdown in case the viewer paused it.
 	_, _ = sendControl(ctx, p.ctrlSock, "resume")
@@ -1088,6 +1116,10 @@ func (d *Driver) Adopt(ctx context.Context, dev mobile.Device, l mobile.Launch, 
 	}()
 	instDir := d.instDir(dev)
 	sharedDir, _ := ensureSharedDir(d.dir(dev), d.sharedDir(dev))
+	mem := dev.RAMMB
+	if mem <= 0 {
+		mem = 4096
+	}
 	p := &proc{
 		pid:            l.PID,
 		started:        l.PIDStartTime,
@@ -1097,6 +1129,9 @@ func (d *Driver) Adopt(ctx context.Context, dev mobile.Device, l mobile.Launch, 
 		rt:             rt,
 		rtDir:          rtDir,
 		instDir:        instDir,
+		preset:         dev.Preset,
+		ramMB:          mem,
+		isAPK:          dev.APKPackage != "",
 		startedAt:      time.Now().Add(-autoTrimMinAge),
 		startDiskBytes: instDiskBytes(instDir),
 		ctrlSock:       ctrlSock,
@@ -1108,6 +1143,7 @@ func (d *Driver) Adopt(ctx context.Context, dev mobile.Device, l mobile.Launch, 
 	d.mu.Lock()
 	d.procs[dev.ID] = p
 	d.mu.Unlock()
+	d.ensureBalloonGovernor()
 	go func() {
 		d.mountSharedDir(context.Background(), dev.ID, p)
 		d.startClipboardSync(dev.ID, p)

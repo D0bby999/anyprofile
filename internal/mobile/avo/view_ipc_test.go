@@ -120,3 +120,22 @@ func TestViewIPCZeroFlickerArrangeAndEvents(t *testing.T) {
 		t.Fatalf("expected landscape DisplayDims, got %dx%d land=%v", w, h, land)
 	}
 }
+
+func TestPerVMAFKAndMultiVMFPSLimits(t *testing.T) {
+	d := New(t.TempDir(), t.TempDir(), nil)
+	d.procs["p1"] = &proc{preset: "balanced"}
+	if fg, bg, hid, afk := d.fpsLimitsForLocked("p1"); fg != 0 || bg != 15 || hid != 1 || afk {
+		t.Fatalf("single balanced VM got (%d,%d,%d,%v), want (0,15,1,false)", fg, bg, hid, afk)
+	}
+
+	d.procs["afk1"] = &proc{preset: "afk", isAPK: true}
+	if fg, bg, hid, afk := d.fpsLimitsForLocked("afk1"); fg != 30 || bg != 5 || hid != 1 || afk {
+		t.Fatalf("afk APK VM got (%d,%d,%d,%v), want (30,5,1,false)", fg, bg, hid, afk)
+	}
+
+	// Opening a 3rd VM drops even balanced VMs to 30/5 FPS.
+	d.procs["p2"] = &proc{preset: "balanced"}
+	if fg, bg, hid, afk := d.fpsLimitsForLocked("p1"); fg != 30 || bg != 5 || hid != 1 || afk {
+		t.Fatalf("3+ VMs balanced got (%d,%d,%d,%v), want (30,5,1,false)", fg, bg, hid, afk)
+	}
+}

@@ -65,7 +65,7 @@ esac
 	if len(drv.shown) != 1 || !drv.shown[0].AppMode || drv.shown[0].KeepRunning || drv.shown[0].Name != d.Name {
 		t.Fatalf("wrong account window: %+v", drv.shown)
 	}
-	if f.startedDev.ScreenW != 540 || f.startedDev.ScreenH != 1170 || f.startedDev.RAMMB != 2048 || f.startedDev.CPUs != 2 {
+	if f.startedDev.ScreenW != 480 || f.startedDev.ScreenH != 854 || f.startedDev.RAMMB != 2048 || f.startedDev.CPUs != 2 {
 		t.Fatalf("legacy account not using lightweight profile: %+v", f.startedDev)
 	}
 	if err = s.StopMobileDevice(ctx, d.ID); err != nil {

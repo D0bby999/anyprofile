@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { main, service } from '../api'
 import { t, type Language } from '../i18n'
 import type { ThemeChoice } from '../lib/theme'
+import { AppearanceSettings } from '../components/appearance-settings'
 import { useSites } from '../hooks/use-sites'
 import { Icon, type IconName } from '../components/icons'
 import { SiteSettings } from '../components/site-settings'
@@ -96,11 +97,11 @@ export function SettingsPage({ mobile, engines, engineCounts, defaults, onEngine
             {group('general', <>
               <section className="card pad">
                 <h3>{t.settings.themeTitle}</h3>
-                <div className="seg" role="group" aria-label={t.settings.themeTitle}>
-                  {themes.map(([c, label, icon]) => (
-                    <button key={c} type="button" aria-pressed={theme === c} onClick={() => onTheme(c)}><Icon name={icon} className="icon sm" />{label}</button>
-                  ))}
-                </div>
+                <AppearanceSettings
+                  theme={theme}
+                  onThemeChange={onTheme}
+                  themeLabels={{ system: t.settings.themeSystem, light: t.settings.themeLight, dark: t.settings.themeDark }}
+                />
               </section>
               <section className="card pad">
                 <h3>{t.settings.languageTitle}</h3>

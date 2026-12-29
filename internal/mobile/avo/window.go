@@ -281,7 +281,7 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		viewSock = filepath.Join(p.rtDir, "view.sock")
 		if v, err := startViewIPC(viewSock, func(v *viewIPC) {
 			d.mu.Lock()
-			fg, bg, hid, afk := d.fpsLimitsLocked()
+			fg, bg, hid, afk := d.fpsLimitsForLocked(dev.ID)
 			kr := dev.KeepRunning || d.keepRunning[dev.ID] || afk
 			badge, hasBadge := d.badges[dev.ID]
 			sr, hasSync := d.syncRoles[dev.ID]
@@ -366,6 +366,7 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 	p.ipc = ipc
 	openFn := d.onViewState
 	d.mu.Unlock()
+	d.broadcastFPS()
 	if openFn != nil {
 		openFn(dev.ID, "window-opened", pos.Landscape)
 	}
@@ -388,6 +389,7 @@ func (d *Driver) showOnAt(ctx context.Context, dev mobile.Device, p *proc, force
 		closeFn := d.onViewState
 		d.mu.Unlock()
 		sendViewFrames(rearrange)
+		d.broadcastFPS()
 		if closeFn != nil {
 			closeFn(dev.ID, "window-closed", false)
 		}

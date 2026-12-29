@@ -300,6 +300,14 @@ func BuildLaunchSpec(rt Runtime, d mobile.Device, enableDebugLayers bool) Launch
 			setProp("debug.vulkan.layers", "VK_LAYER_AVO_profile")
 		}
 	}
+	// arm64-only Android 12.1 images omit dex2oat32; force 64-bit dex2oat so installd does not fail on every app/jar.
+	if isAndroid12Image(rt) && props["dalvik.vm.dex2oat64.enabled"] == "" {
+		setProp("dalvik.vm.dex2oat64.enabled", "true")
+	}
+	if d.Preset == "afk" || d.Preset == "automation" || d.APKPackage != "" {
+		setProp("pm.dexopt.bg-dexopt", "skip")
+		setProp("persist.sys.sf.disable_blurs", "1")
+	}
 
 	keys := make([]string, 0, len(props))
 	for k := range props {

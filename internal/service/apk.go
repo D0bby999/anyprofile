@@ -996,7 +996,13 @@ func (s *Service) CloneAPKToMobile(ctx context.Context, pkg, baseName string, co
 }
 
 func apkAccountProfile(gms bool) mobilePreset {
-	p := mobilePresets["automation"]
+	p := mobilePreset{
+		RAM:     mobilePresets["automation"].RAM,
+		CPUs:    mobilePresets["automation"].CPUs,
+		ScreenW: 480,
+		ScreenH: 854,
+		Density: 180,
+	}
 	if gms {
 		p.RAM = mobilePresets["afk"].RAM
 	}
@@ -1705,6 +1711,10 @@ func (s *Service) apkTrimBloat(ctx context.Context, c *control.Device) {
 		"com.android.providers.blockednumber com.android.providers.userdictionary " +
 		"com.android.calllogbackup com.android.localtransport; do " +
 		"pm disable-user --user 0 \"$p\" >/dev/null 2>&1 || true; done; " +
+		"cmd appops set com.android.vending RUN_IN_BACKGROUND ignore >/dev/null 2>&1 || true; " +
+		"cmd appops set com.android.vending RUN_ANY_IN_BACKGROUND ignore >/dev/null 2>&1 || true; " +
+		"am set-inactive com.android.vending true >/dev/null 2>&1 || true; " +
+		"am force-stop com.android.vending >/dev/null 2>&1 || true; " +
 		"settings put global restricted_background_data 1 >/dev/null 2>&1 || true; " +
 		"settings put global window_animation_scale 0 >/dev/null 2>&1 || true; " +
 		"settings put global transition_animation_scale 0 >/dev/null 2>&1 || true; " +
@@ -1712,7 +1722,7 @@ func (s *Service) apkTrimBloat(ctx context.Context, c *control.Device) {
 		"setprop persist.sys.sf.disable_blurs 1 >/dev/null 2>&1 || true; " +
 		"setprop persist.logd.size 64K >/dev/null 2>&1 || true; " +
 		"setprop pm.dexopt.bg-dexopt skip >/dev/null 2>&1 || true; " +
-		"device_config put activity_manager max_cached_processes 8 >/dev/null 2>&1 || true; " +
+		"device_config put activity_manager max_cached_processes 4 >/dev/null 2>&1 || true; " +
 		"touch /dev/.ap_lite_trimmed 2>/dev/null || true; fi"
 	_, _ = c.ADB.Shell(ctx, cmd)
 }

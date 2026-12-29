@@ -595,8 +595,8 @@ func TestCloneAPKToMobileProtectsCacheAndAutoProxy(t *testing.T) {
 	if devs[0].ProxyID != "px-farm-1" || devs[1].ProxyID != "" {
 		t.Fatalf("proxy assignment = [%q, %q], want [px-farm-1, \"\"]", devs[0].ProxyID, devs[1].ProxyID)
 	}
-	if devs[0].ScreenW != 540 || devs[0].ScreenH != 1170 || devs[0].RAMMB != 3072 {
-		t.Fatalf("expected native GMS display 540x1170 with 3 GiB, got %dx%d with %d MiB", devs[0].ScreenW, devs[0].ScreenH, devs[0].RAMMB)
+	if devs[0].ScreenW != 480 || devs[0].ScreenH != 854 || devs[0].RAMMB != 3072 {
+		t.Fatalf("expected native GMS display 480x854 with 3 GiB, got %dx%d with %d MiB", devs[0].ScreenW, devs[0].ScreenH, devs[0].RAMMB)
 	}
 
 	raw, err := os.ReadFile(filepath.Join(s.Dirs.MobileDevice(devs[0].ID), "inst", ".auto_install_apk"))
@@ -671,7 +671,7 @@ func TestAPKProfileOnlyReplacesOriginalAccountDefaults(t *testing.T) {
 	}
 	phone.APKPackage, phone.WithGMS = "com.example.game", true
 	phone.ScreenW, phone.ScreenH = 1280, 720
-	if dev := mobileDevice(phone); dev.ScreenW != 540 || dev.ScreenH != 1170 || dev.RAMMB != 3072 || !dev.AppMode {
+	if dev := mobileDevice(phone); dev.ScreenW != 480 || dev.ScreenH != 854 || dev.RAMMB != 3072 || !dev.AppMode {
 		t.Fatalf("wrong landscape GMS account: %+v", dev)
 	}
 }

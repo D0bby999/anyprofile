@@ -174,43 +174,50 @@ func (d *Driver) SetPerfMode(mode string) {
 	d.mu.Lock()
 	d.perfMode = mode
 	d.ecoMode = mode != "normal"
-	fg, bg, hid, afk := d.fpsLimitsLocked()
+	d.mu.Unlock()
+	d.broadcastFPS()
+}
+
+func (d *Driver) broadcastFPS() {
 	type item struct {
-		id  string
-		ipc *viewIPC
-		kr  bool
+		ipc         *viewIPC
+		fg, bg, hid int
+		afk, kr     bool
 	}
+	d.mu.Lock()
 	var items []item
 	for id, p := range d.procs {
 		if p.ipc != nil {
-			items = append(items, item{id: id, ipc: p.ipc, kr: afk || d.keepRunning[id]})
+			fg, bg, hid, afk := d.fpsLimitsForLocked(id)
+			items = append(items, item{ipc: p.ipc, fg: fg, bg: bg, hid: hid, afk: afk, kr: afk || d.keepRunning[id]})
 		}
 	}
 	d.mu.Unlock()
 	for _, it := range items {
 		it.ipc.send(map[string]any{
 			"cmd":         "set-fps",
-			"fg":          fg,
-			"bg":          bg,
-			"hidden":      hid,
-			"afk":         afk,
+			"fg":          it.fg,
+			"bg":          it.bg,
+			"hidden":      it.hid,
+			"afk":         it.afk,
 			"keepRunning": it.kr,
 		})
 	}
 }
 
-func (d *Driver) fpsLimitsLocked() (fg, bg, hidden int, afk bool) {
+func (d *Driver) fpsLimitsForLocked(devID string) (fg, bg, hidden int, afk bool) {
 	switch d.perfMode {
 	case "afk":
 		return 15, 5, 1, true
 	case "eco":
-		return 30, 10, 1, false
+		return 30, 5, 1, false
 	default:
 		if d.ecoMode {
-			return 30, 10, 1, false
+			return 30, 5, 1, false
 		}
-		if len(d.procs) >= 3 {
-			return 0, 10, 1, false
+		p := d.procs[devID]
+		if len(d.procs) >= 3 || (p != nil && (p.preset == "afk" || p.isAPK)) {
+			return 30, 5, 1, false
 		}
 		return 0, 15, 1, false
 	}
@@ -226,7 +233,7 @@ func (d *Driver) SetKeepRunning(deviceID string, on bool) {
 	} else {
 		delete(d.keepRunning, deviceID)
 	}
-	fg, bg, hid, afk := d.fpsLimitsLocked()
+	fg, bg, hid, afk := d.fpsLimitsForLocked(deviceID)
 	var ipc *viewIPC
 	if p := d.procs[deviceID]; p != nil {
 		ipc = p.ipc
@@ -495,6 +502,7 @@ func (d *Driver) handleViewEvent(devID string, ev viewEvent) {
 		d.mu.Unlock()
 	case "focus":
 		d.applyFocusAudio(devID)
+		d.deflateBalloonForFocus(devID)
 	case "orientation":
 		var moves []viewMoveCmd
 		d.mu.Lock()
@@ -556,7 +564,10 @@ func (d *Driver) handleViewEvent(devID string, ev viewEvent) {
 
 func (d *Driver) applyFocusAudio(focusedID string) {
 	d.mu.Lock()
-	if !d.focusAudio || len(d.procs) < 2 {
+	d.focusedID = focusedID
+	// Enforce focus audio automatically under multi-VM load (3+ VMs) or Eco/AFK modes.
+	active := d.focusAudio || len(d.procs) >= 3 || d.perfMode != "normal"
+	if !active || len(d.procs) < 2 {
 		d.mu.Unlock()
 		return
 	}
