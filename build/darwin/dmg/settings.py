@@ -8,7 +8,9 @@ name = os.path.basename(app)
 format = "UDZO"
 files = [app]
 symlinks = {"Applications": "/Applications"}
-icon = os.path.join(app, "Contents", "Resources", "iconfile.icns")
+_icon_tauri = os.path.join(app, "Contents", "Resources", "icon.icns")
+_icon_legacy = os.path.join(app, "Contents", "Resources", "iconfile.icns")
+icon = _icon_tauri if os.path.exists(_icon_tauri) else _icon_legacy
 hide_extension = [name]
 
 background = os.path.join(here, "background.png")

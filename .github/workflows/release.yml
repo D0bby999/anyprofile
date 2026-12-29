@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-# Pushing a tag vX.Y.Z builds AnyProfile for macOS and Windows, signs both
-# files for the in-app updater and publishes them with latest.json as a
-# GitHub release. The tag must equal productVersion in wails.json.
-# Needs the secret UPDATE_SIGNING_KEY (go run ./tools/release export-key).
+# Pushing a tag vX.Y.Z (or vX.Y.Z-beta.N) builds AnyProfile (Rust 2024 + Tauri v2)
+# for macOS and Windows, signs both files for the in-app updater (compatible with
+# both legacy Go v2.0.x and Rust v2.1+ updaters), and publishes them with latest.json
+# as a GitHub release. The tag must equal version in tauri.conf.json and Cargo.toml.
 name: release
 
 on:
@@ -26,21 +26,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: v
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
-          want=$(jq -r .info.productVersion wails.json)
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ -z "${UPDATE_SIGNING_KEY:-}" ]; then
+            echo "Missing required secret: UPDATE_SIGNING_KEY" >&2
+            exit 1
+          fi
+          want=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
+          cargo_ver=$(awk -F'"' '/^version *= *"/ {print $2; exit}' Cargo.toml)
+          if [ "$want" != "$cargo_ver" ]; then
+            echo "version mismatch: tauri.conf.json=$want vs Cargo.toml=$cargo_ver" >&2
+            exit 1
+          fi
           if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             v="$want"
           else
             v="${GITHUB_REF_NAME#v}"
-            if [ "$v" != "$want" ]; then echo "tag $v but wails.json says $want" >&2; exit 1; fi
+            if [ "$v" != "$want" ]; then
+              echo "tag $v does not match tauri.conf.json/Cargo.toml ($want)" >&2
+              exit 1
+            fi
           fi
-          grep -q "Current = \"$v\"" internal/update/update.go || { echo "internal/update Current is not $v" >&2; exit 1; }
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
   macos:
     needs: version
     runs-on: macos-15
-    # Public releases require Developer ID signing and Apple notarization.
     env:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
       MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -48,20 +60,33 @@ jobs:
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
     steps:
-      - name: Require signing and notarization credentials
+      - name: Require signing and notarization credentials on tag releases
+        if: github.event_name == 'push'
         run: |
           for name in MACOS_CERT_P12 MACOS_CERT_PASSWORD APPLE_API_KEY APPLE_API_KEY_ID APPLE_API_ISSUER; do
             if [ -z "${!name}" ]; then echo "Missing required secret: $name" >&2; exit 1; fi
           done
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: go.mod
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.14.0
-      - name: Import the Developer ID certificate
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies & run tests
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run typecheck
+          npm --prefix frontend test
+      - name: Install Tauri CLI & run Rust checks
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Import Developer ID certificate
         if: env.MACOS_CERT_P12 != ''
         run: |
           kc="$RUNNER_TEMP/sign.keychain-db"
@@ -73,31 +98,23 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
           rm "$RUNNER_TEMP/cert.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" >/dev/null
-          # shellcheck disable=SC2046 # one argument per keychain already listed
+          # shellcheck disable=SC2046
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
           id=$(security find-identity -v -p codesigning "$kc" | awk -F'"' '/Developer ID Application/ {print $2; exit}')
           test -n "$id" || { echo "no Developer ID Application identity in MACOS_CERT_P12" >&2; exit 1; }
           echo "MACOS_SIGN_ID=$id" >> "$GITHUB_ENV"
-      - name: Build
+      - name: Build macOS app bundle and CLI
         run: |
           if [ -n "${MACOS_SIGN_ID:-}" ]; then
-            set -- SIGN_ID="$MACOS_SIGN_ID" SIGN_FLAGS="--options runtime --timestamp"
+            make build cli VERSION="${{ needs.version.outputs.version }}" SIGN_ID="$MACOS_SIGN_ID" SIGN_FLAGS="--options runtime --timestamp"
+          else
+            make build cli VERSION="${{ needs.version.outputs.version }}" SIGN_ID="-"
           fi
-          make build VERSION=${{ needs.version.outputs.version }} WAILS="$(go env GOPATH)/bin/wails" "$@"
-      # The in-app updater downloads the .zip (0.1.0 and 0.1.1 unpack only
-      # that); people download the disk image.
-      #
-      # Extended attributes travel as AppleDouble "._name" entries, which unzip
-      # writes out as real files: the bundle then reads as modified and fails
-      # its own signature check. Strip them and keep the archive free of them.
       - name: Zip the app
         run: |
           xattr -cr build/bin/AnyProfile.app
           ditto -c -k --norsrc --noextattr --keepParent build/bin/AnyProfile.app AnyProfile-macos-arm64.zip
-      # Notarization takes hours to reject; check here, where the answer is
-      # immediate, that every Mach-O in the bundle carries the Developer ID and
-      # a secure timestamp.
-      - name: Verify the bundle before notarizing
+      - name: Verify every Mach-O carries Developer ID and timestamp
         if: env.MACOS_SIGN_ID != ''
         run: |
           bad=0
@@ -110,11 +127,7 @@ jobs:
             esac
           done < <(find build/bin/AnyProfile.app -type f -print0)
           exit "$bad"
-      # The updater downloads the .zip, not the disk image, so the app itself
-      # has to carry a notarization ticket: submit the zip, staple the app
-      # inside it, then zip again. Without the staple a first launch with no
-      # network still fails Gatekeeper.
-      - name: Notarize the app
+      - name: Notarize and staple the app
         if: env.MACOS_SIGN_ID != '' && env.APPLE_API_KEY != ''
         run: |
           printf '%s' "$APPLE_API_KEY" | base64 --decode > "$RUNNER_TEMP/api-key.p8"
@@ -151,21 +164,89 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          go-version-file: go.mod
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.14.0
-      # Same steps as make build-windows; the runner has no make.
-      - name: Build the app and the installer
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies & build
         run: |
-          (cd tools/fury-config && cargo build --release --locked)
+          npm --prefix frontend ci
+          npm --prefix frontend run typecheck
+          npm --prefix frontend run build
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Build and stage Windows sidecars
+        env:
+          WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
+          cargo build --manifest-path tools/anyprofile-view-win/Cargo.toml --release --locked
+          fury_dir=$(cargo metadata --manifest-path tools/fury-config/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory)
+          view_dir=$(cargo metadata --manifest-path tools/anyprofile-view-win/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory)
+          mkdir -p apps/desktop/src-tauri/resources
+          cp "$fury_dir/release/fury-config.exe" apps/desktop/src-tauri/resources/
+          cp "$view_dir/release/anyprofile-view.exe" apps/desktop/src-tauri/resources/
+          if [ -n "${WIN_CERT_PFX:-}" ]; then
+            signtool="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path "*/x64/signtool.exe" 2>/dev/null | sort -V | tail -n 1)"
+            test -n "$signtool" || { echo "signtool.exe not found" >&2; exit 1; }
+            printf '%s' "$WIN_CERT_PFX" | base64 --decode > "$RUNNER_TEMP/win-cert.pfx"
+            for bin in apps/desktop/src-tauri/resources/fury-config.exe apps/desktop/src-tauri/resources/anyprofile-view.exe; do
+              MSYS_NO_PATHCONV=1 "$signtool" sign /f "$(cygpath -w "$RUNNER_TEMP/win-cert.pfx")" /p "$WIN_CERT_PASSWORD" /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "$(cygpath -w "$bin")"
+            done
+            echo "WIN_SIGNTOOL=$(cygpath -w "$signtool")" >> "$GITHUB_ENV"
+            echo "WIN_CERT_FILE=$(cygpath -w "$RUNNER_TEMP/win-cert.pfx")" >> "$GITHUB_ENV"
+          fi
+      - name: Run Rust checks & tests on Windows
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+      - name: Build Tauri NSIS installer
+        env:
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          root_dir=$(cargo metadata --format-version 1 --no-deps | jq -r .target_directory)
+          if [ -n "${WIN_SIGNTOOL:-}" ]; then
+            cat > "$RUNNER_TEMP/sign.json" <<'EOF'
+          {
+            "bundle": {
+              "windows": {
+                "signCommand": {
+                  "cmd": "powershell",
+                  "args": [
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "& $env:WIN_SIGNTOOL sign /f $env:WIN_CERT_FILE /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 '%1'; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+                  ]
+                }
+              }
+            }
+          }
+          EOF
+            (cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --config "$(cygpath -w "$RUNNER_TEMP/sign.json")")
+          else
+            (cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis)
+          fi
           mkdir -p build/bin
-          cp tools/fury-config/target/release/fury-config.exe build/bin/
-          wails build -platform windows/amd64 -nsis \
-            -ldflags "-X github.com/D0bby999/anyprofile/internal/update.Current=${{ needs.version.outputs.version }}"
+          if [ -f "$root_dir/x86_64-pc-windows-msvc/release/AnyProfile.exe" ]; then
+            cp "$root_dir/x86_64-pc-windows-msvc/release/AnyProfile.exe" build/bin/AnyProfile.exe
+          else
+            cp "$root_dir/x86_64-pc-windows-msvc/release/anyprofile-desktop.exe" build/bin/AnyProfile.exe
+          fi
+          cp apps/desktop/src-tauri/resources/fury-config.exe build/bin/
+          cp apps/desktop/src-tauri/resources/anyprofile-view.exe build/bin/
+          installer=$(ls "$root_dir/x86_64-pc-windows-msvc/release/bundle/nsis/"*-setup.exe | head -n 1)
+          test -n "$installer" || { echo "NSIS installer not found" >&2; exit 1; }
+          cp "$installer" build/bin/AnyProfile-amd64-installer.exe
+      - name: Clean up Windows signing credentials
+        if: always()
+        run: rm -f "$RUNNER_TEMP/win-cert.pfx" "$RUNNER_TEMP/sign.json"
       - name: Package MSIX for Microsoft Store
         env:
           MSIX_PACKAGE_NAME: ${{ secrets.MSIX_PACKAGE_NAME }}
@@ -176,11 +257,13 @@ jobs:
           pkg_name="${MSIX_PACKAGE_NAME:-AnyProfile.AnyProfile}"
           publisher="${MSIX_PUBLISHER:-CN=AnyProfile}"
           pub_display="${MSIX_PUBLISHER_DISPLAY_NAME:-AnyProfile}"
+          base_ver="${VERSION%%-*}"
           stage="$RUNNER_TEMP/msix"
           rm -rf "$stage"
           mkdir -p "$stage/Assets"
           cp build/bin/AnyProfile.exe "$stage/"
           cp build/bin/fury-config.exe "$stage/"
+          cp build/bin/anyprofile-view.exe "$stage/"
           cp build/windows/msix/Assets/*.png "$stage/Assets/"
           node -e '
             const fs = require("fs");
@@ -194,7 +277,7 @@ jobs:
               ["__MSIX_VERSION__", ver],
             ]) xml = xml.replaceAll(k, esc(v));
             fs.writeFileSync(outPath, xml, "utf8");
-          ' "$stage/AppxManifest.xml" "$pkg_name" "$publisher" "$pub_display" "${VERSION}.0"
+          ' "$stage/AppxManifest.xml" "$pkg_name" "$publisher" "$pub_display" "${base_ver}.0"
           makeappx="$(find "/c/Program Files (x86)/Windows Kits/10/bin" -path "*/x64/makeappx.exe" 2>/dev/null | sort -V | tail -n 1)"
           test -n "$makeappx" || { echo "makeappx.exe not found" >&2; exit 1; }
           MSYS_NO_PATHCONV=1 "$makeappx" pack /d "$(cygpath -w "$stage")" /p "$(cygpath -w "build/bin/AnyProfile-amd64.msix")" /o
@@ -215,9 +298,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-node@v4
         with:
-          go-version-file: go.mod
+          node-version: 22
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -229,14 +312,19 @@ jobs:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
           V: ${{ needs.version.outputs.version }}
         run: |
-          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.txt
-          go run ./tools/release manifest -version "$V" -notes-file notes.txt -engines engines.json -o dist/latest.json \
+          git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$GITHUB_REF_NAME" > notes.txt
+          node scripts/sign-release.mjs manifest -version "$V" -notes-file notes.txt -engines engines.json -o dist/latest.json \
             -base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
             darwin-arm64=dist/AnyProfile-macos-arm64.zip windows-amd64=dist/AnyProfile-amd64-installer.exe \
             darwin-arm64-dmg=dist/AnyProfile-macos-arm64.dmg
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
         run: |
           rm -f dist/*.msix # unsigned MSIX stays on the workflow artifact for Microsoft Store submission
-          gh release create "$GITHUB_REF_NAME" dist/* --title "AnyProfile ${GITHUB_REF_NAME#v}" --notes-file notes.txt
+          pre_flag=""
+          if [[ "$V" == *-* ]]; then
+            pre_flag="--prerelease"
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "AnyProfile $V" --notes-file notes.txt $pre_flag

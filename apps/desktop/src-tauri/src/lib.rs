@@ -144,6 +144,7 @@ fn spawn_single_instance_listener(
 
 pub fn run() -> i32 {
     process::set_private_umask();
+    core_service::updater::clean_stale();
     let _ = tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

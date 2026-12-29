@@ -1962,16 +1962,30 @@ impl CoreService {
     }
 
     pub fn semver_newer(candidate: &str, current: &str) -> bool {
-        let parse = |s: &str| -> Option<(u64, u64, u64)> {
-            let clean = s.trim().trim_start_matches('v').split('-').next()?;
-            let mut it = clean.split('.');
+        let parse = |s: &str| -> Option<((u64, u64, u64), Option<String>)> {
+            let trimmed = s.trim().trim_start_matches('v');
+            let (core, pre) = match trimmed.split_once('-') {
+                Some((c, p)) => (c, Some(p.to_string())),
+                None => (trimmed, None),
+            };
+            let mut it = core.split('.');
             let major = it.next()?.parse().ok()?;
             let minor = it.next().unwrap_or("0").parse().ok()?;
             let patch = it.next().unwrap_or("0").parse().ok()?;
-            Some((major, minor, patch))
+            Some(((major, minor, patch), pre))
         };
         match (parse(candidate), parse(current)) {
-            (Some(c), Some(cur)) => c > cur,
+            (Some((c_ver, c_pre)), Some((cur_ver, cur_pre))) => {
+                if c_ver != cur_ver {
+                    return c_ver > cur_ver;
+                }
+                match (c_pre, cur_pre) {
+                    (None, Some(_)) => true, // stable > prerelease of same version
+                    (Some(_), None) => false,
+                    (Some(a), Some(b)) => a > b,
+                    (None, None) => false,
+                }
+            }
             _ => false,
         }
     }

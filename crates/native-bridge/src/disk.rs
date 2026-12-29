@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 #[cfg(unix)]
@@ -162,7 +163,6 @@ pub fn filevault_on() -> bool {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = Command::new;
         false
     }
 }

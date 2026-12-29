@@ -6,6 +6,7 @@ pub mod dto;
 pub mod ops;
 pub mod pro;
 pub mod service;
+pub mod updater;
 
 pub use dto::*;
 pub use service::CoreService;
@@ -324,5 +325,33 @@ mod tests {
         assert_eq!(script.steps[0].kind, "swipe");
         assert_eq!(script.steps[0].rx, Some(0.2));
         assert_eq!(script.steps[0].rx2, Some(0.8));
+
+        // Signed updater Ed25519 verification & semver prerelease ordering.
+        assert!(CoreService::semver_newer("2.1.0", "2.0.3"));
+        assert!(CoreService::semver_newer("2.1.0", "2.1.0-beta.1"));
+        assert!(CoreService::semver_newer("2.1.0-beta.2", "2.1.0-beta.1"));
+        assert!(!CoreService::semver_newer("2.1.0-beta.1", "2.1.0"));
+
+        use base64::Engine as _;
+        use ring::signature::{Ed25519KeyPair, KeyPair};
+        let seed = [7u8; 32];
+        let kp = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let pub_b = kp.public_key().as_ref();
+        let sha = "a".repeat(64);
+        let msg = crate::updater::signed_asset_message("2.1.0", "darwin-arm64", &sha);
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(kp.sign(&msg).as_ref());
+        assert!(
+            crate::updater::verify_asset_sig_with_key(pub_b, "2.1.0", "darwin-arm64", &sha, &sig_b64)
+                .is_ok()
+        );
+        assert!(
+            crate::updater::verify_asset_sig_with_key(pub_b, "2.1.1", "darwin-arm64", &sha, &sig_b64)
+                .is_err()
+        );
+        let eng_raw = br#"[ { "engine": "anybrowser", "version": "0.5.1.159" } ]"#;
+        let emsg = crate::updater::engines_signed_message(eng_raw);
+        let esig = base64::engine::general_purpose::STANDARD.encode(kp.sign(&emsg).as_ref());
+        assert!(crate::updater::verify_engines_with_key(pub_b, eng_raw, &esig).is_ok());
+        assert!(crate::updater::verify_engines_with_key(pub_b, b"[]", &esig).is_err());
     }
 }

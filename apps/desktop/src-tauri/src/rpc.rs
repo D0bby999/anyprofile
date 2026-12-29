@@ -265,20 +265,17 @@ pub async fn rpc(
         "UpdateStatus" => to_val(svc.update_status()),
         "CheckUpdate" => to_val(svc.check_update_live().await),
         "InstallUpdate" => {
-            let running_web = svc.launcher.running_infos().len();
-            let running_mob = svc.avo.running_devices().len();
-            if running_web + running_mob > 0 {
-                return Err(format!(
-                    "profiles_open: close the {} running browser(s) and {} mobile device(s) before updating",
-                    running_web, running_mob
-                ));
-            }
-            app.opener()
-                .open_url(
-                    "https://github.com/D0bby999/anyprofile/releases/latest",
-                    None::<&str>,
-                )
-                .map_err(|e| format!("open release page: {e}"))?;
+            let app_cb = app.clone();
+            svc.install_update(move |done, total| {
+                let _ = app_cb.emit("update:progress", json!({"done": done, "total": total}));
+            })
+            .await?;
+            state.quitting.store(true, Ordering::SeqCst);
+            let app_exit = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                app_exit.exit(0);
+            });
             Ok(Value::Null)
         }
         "SetUpdateAuto" => {

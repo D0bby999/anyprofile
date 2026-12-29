@@ -21,5 +21,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+dirs = { workspace = true }
+getrandom = { workspace = true }
 reqwest = { workspace = true }
 tempfile = { workspace = true }

@@ -46,12 +46,11 @@ jobs:
               echo '```'
               echo
               echo "### Notes"
-              gh release view "$tag" -R "$repo" --json body -q .body | head -60
+              gh release view "$tag" -R "$repo" --json body -q '.body | split("\n")[:60] | join("\n")'
             } > body.md
             gh issue create --title "$title" --body-file body.md
           }
           listed() { jq -r --arg e "$1" '.[] | select(.engine == $e) | .version' engines.json; }
-          fury=$(grep -o 'rel("[0-9.]*"' internal/engine/fury/release.go | grep -o '[0-9.]*' | tr '\n' ' ')
           # The known versions are meant to split into arguments.
           # shellcheck disable=SC2046,SC2086
-          check Fury furyteamtop/fury-antidetect-browser $fury $(listed fury)
+          check Fury furyteamtop/fury-antidetect-browser $(listed fury)

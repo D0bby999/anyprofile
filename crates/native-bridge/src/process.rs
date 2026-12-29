@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+#[cfg(any(unix, windows))]
 use std::process::Command;
 
 pub fn set_private_umask() {
@@ -145,7 +146,6 @@ pub fn is_headless_pid(pid: i32) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = Command::new;
         false
     }
 }
@@ -167,25 +167,39 @@ pub fn signal_group(pid: i32, sig: i32) {
 }
 
 pub fn ask_quit_pid(pid: i32) {
+    if pid <= 0 {
+        return;
+    }
     #[cfg(unix)]
     unsafe {
         let _ = libc::kill(pid, libc::SIGHUP);
     }
     #[cfg(windows)]
     {
-        kill_tree(pid);
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
     }
 }
 
 pub fn kill_tree(pid: i32) {
+    if pid <= 0 {
+        return;
+    }
     #[cfg(unix)]
     {
         signal_group(pid, libc::SIGKILL);
     }
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
 }

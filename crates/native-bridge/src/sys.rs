@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::path::Path;
+#[cfg(target_os = "macos")]
 use std::process::Command;
+#[cfg(target_os = "macos")]
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -196,6 +198,7 @@ fn darwin_vm_memory() -> Option<(u64, u64)> {
     Some((used, avail))
 }
 
+#[cfg(target_os = "macos")]
 #[derive(Default)]
 struct CpuSample {
     busy: u64,
@@ -204,6 +207,7 @@ struct CpuSample {
     last_pct: f64,
 }
 
+#[cfg(target_os = "macos")]
 static CPU_SAMPLE: Mutex<CpuSample> = Mutex::new(CpuSample {
     busy: 0,
     total: 0,
@@ -260,7 +264,6 @@ pub fn host_cpu_percent() -> f64 {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = &CPU_SAMPLE;
         0.0
     }
 }
@@ -277,12 +280,10 @@ pub fn os_version() -> String {
     }
     #[cfg(windows)]
     {
-        let _ = Command::new;
         "Windows".into()
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        let _ = Command::new;
         std::env::consts::OS.into()
     }
 }

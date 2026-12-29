@@ -840,6 +840,37 @@ impl CoreService {
     pub async fn check_update_live(&self) -> UpdateStatus {
         let auto = self.store.get_setting("update_auto").unwrap_or_default() != "0";
         let now = chrono::Utc::now().to_rfc3339();
+        if let Ok(m) = crate::updater::fetch_manifest(&self.version).await {
+            let plat = crate::updater::platform();
+            let has_asset = m
+                .assets
+                .get(plat)
+                .is_some_and(|a| {
+                    crate::updater::verify_asset_sig(&m.version, plat, &a.sha256, &a.sig).is_ok()
+                });
+            let available = Self::semver_newer(&m.version, &self.version);
+            let ready = available && has_asset && !crate::updater::store_managed();
+            let _ = self.store.set_setting("update_latest", &m.version);
+            let _ = self.store.set_setting("update_date", &m.date);
+            let _ = self.store.set_setting("update_notes", &m.notes);
+            let _ = self.store.set_setting("update_checked_at", &now);
+            let _ = self
+                .store
+                .set_setting("update_ready", if ready { "1" } else { "0" });
+            self.notify("update");
+            return UpdateStatus {
+                current: self.version.clone(),
+                latest: m.version,
+                date: m.date,
+                notes: m.notes,
+                available,
+                checked_at: now,
+                auto,
+                ready,
+            };
+        }
+
+        // Fallback to GitHub releases API when latest.json is unreachable.
         let Ok(client) = reqwest::Client::builder()
             .user_agent(format!("AnyProfile/{}", self.version))
             .timeout(Duration::from_secs(10))
@@ -873,6 +904,7 @@ impl CoreService {
             let _ = self.store.set_setting("update_date", &date);
             let _ = self.store.set_setting("update_notes", &notes);
             let _ = self.store.set_setting("update_checked_at", &now);
+            let _ = self.store.set_setting("update_ready", "0");
             self.notify("update");
             return UpdateStatus {
                 current: self.version.clone(),
@@ -882,10 +914,42 @@ impl CoreService {
                 available,
                 checked_at: now,
                 auto,
-                ready: self.store.get_setting("update_ready").unwrap_or_default() == "1",
+                ready: false,
             };
         }
         self.update_status()
+    }
+
+    pub async fn install_update<F>(&self, on_progress: F) -> Result<(), String>
+    where
+        F: FnMut(u64, u64),
+    {
+        if crate::updater::store_managed() {
+            return Err(
+                "updates for the Microsoft Store edition are delivered through Microsoft Store"
+                    .into(),
+            );
+        }
+        let running_web = self.launcher.running_infos().len();
+        let running_mob = self.avo.running_devices().len();
+        if running_web + running_mob > 0 {
+            return Err(format!(
+                "profiles_open: close the {running_web} running browser(s) and {running_mob} mobile device(s) before updating"
+            ));
+        }
+        let manifest = crate::updater::fetch_manifest(&self.version).await?;
+        if !Self::semver_newer(&manifest.version, &self.version) {
+            return Err("AnyProfile is already up to date".into());
+        }
+        let dl_dir = self.dirs.root.join("updates");
+        let pkg = crate::updater::download_verified_asset(
+            &self.version,
+            &manifest,
+            &dl_dir,
+            on_progress,
+        )
+        .await?;
+        crate::updater::apply_update(&pkg, std::process::id())
     }
 
     pub fn remove_engine_version(&self, engine_id: &str, version: &str) -> Result<(), String> {

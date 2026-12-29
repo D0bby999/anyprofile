@@ -203,9 +203,15 @@ mod imp {
             return Err(StorageError::Other(format!("CredReadW failed: {err}")));
         }
         let data = unsafe {
-            let slice =
-                std::slice::from_raw_parts((*cred).CredentialBlob, (*cred).CredentialBlobSize as usize);
-            let v = slice.to_vec();
+            let v = if (*cred).CredentialBlob.is_null() || (*cred).CredentialBlobSize == 0 {
+                Vec::new()
+            } else {
+                std::slice::from_raw_parts(
+                    (*cred).CredentialBlob,
+                    (*cred).CredentialBlobSize as usize,
+                )
+                .to_vec()
+            };
             CredFree(cred as *const _);
             v
         };
