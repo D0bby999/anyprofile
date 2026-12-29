@@ -9,7 +9,7 @@ CARGO_TARGET    ?= $(shell cargo metadata --format-version 1 --no-deps 2>/dev/nu
 FURY_TARGET     ?= $(shell cargo metadata --manifest-path tools/fury-config/Cargo.toml --format-version 1 --no-deps 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || echo tools/fury-config/target)
 VIEW_WIN_TARGET ?= $(shell cargo metadata --manifest-path tools/anyprofile-view-win/Cargo.toml --format-version 1 --no-deps 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null || echo tools/anyprofile-view-win/target)
 APP             := $(CARGO_TARGET)/$(ARCH)/release/bundle/macos/$(APP_NAME).app
-FURY_CONFIG     := $(FURY_TARGET)/release/fury-config
+FURY_CONFIG     := $(FURY_TARGET)/$(ARCH)/release/fury-config
 ANYPROFILE_VIEW := build/anyprofile-view
 SIGN_ID         ?= $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 | grep . || (security find-identity -v -p codesigning 2>/dev/null | grep -q '"AnyProfile Dev"' && echo 'AnyProfile Dev' || echo -))
 SIGN_FLAGS      ?=
@@ -20,7 +20,7 @@ frontend:
 	npm --prefix frontend run typecheck && npm --prefix frontend run build
 
 fury-config:
-	cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
+	cargo build --manifest-path tools/fury-config/Cargo.toml --release --target $(ARCH) --locked
 
 anyprofile-view: tools/anyprofile-view/main.swift
 	@mkdir -p build
@@ -36,9 +36,9 @@ prop-seal:
 	gzip -9 -n -c $(CARGO_TARGET)/x86_64-unknown-linux-musl/release/ap-prop-seal > crates/mobile-engine/embed/ap-prop-seal-amd64.gz
 
 cli:
-	cargo build --release -p anyprofile-cli
+	cargo build --release --target $(ARCH) -p anyprofile-cli
 	@mkdir -p build
-	cp $(CARGO_TARGET)/release/anyprofile-cli build/anyprofile-cli
+	cp $(CARGO_TARGET)/$(ARCH)/release/anyprofile-cli build/anyprofile-cli
 	@bad=$$(otool -L build/anyprofile-cli | tail -n +2 | awk '{print $$1}' | grep -vE '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/)' || true); \
 	if [ -n "$$bad" ]; then echo "Disallowed non-system dylibs in build/anyprofile-cli: $$bad" >&2; exit 1; fi
 
@@ -50,9 +50,11 @@ build: frontend fury-config anyprofile-view
 	cd apps/desktop/src-tauri && cargo tauri build --target $(ARCH) --bundles app
 	cp "$(FURY_CONFIG)" "$(APP)/Contents/Resources/fury-config"
 	cp "$(ANYPROFILE_VIEW)" "$(APP)/Contents/Resources/anyprofile-view"
-	# Reject non-system dylibs (e.g. Homebrew) that fail Hardened Runtime Library Validation.
-	@bad=0; while IFS= read -r -d '' f; do \
+	# Reject non-system dylibs (e.g. Homebrew) and wrong CPU slices before signing.
+	@want_arch="$(if $(filter aarch64-apple-darwin,$(ARCH)),arm64,x86_64)"; \
+	bad=0; while IFS= read -r -d '' f; do \
 		file -b "$$f" | grep -q 'Mach-O' || continue; \
+		lipo -archs "$$f" | grep -qw "$$want_arch" || { echo "Wrong arch in $$f (want $$want_arch): $$(lipo -archs "$$f")" >&2; bad=1; }; \
 		deps=$$(otool -L "$$f" | tail -n +2 | awk '{print $$1}' | grep -vE '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/)' || true); \
 		if [ -n "$$deps" ]; then echo "Disallowed non-system dylibs in $$f: $$deps" >&2; bad=1; fi; \
 	done < <(find "$(APP)" -type f -print0); exit $$bad
@@ -69,7 +71,8 @@ build: frontend fury-config anyprofile-view
 dmg: build
 	scripts/make-dmg.sh "$(APP)" build/bin/AnyProfile-macos-arm64.dmg
 
-build-windows: frontend fury-config
+build-windows: frontend
+	cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
 	cargo build --manifest-path tools/anyprofile-view-win/Cargo.toml --release --locked
 	mkdir -p apps/desktop/src-tauri/resources
 	cp "$(FURY_TARGET)/release/fury-config.exe" apps/desktop/src-tauri/resources/fury-config.exe

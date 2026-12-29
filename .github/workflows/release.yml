@@ -52,7 +52,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     env:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
       MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -86,7 +86,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-tauri*
-          key: tauri-cli-${{ runner.os }}-v2
+          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-v2
       - name: Install Tauri CLI & run Rust checks
         run: |
           command -v cargo-tauri >/dev/null 2>&1 || cargo install tauri-cli --version "^2" --locked
@@ -112,20 +112,21 @@ jobs:
       - name: Build macOS app bundle and CLI
         run: |
           if [ -n "${MACOS_SIGN_ID:-}" ]; then
-            make build cli VERSION="${{ needs.version.outputs.version }}" SIGN_ID="$MACOS_SIGN_ID" SIGN_FLAGS="--options runtime --timestamp"
+            make build cli ARCH=aarch64-apple-darwin VERSION="${{ needs.version.outputs.version }}" SIGN_ID="$MACOS_SIGN_ID" SIGN_FLAGS="--options runtime --timestamp"
           else
-            make build cli VERSION="${{ needs.version.outputs.version }}" SIGN_ID="-"
+            make build cli ARCH=aarch64-apple-darwin VERSION="${{ needs.version.outputs.version }}" SIGN_ID="-"
           fi
       - name: Zip the app
         run: |
           xattr -cr build/bin/AnyProfile.app
           ditto -c -k --norsrc --noextattr --keepParent build/bin/AnyProfile.app AnyProfile-macos-arm64.zip
-      - name: Verify every Mach-O carries Developer ID and timestamp
+      - name: Verify every Mach-O carries arm64 slice, Developer ID and timestamp
         if: env.MACOS_SIGN_ID != ''
         run: |
           bad=0
           while IFS= read -r -d '' f; do
             file -b "$f" | grep -q 'Mach-O' || continue
+            lipo -archs "$f" | grep -qw arm64 || { echo "missing arm64 slice: $f ($(lipo -archs "$f"))" >&2; bad=1; }
             sig="$(codesign -dv --verbose=4 "$f" 2>&1)"
             case "$sig" in
             *"Authority=Developer ID Application:"*Timestamp=*) ;;
@@ -189,7 +190,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/cargo-tauri*
-          key: tauri-cli-${{ runner.os }}-v2
+          key: tauri-cli-${{ runner.os }}-${{ runner.arch }}-v2
       - name: Install Tauri CLI
         run: command -v cargo-tauri >/dev/null 2>&1 || cargo install tauri-cli --version "^2" --locked
       - name: Build and stage Windows sidecars
