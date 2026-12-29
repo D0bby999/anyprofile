@@ -14,6 +14,15 @@ on:
         description: Optional RC note (workflow_dispatch never publishes a release)
         required: false
         default: rc-dry-run
+      platform:
+        description: Target platform to build on workflow_dispatch
+        type: choice
+        required: false
+        default: all
+        options:
+          - all
+          - windows
+          - macos
 
 permissions:
   contents: read
@@ -51,6 +60,7 @@ jobs:
           echo "version=$v" >> "$GITHUB_OUTPUT"
 
   macos:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'macos'
     needs: version
     runs-on: macos-15-intel
     env:
@@ -165,6 +175,7 @@ jobs:
             AnyProfile-macos-arm64.dmg
 
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'windows'
     needs: version
     runs-on: windows-2022
     defaults:
@@ -198,8 +209,9 @@ jobs:
           WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
           WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
         run: |
-          cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
-          cargo build --manifest-path tools/anyprofile-view-win/Cargo.toml --release --locked
+          # Static CRT avoids VCRUNTIME140.dll dependency on clean Windows PCs and Store WACK.
+          RUSTFLAGS="-C target-feature=+crt-static" cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
+          RUSTFLAGS="-C target-feature=+crt-static" cargo build --manifest-path tools/anyprofile-view-win/Cargo.toml --release --locked
           fury_dir=$(cargo metadata --manifest-path tools/fury-config/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory | tr -d '\r')
           view_dir=$(cargo metadata --manifest-path tools/anyprofile-view-win/Cargo.toml --format-version 1 --no-deps | jq -r .target_directory | tr -d '\r')
           mkdir -p apps/desktop/src-tauri/resources
@@ -284,6 +296,13 @@ jobs:
           cp build/bin/AnyProfile.exe "$stage/"
           cp build/bin/fury-config.exe "$stage/"
           cp build/bin/anyprofile-view.exe "$stage/"
+          # Reject dynamic VCRUNTIME140.dll imports in any MSIX binary.
+          for exe in "$stage/AnyProfile.exe" "$stage/fury-config.exe" "$stage/anyprofile-view.exe"; do
+            if grep -aqi 'VCRUNTIME140\.dll' "$exe"; then
+              echo "Unexpected dynamic VCRUNTIME140.dll dependency in $exe" >&2
+              exit 1
+            fi
+          done
           cp build/windows/msix/Assets/*.png "$stage/Assets/"
           node -e '
             const fs = require("fs");

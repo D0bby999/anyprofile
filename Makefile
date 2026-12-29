@@ -72,8 +72,8 @@ dmg: build
 	scripts/make-dmg.sh "$(APP)" build/bin/AnyProfile-macos-arm64.dmg
 
 build-windows: frontend
-	cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
-	cargo build --manifest-path tools/anyprofile-view-win/Cargo.toml --release --locked
+	RUSTFLAGS="-C target-feature=+crt-static" cargo build --manifest-path tools/fury-config/Cargo.toml --release --locked
+	RUSTFLAGS="-C target-feature=+crt-static" cargo build --manifest-path tools/anyprofile-view-win/Cargo.toml --release --locked
 	mkdir -p apps/desktop/src-tauri/resources
 	cp "$(FURY_TARGET)/release/fury-config.exe" apps/desktop/src-tauri/resources/fury-config.exe
 	cp "$(VIEW_WIN_TARGET)/release/anyprofile-view-win.exe" apps/desktop/src-tauri/resources/anyprofile-view.exe

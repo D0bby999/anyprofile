@@ -75,33 +75,34 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 
 ## Install
 
-On macOS (Apple Silicon) via Homebrew:
+**macOS (Apple Silicon, signed & Apple-notarized)** via Homebrew:
 
 ```sh
 brew install --cask d0bby999/tap/anyprofile
 ```
 
-Or download the newest release from [the website](https://anytools.world/en/anyprofile)
+**Windows (x64, Microsoft-signed)** via [Microsoft Store](https://apps.microsoft.com/detail/9P6H445G5012) or `winget`:
+
+```powershell
+winget install 9P6H445G5012
+```
+
+Or download directly from [the website](https://anytools.world/en/anyprofile)
 or [Releases](https://github.com/D0bby999/anyprofile/releases/latest): `AnyProfile-macos-arm64.dmg` (open it,
-drag AnyProfile onto Applications) or `AnyProfile-amd64-installer.exe`.
-Builds from 0.2.0 on macOS are signed with a Developer ID and notarized by
-Apple, so the app opens directly. The Windows installer is not signed yet:
-choose More info → Run anyway. Windows details: `docs/windows.md`.
+drag AnyProfile onto Applications) or `AnyProfile-amd64-installer.exe` (direct NSIS installer; if SmartScreen prompts on the direct `.exe`, choose More info -> Run anyway, or install the Microsoft-signed edition from the Microsoft Store above). Windows details: `docs/windows.md`.
 
 ## Build
 
-Requirements: Go (the toolchain in `go.mod` is fetched automatically), Node
-20+, Rust 1.87+, and the Wails CLI v2.14
-(`go install github.com/wailsapp/wails/v2/cmd/wails@v2.14.0`). macOS 13+ on
+Requirements: Rust 2024 (stable toolchain), Node 22+, and Tauri CLI v2
+(`cargo install tauri-cli --version "^2" --locked`). macOS 13+ on
 Apple Silicon for the Mac app; Windows with NSIS for the Windows installer.
 
 ```sh
 make build             # build/bin/AnyProfile.app
 make build-windows     # on Windows: build/bin/AnyProfile-amd64-installer.exe
 make dev               # live-reload development
-make test              # Go unit tests, TypeScript check, Vitest
-make lint              # SPDX headers, gofmt, vet (also for Windows), govulncheck, npm audit, clippy
-ANYPROFILE_TEST_ANYBROWSER_APP=/path/to/Chromium.app make test-integration
+make test              # Rust workspace tests, TypeScript check, Vitest
+make lint              # cargo clippy -D warnings, TypeScript check
 ```
 
 Signed builds, engine archives, certificates and measurement evidence live in
