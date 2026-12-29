@@ -39,6 +39,8 @@ cli:
 	cargo build --release -p anyprofile-cli
 	@mkdir -p build
 	cp $(CARGO_TARGET)/release/anyprofile-cli build/anyprofile-cli
+	@bad=$$(otool -L build/anyprofile-cli | tail -n +2 | awk '{print $$1}' | grep -vE '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/)' || true); \
+	if [ -n "$$bad" ]; then echo "Disallowed non-system dylibs in build/anyprofile-cli: $$bad" >&2; exit 1; fi
 
 dev: fury-config
 	cd apps/desktop/src-tauri && cargo tauri dev
@@ -48,6 +50,12 @@ build: frontend fury-config anyprofile-view
 	cd apps/desktop/src-tauri && cargo tauri build --target $(ARCH) --bundles app
 	cp "$(FURY_CONFIG)" "$(APP)/Contents/Resources/fury-config"
 	cp "$(ANYPROFILE_VIEW)" "$(APP)/Contents/Resources/anyprofile-view"
+	# Reject non-system dylibs (e.g. Homebrew) that fail Hardened Runtime Library Validation.
+	@bad=0; while IFS= read -r -d '' f; do \
+		file -b "$$f" | grep -q 'Mach-O' || continue; \
+		deps=$$(otool -L "$$f" | tail -n +2 | awk '{print $$1}' | grep -vE '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/)' || true); \
+		if [ -n "$$deps" ]; then echo "Disallowed non-system dylibs in $$f: $$deps" >&2; bad=1; fi; \
+	done < <(find "$(APP)" -type f -print0); exit $$bad
 	# Sign inside-out without --deep so each helper retains its own entitlements.
 	codesign --force $(SIGN_FLAGS) --sign "$(SIGN_ID)" "$(APP)/Contents/Resources/fury-config"
 	codesign --force $(SIGN_FLAGS) --entitlements tools/anyprofile-view/entitlements.plist --sign "$(SIGN_ID)" "$(APP)/Contents/Resources/anyprofile-view"

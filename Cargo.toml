@@ -20,7 +20,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 authors = ["Nguyen Minh Chau", "Cassau, LLC"]
@@ -68,7 +68,7 @@ unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 webpki-roots = "1"
-xz2 = "0.1"
+xz2 = { version = "0.1", features = ["static"] }
 zeroize = "1"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 

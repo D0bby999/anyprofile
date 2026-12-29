@@ -142,6 +142,7 @@ jobs:
           rm "$RUNNER_TEMP/api-key.p8"
           xcrun stapler staple build/bin/AnyProfile.app
           xcrun stapler validate build/bin/AnyProfile.app
+          spctl -a -vv -t exec build/bin/AnyProfile.app
           rm AnyProfile-macos-arm64.zip
           ditto -c -k --norsrc --noextattr --keepParent build/bin/AnyProfile.app AnyProfile-macos-arm64.zip
       - name: Make the disk image
