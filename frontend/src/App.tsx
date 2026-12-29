@@ -75,13 +75,16 @@ export default function App() {
   useEffect(() => {
     if (onboarded === null) return
     let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     Promise.resolve(Api.SmokeMode?.()).then(async (isSmoke) => {
       if (!isSmoke || cancelled) return
       const target = await Promise.resolve((Api as unknown as { SmokePage?: () => Promise<string> }).SmokePage?.()).catch(() => '')
+      if (cancelled) return
       if (target && ['profiles', 'mobile', 'apk', 'proxies', 'media', 'trash', 'settings'].includes(target)) {
         setPage(target as Page)
       }
-      setTimeout(() => {
+      timer = setTimeout(() => {
+        if (cancelled || typeof requestAnimationFrame !== 'function') return
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (!cancelled) {
             void Api.ReportSmokeResult?.(true, `mounted onboarded=${String(onboarded)} page=${pageRef.current}`)
@@ -89,7 +92,10 @@ export default function App() {
         }))
       }, target ? 250 : 0)
     }).catch(() => {})
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
   }, [onboarded])
   const refreshEngines = () => {
     Api.Defaults().then(setDefaults).catch(() => {})
