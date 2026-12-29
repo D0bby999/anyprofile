@@ -122,9 +122,9 @@ export function WelcomePage({ sites, fileVaultOn, lang, onLanguage, onDone }: Pr
 
   return (
     <main className="welcome">
-      <header className="welcome-top drag">
+      <header className="welcome-top drag" data-tauri-drag-region="deep">
         <span className="row"><LogoMark /><b>{t.appName}</b></span>
-        <div className="seg nodrag" role="group" aria-label={t.settings.languageTitle}>
+        <div className="seg nodrag" data-tauri-drag-region="false" role="group" aria-label={t.settings.languageTitle}>
           <button type="button" aria-pressed={lang === 'en'} onClick={() => onLanguage('en')}>{t.settings.languageEn}</button>
           <button type="button" aria-pressed={lang === 'vi'} onClick={() => onLanguage('vi')}>{t.settings.languageVi}</button>
         </div>

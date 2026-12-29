@@ -3,8 +3,8 @@
 
 .app { height: 100%; display: flex; background: var(--bg); overflow: hidden; }
 
-.drag { --wails-draggable: drag; }
-.nodrag { --wails-draggable: no-drag; }
+.drag { -webkit-user-select: none; user-select: none; }
+.nodrag { -webkit-user-select: auto; user-select: auto; }
 
 .sidebar {
   flex: 0 0 var(--sidebar-w); width: var(--sidebar-w);
@@ -12,7 +12,7 @@
   padding: var(--titlebar-h) 12px 12px;
   background: var(--surface); border-right: 1px solid var(--line);
 }
-.brandrow { display: flex; align-items: center; gap: 9px; padding: 6px 6px 14px; flex-shrink: 0; }
+.brandrow { display: flex; align-items: center; gap: 9px; height: 40px; padding: 0 6px; margin-bottom: 10px; flex-shrink: 0; }
 .mark { width: 24px; height: 24px; flex: 0 0 auto; }
 .brandrow b { font-size: 15px; font-weight: 700; letter-spacing: -0.02em; }
 .brand-tier {
@@ -109,7 +109,8 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 @media (prefers-reduced-motion: reduce) { .palette { animation: none; } }
 
 .welcome { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-y: auto; background: var(--bg); }
-.welcome-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 18px 24px 0 84px; min-height: 52px; }
+.welcome-top { position: sticky; top: 0; z-index: 5; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 20px 0 86px; height: 44px; min-height: 44px; background: var(--bg); }
+html.win .welcome-top { height: 52px; min-height: 52px; padding: 0 24px; }
 .welcome-col { width: 100%; max-width: 600px; margin: 0 auto; padding: 32px 24px 40px; display: flex; flex-direction: column; gap: 14px; }
 .welcome-col h1 { font-size: var(--t-lg); font-weight: 700; letter-spacing: -0.03em; text-wrap: balance; }
 .welcome-sub { margin: -8px 0 10px; color: var(--muted); }
@@ -169,7 +170,7 @@ kbd { display: inline-flex; align-items: center; min-width: 22px; height: 20px; 
 .radio:has(input:disabled) input { cursor: default; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.pagehead { display: flex; align-items: center; flex-wrap: nowrap; gap: 8px 12px; height: 64px; min-height: 64px; padding: 12px 24px 4px; flex: 0 0 auto; overflow: hidden; }
+.pagehead { display: flex; align-items: center; flex-wrap: nowrap; gap: 8px 12px; height: calc(var(--titlebar-h) + 40px); min-height: calc(var(--titlebar-h) + 40px); padding: var(--titlebar-h) 24px 0; flex: 0 0 auto; overflow: hidden; }
 .pagehead h1 { font-size: var(--t-lg); font-weight: 700; letter-spacing: -0.035em; white-space: nowrap; flex-shrink: 0; }
 .pagehead .sub { color: var(--faint); font-size: var(--t-sm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
 .pagehead > :not(.sub):not(.spacer) { flex-shrink: 0; }

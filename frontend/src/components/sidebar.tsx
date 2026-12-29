@@ -70,7 +70,7 @@ export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCoun
   const newLabel = page === 'mobile' ? t.nav.newMobile : page === 'apk' ? t.nav.newApk : t.nav.newWeb
 
   return (
-    <aside className="sidebar drag">
+    <aside className="sidebar drag" data-tauri-drag-region="deep">
       <div className="brandrow">
         <LogoMark />
         <b>{t.appName}</b>
@@ -105,7 +105,7 @@ export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCoun
         </div>
 
         {(usedSites.length > 0 || tags.length > 0) && (
-          <div className="navscroll">
+          <div className="navscroll" data-tauri-drag-region="false">
             {usedSites.length > 0 && (
               <>
                 <button type="button" className="navsection navtoggle nodrag" aria-expanded={sitesOpen} onClick={toggleSites}>
