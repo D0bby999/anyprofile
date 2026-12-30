@@ -349,7 +349,7 @@ describe('ApkPage', () => {
     await waitFor(() => expect(mockApi.SetMobileFocusAudio).toHaveBeenCalledWith(true))
   })
 
-  it('keeps multi-accounts inside the APK tab, counts main + multi transparently, shows running windows, and edits account proxy', async () => {
+  async function openMultiAccountDrawer() {
     const onOpenMobile = vi.fn()
     mockApi.ListProxies.mockResolvedValue([
       { id: 'px1', label: 'US Exit', country: 'US', exitIp: '1.2.3.4', scheme: 'socks5', host: '1.2.3.4', port: 1080, usedBy: [], assignable: true, rotating: false },
@@ -400,9 +400,12 @@ describe('ApkPage', () => {
       expect(mockApi.CloneAPKToMobile).toHaveBeenCalledWith('com.farm.game', 'Farm Game', 3, true, 'clean', true)
     })
     expect(onOpenMobile).not.toHaveBeenCalled()
-    // 1 main (APK Host) + 2 multi-accounts = 3 total accounts, 1 running.
     expect(await screen.findByText(t.apk.multiAccRunningBadge(1, 3))).toBeTruthy()
-    const drawer = screen.getByRole('complementary', { name: t.apk.settingsTitle('Farm Game') })
+    return screen.getByRole('complementary', { name: t.apk.settingsTitle('Farm Game') })
+  }
+
+  it('counts main and extra accounts, shows running windows and blocks removal of a running APK', async () => {
+    const drawer = await openMultiAccountDrawer()
     expect(within(drawer).getByText(t.apk.mainAccount)).toBeTruthy()
     expect(within(drawer).getByText('Farm #1')).toBeTruthy()
     expect(within(drawer).getByText('Farm #2')).toBeTruthy()
@@ -419,8 +422,10 @@ describe('ApkPage', () => {
     // Removing the base APK while Farm #2 is still running is blocked.
     fireEvent.click(screen.getByRole('button', { name: `${t.apk.remove} Farm Game` }))
     expect(mockApi.TrashAPK).not.toHaveBeenCalled()
+  })
 
-    // Open individual account settings in the drawer and assign a proxy.
+  it('edits the individual APK account proxy and returns to the app drawer', async () => {
+    const drawer = await openMultiAccountDrawer()
     fireEvent.click(within(drawer).getByRole('button', { name: `${t.apk.editAccount} Farm #1` }))
     const accDrawer = await screen.findByRole('complementary', { name: t.apk.settingsTitle('Farm #1') })
     fireEvent.change(within(accDrawer).getByLabelText(t.create.proxy), { target: { value: 'px1' } })
@@ -430,7 +435,11 @@ describe('ApkPage', () => {
     })
     fireEvent.click(within(accDrawer).getByRole('button', { name: t.apk.backToApp }))
 
-    const appDrawer = await screen.findByRole('complementary', { name: t.apk.settingsTitle('Farm Game') })
+    expect(await screen.findByRole('complementary', { name: t.apk.settingsTitle('Farm Game') })).toBeTruthy()
+  })
+
+  it('starts, stops and trashes accounts without permanently deleting them', async () => {
+    const appDrawer = await openMultiAccountDrawer()
     fireEvent.click(within(appDrawer).getByRole('button', { name: `${t.apk.open} Farm #1` }))
     await waitFor(() => expect(mockApi.StartMobileDevice).toHaveBeenCalledWith('acc-1'))
 
