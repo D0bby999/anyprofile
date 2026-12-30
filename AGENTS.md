@@ -1,5 +1,11 @@
 # AnyProfile Agent & Architecture Guide
 
+## Mandatory release gate
+
+- Before creating or pushing a release tag, publishing binaries or deploying an update, follow [the release checklist](docs/release-checklist.md) on the exact integrated commit. Stop on any failure, skip, missing evidence or pending job. Never reuse results from another commit or bypass checks. Report the blocker instead.
+
+## Architecture
+
 - Stack: Rust 2024 Workspace (`crates/storage-core`, `crates/native-bridge`, `crates/browser-engine`, `crates/browser-agent`, `crates/mobile-engine`, `crates/core-service`, `crates/api-server`, `crates/cli`, `crates/prop-seal`, `apps/desktop/src-tauri`) + Tauri v2 + React 19 / Vite 7 (`frontend/`).
 - Legacy Go + Wails v2 source is preserved intact on git branch `legacy-wails-v2`.
 - Keep `tools/anyprofile-view/main.swift` (macOS AppKit + Metal viewport), `tools/anyprofile-view-win` (Windows Rust viewport), `tools/fury-config` (Rust), and `pro/anyvmm` (Rust VMM) intact.
