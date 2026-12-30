@@ -2898,10 +2898,14 @@ impl CoreService {
         } else {
             "linux"
         };
-        let Ok(out) = std::process::Command::new(&bin)
-            .args(["personas", "--os", os_arg])
-            .output()
-        else {
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(["personas", "--os", os_arg]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let Ok(out) = cmd.output() else {
             return Vec::new();
         };
         if !out.status.success() {

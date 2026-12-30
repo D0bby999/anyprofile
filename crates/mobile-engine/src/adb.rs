@@ -27,6 +27,17 @@ pub struct Adb {
     pub serial: String,
 }
 
+fn adb_cmd(bin: &Path) -> Command {
+    let mut cmd = Command::new(bin);
+    // Kill child on timeout/drop so wedged adb commands never leak zombie processes.
+    cmd.kill_on_drop(true);
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd
+}
+
 impl Adb {
     pub fn new(bin: impl Into<PathBuf>, serial: impl Into<String>) -> Self {
         Self {
@@ -47,7 +58,7 @@ impl Adb {
         }
         full.extend_from_slice(args);
 
-        let child = Command::new(&self.bin)
+        let child = adb_cmd(&self.bin)
             .args(&full)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -73,22 +84,22 @@ impl Adb {
     }
 
     pub async fn connect(&self) -> Result<(), String> {
-        let _ = Command::new(&self.bin)
-            .args(["connect", &self.serial])
+        let mut cmd = adb_cmd(&self.bin);
+        cmd.args(["connect", &self.serial])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+            .stderr(Stdio::null());
+        let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
         Ok(())
     }
 
     pub async fn disconnect(&self) {
-        let _ = Command::new(&self.bin)
-            .args(["disconnect", &self.serial])
+        let mut cmd = adb_cmd(&self.bin);
+        cmd.args(["disconnect", &self.serial])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+            .stderr(Stdio::null());
+        let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
     }
 
     pub async fn shell(&self, cmd: &str, timeout: Duration) -> Result<String, String> {
@@ -214,10 +225,11 @@ impl Adb {
     }
 
     pub async fn list_usb_devices(bin: &Path) -> Result<Vec<String>, String> {
-        let out = Command::new(bin)
-            .arg("devices")
-            .output()
+        let mut cmd = adb_cmd(bin);
+        cmd.arg("devices").stdin(Stdio::null());
+        let out = tokio::time::timeout(Duration::from_secs(5), cmd.output())
             .await
+            .map_err(|_| "adb devices: timeout".to_string())?
             .map_err(|e| e.to_string())?;
         let text = String::from_utf8_lossy(&out.stdout);
         let mut serials = Vec::new();
@@ -448,5 +460,32 @@ mod tests {
         assert_eq!(ex.obbs[0].package, "com.example.game");
         assert_eq!(ex.obbs[0].file_name, "main.1.com.example.game.obb");
         let _ = fs::remove_dir_all(&ex.tmp_dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_kills_child_process_on_timeout() {
+        let td = tempfile::tempdir().unwrap();
+        let pid_file = td.path().join("child.pid");
+        let script = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+        let adb = Adb::new("/bin/sh", "");
+        let err = adb
+            .run(&["-c", &script], Duration::from_millis(120))
+            .await
+            .unwrap_err();
+        assert!(err.contains("timeout"), "unexpected err: {err}");
+        // Give the kernel a moment to reap the SIGKILLed child.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let pid: i32 = fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(!alive, "timed-out child process {pid} leaked");
     }
 }
