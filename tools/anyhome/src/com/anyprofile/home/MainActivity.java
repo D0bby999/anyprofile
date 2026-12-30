@@ -10,6 +10,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -24,6 +25,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.Settings;
 import android.text.TextUtils;
@@ -39,6 +41,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -82,6 +85,13 @@ public class MainActivity extends Activity {
     private AppGridAdapter gridAdapter;
     private Handler mainHandler;
     private ExecutorService ioExecutor;
+    private String lastLaunchPkg;
+    private CharSequence lastLaunchLabel;
+    private long lastLaunchAtMs;
+    private String bouncePkg;
+    private int bounceCount;
+    private long lastBounceAtMs;
+    private long lastRecoveryAtMs;
 
     private final Runnable reloadRunnable = this::reloadApps;
 
@@ -173,6 +183,33 @@ public class MainActivity extends Activity {
         if (launcherApps != null) {
             launcherApps.registerCallback(appsCallback, mainHandler);
             reloadApps();
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (lastLaunchPkg != null) {
+            String pkg = lastLaunchPkg;
+            CharSequence label = lastLaunchLabel != null ? lastLaunchLabel : pkg;
+            long elapsed = SystemClock.elapsedRealtime() - lastLaunchAtMs;
+            lastLaunchPkg = null;
+            lastLaunchLabel = null;
+            // Immediate return to Home (<2.5s) indicates an interrupted update/split-install bounce.
+            if (elapsed >= 0 && elapsed < 2500L) {
+                long now = SystemClock.elapsedRealtime();
+                if (pkg.equals(bouncePkg) && now - lastBounceAtMs < 15000L) {
+                    bounceCount++;
+                } else {
+                    bouncePkg = pkg;
+                    bounceCount = 1;
+                }
+                lastBounceAtMs = now;
+                handleLaunchBounce(pkg, label, bounceCount);
+            } else {
+                bouncePkg = null;
+                bounceCount = 0;
+            }
         }
     }
 
@@ -386,10 +423,137 @@ public class MainActivity extends Activity {
                 loc[0], loc[1],
                 loc[0] + sourceView.getWidth(),
                 loc[1] + sourceView.getHeight());
+        lastLaunchPkg = entry.packageName;
+        lastLaunchLabel = entry.label;
+        lastLaunchAtMs = SystemClock.elapsedRealtime();
         try {
             launcherApps.startMainActivity(entry.componentName, entry.user, bounds, null);
-        } catch (ActivityNotFoundException | SecurityException ignored) {
+        } catch (ActivityNotFoundException | SecurityException e) {
+            if (!launchByPackageIntent(entry.packageName)) {
+                lastLaunchPkg = null;
+                lastLaunchLabel = null;
+                scheduleReload();
+                showToast(entry.label + " is updating or unavailable");
+            }
         }
+    }
+
+    private boolean launchByPackageIntent(String packageName) {
+        try {
+            Intent intent = getPackageManager().getLaunchIntentForPackage(packageName);
+            if (intent == null) {
+                return false;
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(intent);
+            return true;
+        } catch (ActivityNotFoundException | SecurityException ignored) {
+            return false;
+        }
+    }
+
+    private void handleLaunchBounce(String pkg, CharSequence label, int count) {
+        if (ioExecutor.isShutdown() || !isSafePackageName(pkg)) {
+            return;
+        }
+        ioExecutor.execute(() -> {
+            boolean activeDownload = hasActiveInstallSession(pkg);
+            if (activeDownload) {
+                scheduleReload();
+                mainHandler.post(() -> showToast("Updating " + label + "... please wait"));
+                return;
+            }
+            boolean cleaned = abandonStuckSessionsForPackage(pkg);
+            if (cleaned) {
+                scheduleReload();
+            }
+            long now = SystemClock.elapsedRealtime();
+            if ((cleaned || count >= 2) && now - lastRecoveryAtMs > 15000L) {
+                lastRecoveryAtMs = now;
+                forceStopPackage(pkg);
+                scheduleReload();
+                mainHandler.postDelayed(() -> {
+                    if (isDestroyed() || isFinishing()) {
+                        return;
+                    }
+                    // Do not set lastLaunchPkg here so a single recovery never loops.
+                    if (!launchByPackageIntent(pkg)) {
+                        showToast("Cannot open " + label);
+                    }
+                }, 350L);
+            } else if (count == 1) {
+                scheduleReload();
+            }
+        });
+    }
+
+    private boolean hasActiveInstallSession(String pkg) {
+        try {
+            PackageInstaller pi = getPackageManager().getPackageInstaller();
+            for (PackageInstaller.SessionInfo info : pi.getAllSessions()) {
+                if (pkg.equals(info.getAppPackageName()) && info.isActive() && !info.isSealed()) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private boolean abandonStuckSessionsForPackage(String pkg) {
+        // Clear sealed-but-uncommitted sessions (e.g. wedged Play Store split installs) for this package.
+        String cmd = "dumpsys package | awk -v pkg='" + pkg + "' '"
+                + "/^Active install sessions:/{in_act=1; next} "
+                + "/^Finalized install sessions:/{in_act=0} "
+                + "in_act && /Session [0-9]+:/{if (sid && mpkg==pkg && uncomm && sealed) print sid; sid=$2; sub(\":\",\"\",sid); mpkg=\"\"; uncomm=0; sealed=0} "
+                + "in_act && /appPackageName=/{for(i=1;i<=NF;i++) if($i~/^appPackageName=/){mpkg=substr($i,16)}} "
+                + "in_act && /mCommitted=false/{uncomm=1} "
+                + "in_act && /mSealed=true/{sealed=1} "
+                + "END{if (sid && mpkg==pkg && uncomm && sealed) print sid}' | "
+                + "while read -r id; do [ -n \"$id\" ] && pm install-abandon \"$id\" >/dev/null 2>&1 && echo \"$id\"; done";
+        String out = runRootShell(cmd, 3000L);
+        return out != null && !out.trim().isEmpty();
+    }
+
+    private void forceStopPackage(String pkg) {
+        runRootShell("am force-stop " + pkg, 2000L);
+    }
+
+    private String runRootShell(String cmd, long timeoutMs) {
+        try {
+            long secs = Math.max(1L, (timeoutMs + 999L) / 1000L);
+            java.lang.Process p = new ProcessBuilder("su", "0", "timeout", String.valueOf(secs), "sh", "-c", cmd)
+                    .redirectErrorStream(true).start();
+            byte[] buf = p.getInputStream().readAllBytes();
+            if (p.waitFor(timeoutMs + 500L, TimeUnit.MILLISECONDS)) {
+                return new String(buf);
+            }
+            p.destroyForcibly();
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static boolean isSafePackageName(String pkg) {
+        if (pkg == null || pkg.isEmpty() || pkg.length() > 160) {
+            return false;
+        }
+        for (int i = 0; i < pkg.length(); i++) {
+            char c = pkg.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '.' || c == '_';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void showToast(CharSequence msg) {
+        if (isDestroyed() || isFinishing()) {
+            return;
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
 
     private void launchPlayStoreOrSignIn(View sourceView, AppEntry entry) {

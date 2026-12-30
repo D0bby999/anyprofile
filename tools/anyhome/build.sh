@@ -7,7 +7,7 @@ REPO="$(cd "$ROOT/../.." && pwd)"
 SDK="${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}"
 BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -n 1)"
 PLAT="$SDK/platforms/android-31/android.jar"
-OUT="${1:-$REPO/internal/mobile/avo/embed/anyhome.apk}"
+OUT="${1:-$REPO/crates/mobile-engine/embed/anyhome.apk}"
 
 [[ -n "$BT" && -x "$BT/aapt2" && -f "$PLAT" ]] || {
   echo "Android SDK (platforms;android-31 + build-tools) required in $SDK" >&2
