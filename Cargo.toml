@@ -50,7 +50,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 sha1 = "0.10"
 sha2 = "0.10"
-smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp", "socket-dhcpv4"] }
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ethernet", "medium-ip", "proto-ipv4", "proto-dhcpv4", "socket-tcp", "socket-udp", "socket-dhcpv4"] }
 subtle = "2"
 tar = "0.4"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }

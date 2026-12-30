@@ -29,7 +29,7 @@ use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
 use smoltcp::socket::tcp::{self, State as TcpState};
 use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{
-    EthernetAddress, EthernetFrame, EthernetProtocol, HardwareAddress, IpAddress, IpCidr,
+    EthernetFrame, EthernetProtocol, HardwareAddress, IpAddress, IpCidr,
     IpListenEndpoint, IpProtocol, Ipv4Packet, TcpPacket, UdpPacket,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -47,9 +47,9 @@ pub const GATEWAY_MAC: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xdd];
 
 const MTU: usize = 1500;
 const MAX_UDP_DNS_PAYLOAD: usize = MTU - 20 - 8;
-const TCP_BUF: usize = 64 * 1024;
-const MAX_PENDING_FROM_REMOTE: usize = 256 * 1024;
-const MAX_FLOWS: usize = 256;
+const TCP_BUF: usize = 128 * 1024;
+const MAX_PENDING_FROM_REMOTE: usize = 512 * 1024;
+const MAX_FLOWS: usize = 1024;
 
 const DOH_ADDR: &str = "1.1.1.1:443";
 const DOH_HOST: &str = "cloudflare-dns.com";
@@ -202,7 +202,7 @@ impl Device for QueueDevice {
 
     fn capabilities(&self) -> DeviceCapabilities {
         let mut caps = DeviceCapabilities::default();
-        caps.medium = Medium::Ethernet;
+        caps.medium = Medium::Ip;
         caps.max_transmission_unit = MTU;
         caps
     }
@@ -303,13 +303,8 @@ async fn run_guest_link(
         rx: VecDeque::new(),
         tx: VecDeque::new(),
     };
-    let mut cfg = IfaceConfig::new(HardwareAddress::Ethernet(EthernetAddress(GATEWAY_MAC)));
-    cfg.random_seed = 0x51525;
-    let mut iface = Interface::new(cfg, &mut dev, now_smol(epoch));
-    iface.set_any_ip(true);
-    iface.update_ip_addrs(|addrs| {
-        let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(GATEWAY_IP), 24));
-    });
+    let mut iface = new_ip_interface(&mut dev, now_smol(epoch));
+    let mut last_guest_mac = guest_mac;
 
     let mut sockets = SocketSet::new(vec![]);
     let mut flows: HashMap<SocketHandle, ActiveFlow> = HashMap::new();
@@ -343,6 +338,9 @@ async fn run_guest_link(
                 handle_guest_frame(
                     frame,
                     guest_mac,
+                    &mut last_guest_mac,
+                    &mut iface,
+                    now_smol(epoch),
                     &mut dev,
                     &mut sockets,
                     &mut flows,
@@ -414,8 +412,9 @@ async fn run_guest_link(
         }
 
         iface.poll(now_smol(epoch), &mut dev, &mut sockets);
-        while let Some(tx_frame) = dev.tx.pop_front() {
-            if frame_out_tx.send(tx_frame).await.is_err() {
+        while let Some(ip_pkt) = dev.tx.pop_front() {
+            let eth_frame = wrap_ipv4_ethernet(last_guest_mac, &ip_pkt);
+            if frame_out_tx.send(eth_frame).await.is_err() {
                 break;
             }
         }
@@ -426,10 +425,57 @@ async fn run_guest_link(
     }
 }
 
+/// smoltcp runs at Medium::Ip with any_ip + default route so outbound TCP works without
+/// Ethernet ARP/neighbor interference (ARP and DHCP are handled directly on Ethernet frames).
+fn new_ip_interface(dev: &mut QueueDevice, now: SmolInstant) -> Interface {
+    let mut cfg = IfaceConfig::new(HardwareAddress::Ip);
+    cfg.random_seed = 0x51525;
+    let mut iface = Interface::new(cfg, dev, now);
+    iface.update_ip_addrs(|addrs| {
+        let _ = addrs.push(IpCidr::new(IpAddress::Ipv4(GATEWAY_IP), 24));
+    });
+    let _ = iface.routes_mut().add_default_ipv4_route(GATEWAY_IP);
+    iface.set_any_ip(true);
+    iface
+}
+
+fn wrap_ipv4_ethernet(dst_mac: [u8; 6], ip_pkt: &[u8]) -> Vec<u8> {
+    let mut frame = Vec::with_capacity(14 + ip_pkt.len());
+    frame.extend_from_slice(&dst_mac);
+    frame.extend_from_slice(&GATEWAY_MAC);
+    frame.extend_from_slice(&0x0800u16.to_be_bytes());
+    frame.extend_from_slice(ip_pkt);
+    frame
+}
+
+fn build_arp_reply(src_mac: [u8; 6], pkt: &[u8]) -> Option<Vec<u8>> {
+    if pkt.len() < 28 || pkt[0..6] != [0, 1, 8, 0, 6, 4] || pkt[6..8] != [0, 1] {
+        return None;
+    }
+    let sender_ip = Ipv4Addr::new(pkt[14], pkt[15], pkt[16], pkt[17]);
+    let target_ip = Ipv4Addr::new(pkt[24], pkt[25], pkt[26], pkt[27]);
+    if target_ip != GATEWAY_IP || sender_ip == target_ip {
+        return None;
+    }
+    let mut frame = Vec::with_capacity(42);
+    frame.extend_from_slice(&src_mac);
+    frame.extend_from_slice(&GATEWAY_MAC);
+    frame.extend_from_slice(&0x0806u16.to_be_bytes());
+    frame.extend_from_slice(&[0, 1, 8, 0, 6, 4, 0, 2]);
+    frame.extend_from_slice(&GATEWAY_MAC);
+    frame.extend_from_slice(&GATEWAY_IP.octets());
+    frame.extend_from_slice(&pkt[8..14]);
+    frame.extend_from_slice(&sender_ip.octets());
+    Some(frame)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_guest_frame(
     frame: Vec<u8>,
     guest_mac: [u8; 6],
+    last_guest_mac: &mut [u8; 6],
+    iface: &mut Interface,
+    now: SmolInstant,
     dev: &mut QueueDevice,
     sockets: &mut SocketSet<'static>,
     flows: &mut HashMap<SocketHandle, ActiveFlow>,
@@ -441,14 +487,27 @@ fn handle_guest_frame(
     let Ok(eth) = EthernetFrame::new_checked(&frame) else {
         return;
     };
+    let src_mac = eth.src_addr().0;
+    if src_mac != [0; 6] && src_mac != [0xff; 6] {
+        *last_guest_mac = src_mac;
+    }
     match eth.ethertype() {
         EthernetProtocol::Arp => {
-            dev.rx.push_back(frame);
+            if let Some(reply) = build_arp_reply(src_mac, eth.payload()) {
+                let out_tx = frame_out_tx.clone();
+                tokio::spawn(async move {
+                    let _ = out_tx.send(reply).await;
+                });
+            }
         }
         EthernetProtocol::Ipv4 => {
             let Ok(ip) = Ipv4Packet::new_checked(eth.payload()) else {
                 return;
             };
+            let total_len = ip.total_len() as usize;
+            if total_len < 20 || total_len > eth.payload().len() {
+                return;
+            }
             let src = ip.src_addr();
             let dst = ip.dst_addr();
             match ip.next_header() {
@@ -467,7 +526,6 @@ fn handle_guest_frame(
                         if dst == GATEWAY_IP && dport == 53 {
                             let query = udp.payload().to_vec();
                             let src_port = udp.src_port();
-                            let src_mac = eth.src_addr().0;
                             let d = dialer
                                 .read()
                                 .map(|g| g.clone())
@@ -504,84 +562,99 @@ fn handle_guest_frame(
                             dst_port: dport,
                         };
                         let is_gateway_dns = dst == GATEWAY_IP && dport == 53;
-                        if is_syn
-                            && (!is_internal_ip(dst) || is_gateway_dns)
-                            && !flow_keys.contains_key(&key)
-                            && flows.len() < MAX_FLOWS
-                        {
-                            let mut sock = tcp::Socket::new(
-                                tcp::SocketBuffer::new(vec![0u8; TCP_BUF]),
-                                tcp::SocketBuffer::new(vec![0u8; TCP_BUF]),
-                            );
-                            let ep = IpListenEndpoint {
-                                addr: Some(IpAddress::Ipv4(dst)),
-                                port: dport,
-                            };
-                            if sock.listen(ep).is_ok() {
-                                let handle = sockets.add(sock);
-                                let (to_rem_tx, mut to_rem_rx) = mpsc::channel::<Vec<u8>>(64);
-                                let (from_rem_tx, from_rem_rx) = mpsc::channel::<Vec<u8>>(32);
-                                let d = dialer
-                                    .read()
-                                    .map(|g| g.clone())
-                                    .unwrap_or(VnetDialer::Direct);
-                                let wake_cb = Arc::clone(wake);
+                        if is_syn && (!is_internal_ip(dst) || is_gateway_dns) {
+                            if let Some(&old_h) = flow_keys.get(&key) {
+                                let state = sockets.get::<tcp::Socket>(old_h).state();
+                                if !matches!(state, TcpState::Listen | TcpState::SynReceived) {
+                                    if let Some(old_flow) = flows.remove(&old_h) {
+                                        old_flow.abort();
+                                    }
+                                    flow_keys.remove(&key);
+                                    sockets.get_mut::<tcp::Socket>(old_h).abort();
+                                    sockets.remove(old_h);
+                                }
+                            }
+                            if !flow_keys.contains_key(&key) && flows.len() < MAX_FLOWS {
+                                let mut sock = tcp::Socket::new(
+                                    tcp::SocketBuffer::new(vec![0u8; TCP_BUF]),
+                                    tcp::SocketBuffer::new(vec![0u8; TCP_BUF]),
+                                );
+                                sock.set_nagle_enabled(false);
+                                let ep = IpListenEndpoint {
+                                    addr: Some(IpAddress::Ipv4(dst)),
+                                    port: dport,
+                                };
+                                if sock.listen(ep).is_ok() {
+                                    let handle = sockets.add(sock);
+                                    let (to_rem_tx, mut to_rem_rx) = mpsc::channel::<Vec<u8>>(64);
+                                    let (from_rem_tx, from_rem_rx) = mpsc::channel::<Vec<u8>>(32);
+                                    let d = dialer
+                                        .read()
+                                        .map(|g| g.clone())
+                                        .unwrap_or(VnetDialer::Direct);
+                                    let wake_cb = Arc::clone(wake);
 
-                                let task = if is_gateway_dns {
-                                    tokio::spawn(async move {
-                                        serve_tcp_dns_flow(d, to_rem_rx, from_rem_tx, wake_cb)
-                                            .await;
-                                    })
-                                } else {
-                                    let target = format!("{dst}:{dport}");
-                                    tokio::spawn(async move {
-                                        if let Ok(remote) = d.dial(&target).await {
-                                            let (mut r_in, mut r_out) = remote.into_split();
-                                            let w_task = tokio::spawn(async move {
-                                                while let Some(chunk) = to_rem_rx.recv().await {
-                                                    if r_out.write_all(&chunk).await.is_err() {
-                                                        break;
-                                                    }
-                                                }
-                                            });
-                                            let mut buf = [0u8; 8192];
-                                            loop {
-                                                match r_in.read(&mut buf).await {
-                                                    Ok(0) | Err(_) => break,
-                                                    Ok(n) => {
-                                                        if from_rem_tx
-                                                            .send(buf[..n].to_vec())
-                                                            .await
-                                                            .is_err()
-                                                        {
+                                    let task = if is_gateway_dns {
+                                        tokio::spawn(async move {
+                                            serve_tcp_dns_flow(d, to_rem_rx, from_rem_tx, wake_cb)
+                                                .await;
+                                        })
+                                    } else {
+                                        let target = format!("{dst}:{dport}");
+                                        tokio::spawn(async move {
+                                            if let Ok(remote) = d.dial(&target).await {
+                                                let _ = remote.set_nodelay(true);
+                                                let (mut r_in, mut r_out) = remote.into_split();
+                                                let w_task = tokio::spawn(async move {
+                                                    while let Some(chunk) = to_rem_rx.recv().await {
+                                                        if r_out.write_all(&chunk).await.is_err() {
                                                             break;
                                                         }
-                                                        wake_cb.notify_one();
+                                                    }
+                                                });
+                                                let mut buf = [0u8; 8192];
+                                                loop {
+                                                    match r_in.read(&mut buf).await {
+                                                        Ok(0) | Err(_) => break,
+                                                        Ok(n) => {
+                                                            if from_rem_tx
+                                                                .send(buf[..n].to_vec())
+                                                                .await
+                                                                .is_err()
+                                                            {
+                                                                break;
+                                                            }
+                                                            wake_cb.notify_one();
+                                                        }
                                                     }
                                                 }
+                                                w_task.abort();
                                             }
-                                            w_task.abort();
-                                        }
-                                        drop(from_rem_tx);
-                                        wake_cb.notify_one();
-                                    })
-                                };
+                                            drop(from_rem_tx);
+                                            wake_cb.notify_one();
+                                        })
+                                    };
 
-                                flow_keys.insert(key, handle);
-                                flows.insert(
-                                    handle,
-                                    ActiveFlow {
-                                        key,
-                                        to_remote: to_rem_tx,
-                                        from_remote: from_rem_rx,
-                                        pending_from_remote: VecDeque::new(),
-                                        remote_closed: false,
-                                        task,
-                                    },
-                                );
+                                    flow_keys.insert(key, handle);
+                                    flows.insert(
+                                        handle,
+                                        ActiveFlow {
+                                            key,
+                                            to_remote: to_rem_tx,
+                                            from_remote: from_rem_rx,
+                                            pending_from_remote: VecDeque::new(),
+                                            remote_closed: false,
+                                            task,
+                                        },
+                                    );
+                                    // Poll immediately so this listening socket binds the SYN before another SYN to the same dst arrives.
+                                    dev.rx.push_back(eth.payload()[..total_len].to_vec());
+                                    iface.poll(now, dev, sockets);
+                                    return;
+                                }
                             }
                         }
-                        dev.rx.push_back(frame);
+                        dev.rx.push_back(eth.payload()[..total_len].to_vec());
                     }
                 }
                 _ => {}
@@ -931,5 +1004,91 @@ mod vnet_unit_tests {
     fn decodes_chunked_doh_body() {
         let raw = b"4\r\nABCD\r\n2\r\nEF\r\n0\r\n\r\n";
         assert_eq!(decode_chunked_http(raw).unwrap(), b"ABCDEF");
+    }
+
+    #[test]
+    fn arp_answers_gateway_only_never_guest_ip() {
+        let guest_mac = [0x52, 0x54, 0x00, 0xaa, 0xbb, 0xcc];
+        let mk_arp = |sender: Ipv4Addr, target: Ipv4Addr| {
+            let mut p = vec![0, 1, 8, 0, 6, 4, 0, 1];
+            p.extend_from_slice(&guest_mac);
+            p.extend_from_slice(&sender.octets());
+            p.extend_from_slice(&[0; 6]);
+            p.extend_from_slice(&target.octets());
+            p
+        };
+        let gw_reply = build_arp_reply(guest_mac, &mk_arp(GUEST_IP, GATEWAY_IP));
+        assert!(gw_reply.is_some(), "must answer ARP for gateway");
+        let self_reply = build_arp_reply(guest_mac, &mk_arp(Ipv4Addr::UNSPECIFIED, GUEST_IP));
+        assert!(self_reply.is_none(), "must never answer ARP for guest IP");
+    }
+
+    #[test]
+    fn tcp_syn_to_public_ip_produces_synack_via_ip_medium() {
+        use smoltcp::wire::{Ipv4Repr, TcpRepr};
+
+        let mut dev = QueueDevice {
+            rx: VecDeque::new(),
+            tx: VecDeque::new(),
+        };
+        let now = SmolInstant::from_millis(100);
+        let mut iface = new_ip_interface(&mut dev, now);
+        let mut sockets = SocketSet::new(vec![]);
+
+        let dst_ip = Ipv4Addr::new(93, 184, 216, 34);
+        let mut sock = tcp::Socket::new(
+            tcp::SocketBuffer::new(vec![0u8; TCP_BUF]),
+            tcp::SocketBuffer::new(vec![0u8; TCP_BUF]),
+        );
+        sock.set_nagle_enabled(false);
+        sock.listen(IpListenEndpoint {
+            addr: Some(IpAddress::Ipv4(dst_ip)),
+            port: 443,
+        })
+        .unwrap();
+        let h = sockets.add(sock);
+
+        let tcp_repr = TcpRepr {
+            src_port: 45123,
+            dst_port: 443,
+            control: smoltcp::wire::TcpControl::Syn,
+            seq_number: smoltcp::wire::TcpSeqNumber(1000),
+            ack_number: None,
+            window_len: 65535,
+            window_scale: None,
+            max_seg_size: Some(1460),
+            sack_permitted: false,
+            sack_ranges: [None, None, None],
+            timestamp: None,
+            payload: &[],
+        };
+        let ip_repr = Ipv4Repr {
+            src_addr: GUEST_IP,
+            dst_addr: dst_ip,
+            next_header: IpProtocol::Tcp,
+            payload_len: tcp_repr.buffer_len(),
+            hop_limit: 64,
+        };
+        let mut ip_buf = vec![0u8; ip_repr.buffer_len() + tcp_repr.buffer_len()];
+        let mut ip_pkt = Ipv4Packet::new_unchecked(&mut ip_buf);
+        ip_repr.emit(&mut ip_pkt, &smoltcp::phy::ChecksumCapabilities::default());
+        let mut tcp_pkt = TcpPacket::new_unchecked(ip_pkt.payload_mut());
+        tcp_repr.emit(
+            &mut tcp_pkt,
+            &IpAddress::Ipv4(GUEST_IP),
+            &IpAddress::Ipv4(dst_ip),
+            &smoltcp::phy::ChecksumCapabilities::default(),
+        );
+
+        dev.rx.push_back(ip_buf);
+        iface.poll(now, &mut dev, &mut sockets);
+
+        assert_eq!(sockets.get::<tcp::Socket>(h).state(), TcpState::SynReceived);
+        let reply = dev.tx.pop_front().expect("smoltcp must emit SYN-ACK packet");
+        let rep_ip = Ipv4Packet::new_checked(&reply).unwrap();
+        assert_eq!(rep_ip.src_addr(), dst_ip);
+        assert_eq!(rep_ip.dst_addr(), GUEST_IP);
+        let rep_tcp = TcpPacket::new_checked(rep_ip.payload()).unwrap();
+        assert!(rep_tcp.syn() && rep_tcp.ack(), "reply must be SYN-ACK");
     }
 }
