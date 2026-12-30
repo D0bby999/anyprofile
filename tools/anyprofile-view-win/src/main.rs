@@ -49,8 +49,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
     GetClientRect, GetMessageW, GetWindowLongPtrW, LoadCursorW, PostMessageW, PostQuitMessage,
     RegisterClassExW, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, IDC_ARROW, MSG,
-    SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WM_APP, WM_CHAR,
+    TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HWND_TOPMOST,
+    IDC_ARROW, MSG, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE,
+    SW_SHOW, WM_APP, WM_CHAR,
     WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFOCUS, WM_SIZE, WM_SIZING,
     WM_SYSKEYDOWN, WM_SYSKEYUP, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT,
@@ -166,7 +167,12 @@ impl ShmRing {
                     } else {
                         let sp = std::slice::from_raw_parts(srow, row_bytes);
                         let dp = std::slice::from_raw_parts_mut(drow, row_bytes);
-                        for (s, d) in sp.chunks_exact(4).zip(dp.chunks_exact_mut(4)) {
+                        for (s, d) in sp
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .zip(dp.as_chunks_mut::<4>().0.iter_mut())
+                        {
                             d[0] = s[2];
                             d[1] = s[1];
                             d[2] = s[0];
@@ -825,20 +831,37 @@ fn main() {
     let mut ctrl_sock = String::new();
     let mut view_sock = None;
     let mut title = String::from("AnyProfile");
+    let (mut init_x, mut init_y): (Option<i32>, Option<i32>) = (None, None);
     let (mut init_w, mut init_h) = (420u32, 840u32);
+    let mut on_top = false;
+    let mut muted = false;
+    let mut keep_running = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => ctrl_sock = args.next().unwrap_or_default(),
             "--view-sock" => view_sock = args.next(),
             "--title" => title = args.next().unwrap_or(title),
-            "--width" => init_w = args.next().and_then(|v| v.parse().ok()).unwrap_or(init_w),
-            "--height" => init_h = args.next().and_then(|v| v.parse().ok()).unwrap_or(init_h),
+            "--x" => init_x = args.next().and_then(|v| v.parse().ok()),
+            "--y" => init_y = args.next().and_then(|v| v.parse().ok()),
+            "--w" | "--width" => {
+                init_w = args.next().and_then(|v| v.parse().ok()).unwrap_or(init_w)
+            }
+            "--h" | "--height" => {
+                init_h = args.next().and_then(|v| v.parse().ok()).unwrap_or(init_h)
+            }
+            "--on-top" => on_top = true,
+            "--muted" => muted = true,
+            "--keep-running" => keep_running = true,
+            // Consume value-taking flags passed by avo.rs that Windows view does not use yet.
+            "--bounds-file" | "--adb-bin" | "--adb-serial" | "--owner-pid" => {
+                let _ = args.next();
+            }
             _ => {}
         }
     }
     if ctrl_sock.is_empty() {
-        eprintln!("usage: anyprofile-view-win --control <control.sock> [--view-sock <view.sock>] [--title <str>] [--width <n>] [--height <n>]");
+        eprintln!("usage: anyprofile-view-win --control <control.sock> [--view-sock <view.sock>] [--title <str>] [--x <n> --y <n>] [--w <n> --h <n>]");
         std::process::exit(2);
     }
 
@@ -861,16 +884,43 @@ fn main() {
             hIconSm: null_mut(),
         };
         RegisterClassExW(&wc);
-        let mut wr = RECT { left: 0, top: 0, right: init_w as i32, bottom: init_h as i32 };
+        let mut wr = RECT {
+            left: 0,
+            top: 0,
+            right: init_w.max(200) as i32,
+            bottom: init_h.max(180) as i32,
+        };
         AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
+        let wx = init_x.map(|x| x + wr.left).unwrap_or(CW_USEDEFAULT);
+        let wy = init_y.map(|y| y + wr.top).unwrap_or(CW_USEDEFAULT);
         let wtitle = wide(&title);
         let hwnd = CreateWindowExW(
-            0, cls.as_ptr(), wtitle.as_ptr(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            CW_USEDEFAULT, CW_USEDEFAULT, wr.right - wr.left, wr.bottom - wr.top,
-            null_mut(), null_mut(), hinst, null_mut(),
+            0,
+            cls.as_ptr(),
+            wtitle.as_ptr(),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            wx,
+            wy,
+            wr.right - wr.left,
+            wr.bottom - wr.top,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null_mut(),
         );
         if hwnd.is_null() {
             std::process::exit(1);
+        }
+        if on_top {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
         }
         let renderer = D3dRenderer::new(hwnd, init_w, init_h).expect("D3D11 init failed");
         let queues = Arc::new(SharedQueues {
@@ -884,7 +934,7 @@ fn main() {
             base_title: title,
             badge: String::new(),
             sync_tag: String::new(),
-            muted: false,
+            muted,
             renderer,
             shm: None,
             last_seq: 0,
@@ -897,7 +947,7 @@ fn main() {
             fps_fg: 0,
             fps_bg: 15,
             fps_hidden: 1,
-            keep_running: false,
+            keep_running,
             ctrl: Arc::new(CtrlWriter::new(ctrl_sock.clone())),
             queues: queues.clone(),
         }));
