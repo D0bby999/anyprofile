@@ -12,6 +12,8 @@ use sha2::{Digest, Sha256};
 use tokio::process::Command;
 use zip::ZipArchive;
 
+pub const BOOT_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 600 } else { 90 });
+
 pub const AURORA_PKG: &str = "com.aurora.store";
 pub const AURORA_FILE: &str = "aurora-store-4.8.4.apk";
 pub const AURORA_URL: &str = "https://f-droid.org/repo/com.aurora.store_76.apk";

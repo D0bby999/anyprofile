@@ -1520,7 +1520,7 @@ impl CoreService {
             && let Some(adb) = self.avo.adb_for(id)
         {
             tokio::spawn(async move {
-                if adb.wait_boot(Duration::from_secs(90)).await.is_ok() {
+                if adb.wait_boot(mobile_engine::adb::BOOT_TIMEOUT).await.is_ok() {
                     if needs_reset {
                         let _ = adb
                             .shell(

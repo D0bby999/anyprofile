@@ -131,7 +131,7 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
                 )
                 .await?;
             let adb = svc.avo.adb_for(&device.id).ok_or("no adb")?;
-            if let Err(err) = adb.wait_boot(Duration::from_secs(90)).await {
+            if let Err(err) = adb.wait_boot(mobile_engine::adb::BOOT_TIMEOUT).await {
                 let status = adb
                     .shell(
                         "getprop sys.boot_completed; getprop init.svc.bootanim",
@@ -165,6 +165,21 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
             return Err("invalid snapshot".into());
         }
         println!("QA snapshot_ms={}", tick.elapsed().as_millis());
+        let tick = Instant::now();
+        let launches = join_all(ids.iter().map(|id| async move {
+            let adb = svc.avo.adb_for(id).ok_or("no adb")?;
+            let status = adb
+                .shell("am start -W -a android.settings.SETTINGS", Duration::from_secs(30))
+                .await?;
+            if !status.lines().any(|line| line.trim() == "Status: ok") {
+                return Err(format!("Settings launch failed on {id}"));
+            }
+            Ok(tick.elapsed().as_millis())
+        }))
+        .await
+        .into_iter()
+        .collect::<Result<Vec<_>, String>>()?;
+        println!("QA settings_ms={launches:?}");
         Ok(())
     }
     .await;

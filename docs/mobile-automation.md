@@ -17,7 +17,7 @@ QEMU LineageOS + proxy riêng
 
 Mở **Mobile → Mobile Studio** khi có máy đang chạy. Bấm vào một máy để điều khiển và đóng viewer để quay về lưới. Studio chỉ yêu cầu ảnh cho thẻ đang thấy, tối đa hai ảnh cùng lúc. Backend vẫn chụp PNG qua ADB nhưng không gửi lại ảnh không đổi cho giao diện. Không lưu ảnh ra đĩa.
 
-Khi mở hàng loạt, tối đa hai VM được khởi động đồng thời trong một tiến trình, hoặc một khi không đọc được RAM. Dành 768 MiB cho host, tính tối đa 1.024 MiB cho mỗi lượt boot; đây là ước lượng tải khởi động, không phải giới hạn RAM của VM. Sau 120 giây chờ, yêu cầu báo lỗi thay vì cố mở thêm máy.
+Khi mở hàng loạt, tối đa hai VM được khởi động đồng thời trong một tiến trình, hoặc một khi không đọc được RAM. Dành 768 MiB cho host, tính tối đa 1.024 MiB cho mỗi lượt boot; đây là ước lượng tải khởi động, không phải giới hạn RAM của VM. Các yêu cầu xếp hàng theo thứ tự đến. Khi tới lượt, yêu cầu chờ tối đa 120 giây để đủ RAM, cộng thêm thời hạn boot nếu đang có VM khởi động. Windows chờ tối đa 600 giây cho `sys.boot_completed` và 60 giây cho `uiautomator dump`; các nền tảng khác lần lượt là 90 và 15 giây. Khi Android sẵn sàng, ứng dụng tiếp tục ngay.
 
 Để chạy skill đã lưu bằng MCP `hivemind_run_skill`, ví dụ:
 

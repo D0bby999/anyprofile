@@ -32,14 +32,15 @@ impl Reader {
         let cmd = format!(
             "umask 077; trap 'rm -f {file}' EXIT; uiautomator dump {file} >/dev/null && cat {file}"
         );
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        let budget = Duration::from_secs(if cfg!(windows) { 60 } else { 15 });
+        let deadline = tokio::time::Instant::now() + budget;
         for attempt in 0..3 {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match adb.shell(&cmd, remaining).await {
                 Err(error)
                     if error.contains("null root node returned by UiTestAutomationBridge")
                         && attempt < 2
-                        && remaining > Duration::from_secs(1) =>
+                        && deadline > tokio::time::Instant::now() + Duration::from_secs(1) =>
                 {
                     tokio::time::sleep(Duration::from_millis(300)).await;
                 }

@@ -16,6 +16,15 @@ static BOOTS: Mutex<Budget> = Mutex::new(Budget {
 });
 
 impl Budget {
+    fn wait_limit(&self) -> Duration {
+        let memory_wait = Duration::from_secs(120);
+        if self.active == 0 {
+            memory_wait
+        } else {
+            crate::adb::BOOT_TIMEOUT + memory_wait
+        }
+    }
+
     fn reserve(&mut self, charge: u64, available: Option<u64>) -> bool {
         let enough = match available {
             Some(mib) => mib >= 768 + self.reserved + charge,
@@ -47,7 +56,10 @@ pub(crate) async fn acquire(ram_mb: i32) -> Result<BootPermit, String> {
     } else {
         1024
     };
-    tokio::time::timeout(Duration::from_secs(120), async {
+    static QUEUE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _turn = QUEUE.lock().await;
+    let limit = BOOTS.lock().unwrap().wait_limit();
+    tokio::time::timeout(limit, async {
         loop {
             let available = sys::host_memory()
                 .ok()
@@ -66,6 +78,14 @@ pub(crate) async fn acquire(ram_mb: i32) -> Result<BootPermit, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_allows_an_active_boot_to_finish_before_memory_timeout() {
+        let mut budget = Budget::default();
+        assert_eq!(budget.wait_limit(), Duration::from_secs(120));
+        assert!(budget.reserve(1024, None));
+        assert!(budget.wait_limit() > crate::adb::BOOT_TIMEOUT);
+    }
 
     #[test]
     fn reserves_host_headroom_and_limits_overlap() {

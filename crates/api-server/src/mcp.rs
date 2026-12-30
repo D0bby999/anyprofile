@@ -274,9 +274,10 @@ fn tool_timeout(name: &str, args: &Value) -> Duration {
             Duration::from_secs(secs + 10)
         }
         "hivemind_run_skill" if args.get("devices").is_some() => Duration::from_secs(300),
-        "open_device" | "open_apk" | "open_apk_account" | "download_media" => {
-            Duration::from_secs(300)
+        "open_device" | "open_apk" | "open_apk_account" => {
+            mobile_engine::adb::BOOT_TIMEOUT + Duration::from_secs(210)
         }
+        "download_media" => Duration::from_secs(300),
         _ => Duration::from_secs(90),
     }
 }
@@ -1614,7 +1615,10 @@ mod tests {
             tool_timeout("request_human", &json!({"timeout_seconds": 300})),
             Duration::from_secs(310)
         );
-        assert_eq!(tool_timeout("open_device", &json!({})), Duration::from_secs(300));
+        for name in ["open_device", "open_apk", "open_apk_account"] {
+            assert!(tool_timeout(name, &json!({})) > mobile_engine::adb::BOOT_TIMEOUT);
+        }
+        assert_eq!(tool_timeout("download_media", &json!({})), Duration::from_secs(300));
         assert_eq!(tool_timeout("list_profiles", &json!({})), Duration::from_secs(90));
         assert_eq!(u32_arg_default(&json!({}), "duration_ms", 800, 1, 60_000), 800);
         assert_eq!(u32_arg_default(&json!({}), "duration_ms", 300, 1, 60_000), 300);

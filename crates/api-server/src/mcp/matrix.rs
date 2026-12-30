@@ -52,10 +52,7 @@ fn prepare(step: &Value) -> Result<(&str, Value), String> {
         op if op != "device_key"
             && op
                 .strip_prefix("device_")
-                .is_some_and(|action| valid_action(action, params)) =>
-        {
-            ()
-        }
+                .is_some_and(|action| valid_action(action, params)) => {}
         "vm_execute_chunk" => {
             let items = params["steps"].as_array().ok_or("expected chunk steps")?;
             if items.is_empty()

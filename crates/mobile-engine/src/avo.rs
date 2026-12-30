@@ -1729,7 +1729,7 @@ impl AvoDriver {
         let lat_opt = opts.lat;
         let lon_opt = opts.lon;
         let post_boot = async move {
-            let ready = adb_bg.wait_boot(Duration::from_secs(90)).await.is_ok();
+            let ready = adb_bg.wait_boot(crate::adb::BOOT_TIMEOUT).await.is_ok();
             drop(permit);
             if ready {
                 cleanup_stale_install_sessions(&adb_bg).await;
