@@ -108,6 +108,8 @@ impl CoreService {
             avo.set_perf_mode(&saved_perf);
         }
 
+        let on_change: DataChangedCb = on_change.unwrap_or_else(|| Arc::new(|_| {}));
+        let on_agent = Arc::clone(&on_change);
         let svc = Arc::new(Self {
             flows: FlowStore::new(dirs.root.join("flows")),
             store,
@@ -115,7 +117,10 @@ impl CoreService {
             dirs,
             engines,
             launcher,
-            agent_hub: Arc::new(Hub::new(Duration::from_secs(30))),
+            agent_hub: Arc::new(Hub::with_on_change(
+                Duration::from_secs(30),
+                Arc::new(move || (on_agent)("agent")),
+            )),
             avo,
             physical,
             realtime: Arc::new(RealtimeHub::new()),
@@ -123,7 +128,7 @@ impl CoreService {
             version: version.into(),
             recording_macro: Mutex::new(None),
             macro_cancel: Arc::new(AtomicBool::new(false)),
-            on_change: on_change.unwrap_or_else(|| Arc::new(|_| {})),
+            on_change,
             perf_mode: Mutex::new(if saved_perf.is_empty() {
                 "normal".into()
             } else {

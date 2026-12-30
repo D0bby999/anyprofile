@@ -358,6 +358,9 @@ pub fn run() -> i32 {
                 let h_adopt = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     svc_adopt.launcher.adopt_existing();
+                    svc_adopt
+                        .launcher
+                        .spawn_idle_reaper(browser_engine::launcher::AGENT_IDLE_TIMEOUT);
                     if let Ok(devs) = svc_adopt.store.list_mobile_devices(&ProfileFilter::default()) {
                         let mapped: Vec<Device> = devs.iter().map(Device::from).collect();
                         svc_adopt.avo.adopt_running(&mapped).await;

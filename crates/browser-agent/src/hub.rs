@@ -53,11 +53,16 @@ struct TabState {
     console: Vec<ConsoleEntry>,
 }
 
+pub type ActiveCallback = Arc<dyn Fn() + Send + Sync>;
+
 pub struct Browser {
     pub profile_id: String,
     conn: Arc<cdppipe::Conn>,
-    state: Mutex<BrowserState>,
+    state: Arc<Mutex<BrowserState>>,
+    idle: Duration,
+    on_active_change: ActiveCallback,
     fg_lock: AsyncMutex<()>,
+    attach_lock: AsyncMutex<()>,
 }
 
 struct BrowserState {
@@ -69,14 +74,20 @@ struct BrowserState {
 
 pub struct Hub {
     idle: Duration,
-    browsers: Mutex<HashMap<String, Arc<Browser>>>,
+    browsers: Arc<Mutex<HashMap<String, Arc<Browser>>>>,
+    on_active_change: ActiveCallback,
 }
 
 impl Hub {
     pub fn new(idle: Duration) -> Self {
+        Self::with_on_change(idle, Arc::new(|| {}))
+    }
+
+    pub fn with_on_change(idle: Duration, on_active_change: ActiveCallback) -> Self {
         Self {
             idle,
-            browsers: Mutex::new(HashMap::new()),
+            browsers: Arc::new(Mutex::new(HashMap::new())),
+            on_active_change,
         }
     }
 
@@ -84,58 +95,188 @@ impl Hub {
         let mut map = self.browsers.lock().unwrap();
         if let Some(existing) = map.get(profile_id)
             && Arc::ptr_eq(&existing.conn, &conn)
+            && !conn.is_closed()
         {
             return Arc::clone(existing);
         }
         let b = Arc::new(Browser {
             profile_id: profile_id.to_string(),
             conn: Arc::clone(&conn),
-            state: Mutex::new(BrowserState {
+            state: Arc::new(Mutex::new(BrowserState {
                 tabs: HashMap::new(),
                 current: String::new(),
                 last_use: Instant::now(),
                 active: false,
-            }),
+            })),
+            idle: self.idle,
+            on_active_change: Arc::clone(&self.on_active_change),
             fg_lock: AsyncMutex::new(()),
+            attach_lock: AsyncMutex::new(()),
         });
         let weak = Arc::downgrade(&b);
+        let conn_watch = Arc::clone(&conn);
+        let browsers_map = Arc::clone(&self.browsers);
+        let pid = profile_id.to_string();
         let mut rx = conn.subscribe();
         tokio::spawn(async move {
-            while let Ok(ev) = rx.recv().await {
-                let Some(browser) = weak.upgrade() else { break };
-                browser.handle_event(&ev);
+            loop {
+                tokio::select! {
+                    _ = conn_watch.wait_closed() => break,
+                    res = rx.recv() => match res {
+                        Ok(ev) => {
+                            let Some(browser) = weak.upgrade() else { break };
+                            browser.handle_event(&ev);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            if let Some(browser) = weak.upgrade() {
+                                tokio::spawn(async move { browser.prune_dead_tabs().await });
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+            if let Some(browser) = weak.upgrade() {
+                browser.deactivate();
+                let mut map = browsers_map.lock().unwrap();
+                if map.get(&pid).is_some_and(|cur| Arc::ptr_eq(cur, &browser)) {
+                    map.remove(&pid);
+                }
             }
         });
-        map.insert(profile_id.to_string(), Arc::clone(&b));
+        let replaced = map.insert(profile_id.to_string(), Arc::clone(&b));
+        drop(map);
+        if let Some(old) = replaced {
+            old.deactivate();
+        }
         b
     }
 
     pub fn active(&self) -> Vec<String> {
-        let map = self.browsers.lock().unwrap();
-        let mut out = Vec::new();
-        for (id, b) in map.iter() {
-            let mut st = b.state.lock().unwrap();
-            if st.active && st.last_use.elapsed() > self.idle {
-                st.active = false;
+        let mut changed = false;
+        let out = {
+            let map = self.browsers.lock().unwrap();
+            let mut out = Vec::new();
+            for (id, b) in map.iter() {
+                let mut st = b.state.lock().unwrap();
+                if st.active && (b.conn.is_closed() || st.last_use.elapsed() > self.idle) {
+                    st.active = false;
+                    changed = true;
+                }
+                if st.active {
+                    out.push(id.clone());
+                }
             }
-            if st.active {
-                out.push(id.clone());
-            }
+            out.sort();
+            out
+        };
+        if changed {
+            (self.on_active_change)();
         }
-        out.sort();
         out
     }
 }
 
 impl Browser {
     fn touch(&self) {
-        let mut st = self.state.lock().unwrap();
-        st.last_use = Instant::now();
-        st.active = true;
+        if self.conn.is_closed() {
+            return;
+        }
+        let became_active = {
+            let mut st = self.state.lock().unwrap();
+            st.last_use = Instant::now();
+            let was = st.active;
+            st.active = true;
+            !was
+        };
+        if became_active {
+            (self.on_active_change)();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let state = Arc::clone(&self.state);
+                let idle = self.idle;
+                let cb = Arc::clone(&self.on_active_change);
+                handle.spawn(async move {
+                    loop {
+                        let remaining = {
+                            let mut st = state.lock().unwrap();
+                            if !st.active {
+                                return;
+                            }
+                            let elapsed = st.last_use.elapsed();
+                            if elapsed >= idle {
+                                st.active = false;
+                                None
+                            } else {
+                                Some(idle - elapsed)
+                            }
+                        };
+                        match remaining {
+                            Some(wait) => tokio::time::sleep(wait).await,
+                            None => {
+                                (cb)();
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn deactivate(&self) {
+        let was_active = {
+            let mut st = self.state.lock().unwrap();
+            let was = st.active;
+            st.active = false;
+            was
+        };
+        if was_active {
+            (self.on_active_change)();
+        }
     }
 
     fn handle_event(&self, ev: &cdppipe::Event) {
         let mut st = self.state.lock().unwrap();
+        if ev.method == "Target.detachedFromTarget" {
+            let sid = ev
+                .params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let tid = ev
+                .params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let cur = st.current.clone();
+            let mut removed_current = false;
+            st.tabs.retain(|k, t| {
+                let drop =
+                    (!sid.is_empty() && t.session_id == sid) || (!tid.is_empty() && k == tid);
+                if drop && cur == *k {
+                    removed_current = true;
+                }
+                !drop
+            });
+            if removed_current || (!tid.is_empty() && st.current == tid) {
+                st.current.clear();
+            }
+            return;
+        }
+        if ev.method == "Target.targetDestroyed" {
+            let tid = ev
+                .params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !tid.is_empty() {
+                st.tabs.remove(tid);
+                if st.current == tid {
+                    st.current.clear();
+                }
+            }
+            return;
+        }
         let Some(tab) = st.tabs.values_mut().find(|t| t.session_id == ev.session_id) else {
             return;
         };
@@ -1441,7 +1582,42 @@ impl Browser {
         self.open_tab("about:blank").await
     }
 
+    async fn prune_dead_tabs(&self) {
+        let Ok(res) = self
+            .conn
+            .call("", "Target.getTargets", None, Duration::from_secs(5))
+            .await
+        else {
+            return;
+        };
+        let live: HashSet<String> = res
+            .get("targetInfos")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| t.get("targetId").and_then(Value::as_str).map(ToOwned::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut st = self.state.lock().unwrap();
+        st.tabs.retain(|tid, _| live.contains(tid));
+        if !st.current.is_empty() && !live.contains(&st.current) {
+            st.current.clear();
+        }
+    }
+
     async fn ensure_session(&self, target_id: &str) -> Result<String, String> {
+        if let Some(sid) = self
+            .state
+            .lock()
+            .unwrap()
+            .tabs
+            .get(target_id)
+            .map(|t| t.session_id.clone())
+        {
+            return Ok(sid);
+        }
+        let _attach = self.attach_lock.lock().await;
         if let Some(sid) = self
             .state
             .lock()
@@ -1593,4 +1769,110 @@ pub fn format_ax_tree(ax: &Value, interactive_only: bool, max_chars: usize) -> S
 #[allow(dead_code)]
 fn _keep_tab_target_id(t: &TabState) -> &str {
     &t.target_id
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[cfg(unix)]
+    type PipeHandle = std::os::fd::OwnedFd;
+    #[cfg(windows)]
+    type PipeHandle = std::os::windows::io::OwnedHandle;
+
+    fn pipe_file<T: Into<PipeHandle>>(p: T) -> File {
+        File::from(p.into())
+    }
+
+    fn open_pipe_conn() -> (Arc<cdppipe::Conn>, std::io::PipeWriter, std::io::PipeReader) {
+        let (in_r, in_w) = std::io::pipe().unwrap();
+        let (out_r, out_w) = std::io::pipe().unwrap();
+        let conn = cdppipe::Conn::new(pipe_file(in_w), pipe_file(out_r));
+        (conn, out_w, in_r)
+    }
+
+    #[tokio::test]
+    async fn active_callback_fires_on_touch_and_idle_expiry() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        let hub = Hub::with_on_change(
+            Duration::from_millis(40),
+            Arc::new(move || {
+                hits_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let (conn, _keep_w, _keep_r) = open_pipe_conn();
+        let b = hub.for_profile("p1", conn);
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(hub.active().is_empty());
+
+        b.touch();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(hub.active(), vec!["p1".to_string()]);
+
+        // Repeated touch while active must not spam notifications.
+        b.touch();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(hub.active().is_empty());
+    }
+
+    #[tokio::test]
+    async fn conn_close_deactivates_and_evicts_browser_and_detach_clears_tab() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_cb = Arc::clone(&hits);
+        let hub = Hub::with_on_change(
+            Duration::from_secs(30),
+            Arc::new(move || {
+                hits_cb.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        let (conn, _keep_w, _keep_r) = open_pipe_conn();
+        let b = hub.for_profile("p1", Arc::clone(&conn));
+        b.touch();
+        assert_eq!(hub.active(), vec!["p1".to_string()]);
+
+        {
+            let mut st = b.state.lock().unwrap();
+            st.current = "t1".into();
+            st.tabs.insert(
+                "t1".into(),
+                TabState {
+                    target_id: "t1".into(),
+                    session_id: "s1".into(),
+                    last_snapshot: String::new(),
+                    dialog: String::new(),
+                    network: Vec::new(),
+                    console: Vec::new(),
+                },
+            );
+        }
+        b.handle_event(&cdppipe::Event {
+            method: "Target.detachedFromTarget".into(),
+            session_id: String::new(),
+            params: json!({"sessionId": "s1"}),
+        });
+        {
+            let st = b.state.lock().unwrap();
+            assert!(st.current.is_empty());
+            assert!(st.tabs.is_empty());
+        }
+
+        conn.close();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(hub.active().is_empty());
+        assert!(hub.browsers.lock().unwrap().is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // Touching a closed Browser must not reactivate or emit spurious callbacks.
+        b.touch();
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(hub.active().is_empty());
+    }
 }

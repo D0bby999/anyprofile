@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 #[derive(Debug, Clone)]
 pub struct Event {
@@ -45,20 +45,24 @@ pub struct Conn {
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<WireMsg>>>>,
     events: broadcast::Sender<Event>,
     closed: Arc<AtomicBool>,
+    close_tx: watch::Sender<bool>,
 }
 
 impl Conn {
     pub fn new(w: File, r: File) -> Arc<Self> {
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(1024);
+        let (close_tx, _) = watch::channel(false);
         let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<WireMsg>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
+        let close_tx_read = close_tx.clone();
         let conn = Arc::new(Self {
             writer: Mutex::new(Some(w)),
             next_id: Mutex::new(0),
             pending: Arc::clone(&pending),
             events: events.clone(),
             closed: Arc::clone(&closed),
+            close_tx,
         });
 
         thread::Builder::new()
@@ -93,6 +97,7 @@ impl Conn {
                     }
                 }
                 closed.store(true, Ordering::SeqCst);
+                close_tx_read.send_replace(true);
                 pending.lock().unwrap().clear();
             })
             .ok();
@@ -165,8 +170,18 @@ impl Conn {
         self.closed.load(Ordering::SeqCst)
     }
 
+    pub async fn wait_closed(&self) {
+        let mut rx = self.close_tx.subscribe();
+        while !*rx.borrow_and_update() {
+            if rx.changed().await.is_err() {
+                break;
+            }
+        }
+    }
+
     pub fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
+        self.close_tx.send_replace(true);
         let _ = self.writer.lock().unwrap().take();
     }
 }

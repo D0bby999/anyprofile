@@ -4,14 +4,16 @@
 
 pub mod mcp;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -39,9 +41,19 @@ pub struct Handoff {
     pub started_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffOutcome {
+    CompletedByUi,
+    ResumedByCaller,
+    Canceled,
+}
+
 struct PendingHandoff {
+    token: u64,
     info: Handoff,
-    done_tx: Option<oneshot::Sender<bool>>,
+    return_to_agent: bool,
+    has_waiter: bool,
+    done_tx: Option<oneshot::Sender<HandoffOutcome>>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +67,9 @@ struct SessionLease {
 pub struct ServerState {
     pub svc: Arc<CoreService>,
     token_hash: RwLock<[u8; 32]>,
+    next_handoff_token: AtomicU64,
     handoffs: Mutex<HashMap<String, PendingHandoff>>,
+    pending_return_to_agent: Mutex<HashSet<String>>,
     sessions: Mutex<HashMap<String, SessionLease>>,
     traces: Mutex<Vec<Value>>,
     on_handoff: Arc<dyn Fn() + Send + Sync>,
@@ -110,35 +124,111 @@ impl ServerState {
         name: String,
         reason: String,
         url: String,
-    ) -> oneshot::Receiver<bool> {
+        return_to_agent: bool,
+        has_waiter: bool,
+    ) -> (u64, bool, oneshot::Receiver<HandoffOutcome>) {
+        let token = self.next_handoff_token.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
-        self.handoffs.lock().unwrap().insert(
-            id.clone(),
-            PendingHandoff {
-                info: Handoff {
-                    profile_id: id,
-                    profile_name: name,
-                    reason,
-                    url,
-                    started_at: now_secs(),
+        let (effective_return, replaced) = {
+            let mut map = self.handoffs.lock().unwrap();
+            let inherited = map.get(&id).is_some_and(|old| old.return_to_agent)
+                || self.pending_return_to_agent.lock().unwrap().remove(&id);
+            let effective_return = return_to_agent || inherited;
+            let replaced = map.insert(
+                id.clone(),
+                PendingHandoff {
+                    token,
+                    info: Handoff {
+                        profile_id: id,
+                        profile_name: name,
+                        reason,
+                        url,
+                        started_at: now_secs(),
+                    },
+                    return_to_agent: effective_return,
+                    has_waiter,
+                    done_tx: Some(tx),
                 },
-                done_tx: Some(tx),
-            },
-        );
+            );
+            (effective_return, replaced)
+        };
+        if let Some(mut old) = replaced
+            && let Some(old_tx) = old.done_tx.take()
+        {
+            let _ = old_tx.send(HandoffOutcome::Canceled);
+        }
         (self.on_handoff)();
-        rx
+        (token, effective_return, rx)
     }
 
     pub fn resolve_handoff(&self, id: &str, completed: bool) -> bool {
         let removed = self.handoffs.lock().unwrap().remove(id);
+        if !completed {
+            self.pending_return_to_agent.lock().unwrap().remove(id);
+        }
         if let Some(mut h) = removed {
-            if let Some(tx) = h.done_tx.take() {
-                let _ = tx.send(completed);
+            let outcome = if completed {
+                HandoffOutcome::CompletedByUi
+            } else {
+                HandoffOutcome::Canceled
+            };
+            let delivered = h
+                .done_tx
+                .take()
+                .is_some_and(|tx| tx.send(outcome).is_ok());
+            // Remember agent switch-back when UI completes a wait=false handoff (or a waiter dropped rx).
+            if completed && h.return_to_agent && (!h.has_waiter || !delivered) {
+                self.pending_return_to_agent
+                    .lock()
+                    .unwrap()
+                    .insert(id.to_string());
             }
             (self.on_handoff)();
             true
         } else {
             false
+        }
+    }
+
+    pub fn resolve_handoff_if_token(&self, id: &str, token: u64, completed: bool) -> bool {
+        let removed = {
+            let mut map = self.handoffs.lock().unwrap();
+            if map.get(id).is_some_and(|h| h.token == token) {
+                map.remove(id)
+            } else {
+                None
+            }
+        };
+        if let Some(mut h) = removed {
+            let outcome = if completed {
+                HandoffOutcome::CompletedByUi
+            } else {
+                HandoffOutcome::Canceled
+            };
+            if let Some(tx) = h.done_tx.take() {
+                let _ = tx.send(outcome);
+            }
+            (self.on_handoff)();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resolves any pending handoff as resumed by caller and returns whether the caller
+    /// should switch the profile back to `agent` mode before returning.
+    /// Any waiting `request_human` receives `ResumedByCaller` so it will not race on switch-back.
+    pub fn resolve_handoff_for_resume(&self, id: &str) -> bool {
+        let removed = self.handoffs.lock().unwrap().remove(id);
+        let remembered = self.pending_return_to_agent.lock().unwrap().remove(id);
+        if let Some(mut h) = removed {
+            if let Some(tx) = h.done_tx.take() {
+                let _ = tx.send(HandoffOutcome::ResumedByCaller);
+            }
+            (self.on_handoff)();
+            h.return_to_agent || remembered
+        } else {
+            remembered
         }
     }
 
@@ -171,7 +261,9 @@ impl ApiServer {
         let state = Arc::new(ServerState {
             svc,
             token_hash: RwLock::new(token_hash),
+            next_handoff_token: AtomicU64::new(0),
             handoffs: Mutex::new(HashMap::new()),
+            pending_return_to_agent: Mutex::new(HashSet::new()),
             sessions: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
             on_handoff: on_handoff.unwrap_or_else(|| Arc::new(|| {})),
@@ -200,6 +292,7 @@ impl ApiServer {
                     .post(mcp::handle_post)
                     .delete(mcp::handle_delete),
             )
+            .layer(middleware::from_fn(guard_origin_and_host))
             .with_state(Arc::clone(&state));
 
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -243,6 +336,68 @@ impl Drop for ApiServer {
     }
 }
 
+fn is_allowed_local_host(host: &str) -> bool {
+    let h = host.trim();
+    if h.is_empty() {
+        return false;
+    }
+    if let Some(rest) = h.strip_prefix('[') {
+        let Some((addr, tail)) = rest.split_once(']') else {
+            return false;
+        };
+        if addr != "::1" {
+            return false;
+        }
+        return tail.is_empty()
+            || tail
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.parse::<u16>().is_ok());
+    }
+    let name = match h.split_once(':') {
+        Some((n, p)) => {
+            if p.is_empty() || p.parse::<u16>().is_err() {
+                return false;
+            }
+            n
+        }
+        None => h,
+    };
+    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1"
+}
+
+async fn guard_origin_and_host(req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    for origin in headers.get_all("origin") {
+        match origin.to_str() {
+            Ok(v) if v.trim().is_empty() => {}
+            _ => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error": "forbidden origin"})),
+                )
+                    .into_response();
+            }
+        }
+    }
+    let mut host_headers = headers.get_all("host").iter();
+    let host_ok = match (host_headers.next(), host_headers.next()) {
+        (Some(val), None) => val.to_str().is_ok_and(is_allowed_local_host),
+        (Some(_), Some(_)) => false,
+        (None, _) => req
+            .uri()
+            .authority()
+            .is_some_and(|a| is_allowed_local_host(a.as_str())),
+    };
+    if !host_ok {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "forbidden host"})),
+        )
+            .into_response();
+    }
+    next.run(req).await
+}
+
 fn unauthorized() -> Response {
     (StatusCode::UNAUTHORIZED, Json(json!({"error": "unauthorized"}))).into_response()
 }
@@ -278,7 +433,24 @@ async fn get_profile(
 #[derive(Deserialize, Default)]
 struct StartBody {
     #[serde(default)]
-    headless: bool,
+    headless: Option<bool>,
+    #[serde(default)]
+    mode: Option<String>,
+}
+
+fn resolve_start_headless(body: Option<&StartBody>) -> bool {
+    let Some(b) = body else {
+        return false;
+    };
+    if let Some(mode) = b.mode.as_deref().map(str::trim) {
+        if mode.eq_ignore_ascii_case("agent") {
+            return true;
+        }
+        if mode.eq_ignore_ascii_case("normal") {
+            return false;
+        }
+    }
+    b.headless.unwrap_or(false)
 }
 
 async fn start_profile(
@@ -290,7 +462,7 @@ async fn start_profile(
     if !st.verify_auth(&headers) {
         return unauthorized();
     }
-    let headless = body.map(|b| b.headless).unwrap_or(false);
+    let headless = resolve_start_headless(body.as_ref().map(|b| &b.0));
     let pid = match st.svc.resolve_profile_id(&id) {
         Ok(p) => p,
         Err(e) => return (StatusCode::NOT_FOUND, Json(json!({"error": e}))).into_response(),
@@ -314,7 +486,11 @@ async fn stop_profile(
         Err(e) => return (StatusCode::NOT_FOUND, Json(json!({"error": e}))).into_response(),
     };
     match st.svc.launcher.stop(&pid).await {
-        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Ok(()) => {
+            st.release_lease(&pid);
+            st.resolve_handoff(&pid, false);
+            Json(json!({"ok": true})).into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error": e}))).into_response(),
     }
 }
@@ -721,7 +897,7 @@ mod tests {
     use storage_core::{Dirs, MemorySecretStore, Store};
     use tempfile::tempdir;
 
-    use crate::ApiServer;
+    use crate::{ApiServer, StartBody, is_allowed_local_host, resolve_start_headless};
 
     #[tokio::test]
     async fn rest_and_mcp_streamable_http_roundtrip() {
@@ -829,6 +1005,98 @@ mod tests {
                 .unwrap()
                 .contains("Demo")
         );
+        let bad_origin = client
+            .get(format!("{base}/v1/profiles"))
+            .bearer_auth("rotated-token")
+            .header("Origin", "https://evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_origin.status(), 403);
+
         srv.close();
+    }
+
+    #[test]
+    fn host_guard_and_handoff_tokens_work_safely() {
+        assert!(is_allowed_local_host("127.0.0.1:51525"));
+        assert!(is_allowed_local_host("localhost:51525"));
+        assert!(is_allowed_local_host("LOCALHOST"));
+        assert!(is_allowed_local_host("[::1]:51525"));
+        assert!(is_allowed_local_host("[::1]"));
+        assert!(!is_allowed_local_host("evil.com"));
+        assert!(!is_allowed_local_host("127.0.0.1.evil.com:51525"));
+        assert!(!is_allowed_local_host("localhost:evil.com"));
+        assert!(!is_allowed_local_host("127.0.0.1:"));
+        assert!(!is_allowed_local_host("[::1]:evil.com"));
+        assert!(!is_allowed_local_host("[localhost]"));
+        assert!(!is_allowed_local_host("[127.0.0.1]"));
+        assert!(!is_allowed_local_host(""));
+
+        let tmp = tempdir().unwrap();
+        let dirs = Dirs::new(tmp.path());
+        dirs.ensure().unwrap();
+        let st = Arc::new(Store::open(dirs.db(), dirs.backups()).unwrap());
+        let sec = Arc::new(MemorySecretStore::new());
+        let svc = CoreService::new(st, sec, dirs, "2.1.2", None, None);
+        let state = crate::ServerState {
+            svc,
+            token_hash: std::sync::RwLock::new([0u8; 32]),
+            next_handoff_token: std::sync::atomic::AtomicU64::new(0),
+            handoffs: std::sync::Mutex::new(std::collections::HashMap::new()),
+            pending_return_to_agent: std::sync::Mutex::new(std::collections::HashSet::new()),
+            sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
+            traces: std::sync::Mutex::new(Vec::new()),
+            on_handoff: Arc::new(|| {}),
+        };
+
+        // Repeated request_human while Call 1 already focused to normal preserves return_to_agent=true.
+        let (t1, ret1, mut rx1) =
+            state.start_handoff("p1".into(), "Demo".into(), "first".into(), String::new(), true, true);
+        assert!(ret1);
+        let (t2, ret2, mut rx2) =
+            state.start_handoff("p1".into(), "Demo".into(), "second".into(), String::new(), false, false);
+        assert!(ret2);
+        assert_eq!(rx1.try_recv().ok(), Some(crate::HandoffOutcome::Canceled));
+        assert!(!state.resolve_handoff_if_token("p1", t1, false));
+        assert_eq!(state.active_handoffs().len(), 1);
+        assert_eq!(state.active_handoffs()[0].reason, "second");
+
+        // UI completes wait=false handoff: resume_from_human still remembers return_to_agent once.
+        assert!(state.resolve_handoff("p1", true));
+        assert_eq!(rx2.try_recv().ok(), Some(crate::HandoffOutcome::CompletedByUi));
+        assert!(state.resolve_handoff_for_resume("p1"));
+        assert!(!state.resolve_handoff_for_resume("p1"));
+        assert!(!state.resolve_handoff_if_token("p1", t2, false));
+
+        // Originally normal profile must never be forced to agent mode on resume.
+        let (_t3, ret3, mut rx3) =
+            state.start_handoff("p2".into(), "Norm".into(), "login".into(), String::new(), false, true);
+        assert!(!ret3);
+        assert!(!state.resolve_handoff_for_resume("p2"));
+        assert_eq!(rx3.try_recv().ok(), Some(crate::HandoffOutcome::ResumedByCaller));
+        assert!(!state.resolve_handoff_for_resume("p2"));
+    }
+
+    #[test]
+    fn rest_start_body_supports_mode_and_headless() {
+        assert!(!resolve_start_headless(None));
+        assert!(!resolve_start_headless(Some(&StartBody::default())));
+        assert!(resolve_start_headless(Some(&StartBody {
+            headless: Some(true),
+            mode: None,
+        })));
+        assert!(resolve_start_headless(Some(&StartBody {
+            headless: None,
+            mode: Some("agent".into()),
+        })));
+        assert!(!resolve_start_headless(Some(&StartBody {
+            headless: Some(true),
+            mode: Some("normal".into()),
+        })));
+        assert!(resolve_start_headless(Some(&StartBody {
+            headless: Some(false),
+            mode: Some("AGENT".into()),
+        })));
     }
 }
