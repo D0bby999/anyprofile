@@ -11,7 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use api_server::ApiServer;
-use core_service::pro::{pro_base_url, pro_buy_url};
+use core_service::pro::pro_buy_url;
 use core_service::*;
 use mobile_engine::control::Control;
 use mobile_engine::types::Device;
@@ -2018,14 +2018,15 @@ pub async fn rpc(
         }
         "ProBuyGift" => {
             app.opener()
-                .open_url(format!("{}/gift", pro_base_url()), None::<&str>)
+                .open_url(pro_buy_url("gift"), None::<&str>)
                 .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
         "ProCancelBuy" => Ok(Value::Null),
         "ProOpenPortal" => {
+            let url = svc.pro_portal_url().await?;
             app.opener()
-                .open_url(format!("{}/portal", pro_base_url()), None::<&str>)
+                .open_url(url, None::<&str>)
                 .map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
@@ -2048,6 +2049,9 @@ pub async fn rpc(
                         .map_err(|e| e.to_string())
                 })
                 .await?;
+            if st.signed_in && st.license.is_some() {
+                let _ = app.emit("pro:activated", &svc.version);
+            }
             to_val(st)
         }
         "ProAccountActivate" => to_val(svc.pro_account_activate().await?),

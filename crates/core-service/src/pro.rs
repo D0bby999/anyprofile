@@ -10,6 +10,7 @@ use base64::engine::general_purpose::{STANDARD as B64_STD, URL_SAFE_NO_PAD as B6
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use storage_core::secrets::SecretStore;
 
 use crate::dto::{AccountDevice, AccountLicense, DeviceInfo, ProAccountStatus, ProStatus};
@@ -109,16 +110,9 @@ pub async fn fetch_signed_runtimes(
     } else if let Ok(raw_cert) = secrets.get(PRO_VAULT, PRO_ACCOUNT_CERT)
         && let Ok(cert_s) = String::from_utf8(raw_cert)
         && let Ok(cert) = verify_certificate_for_device(cert_s.trim(), None)
-        && let Ok(seed) = ensure_device_seed(secrets)
-        && let Ok(kp) = Ed25519KeyPair::from_seed_unchecked(&seed)
     {
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let dev_pub = B64_STD.encode(kp.public_key().as_ref());
-        let msg = format!("anyprofile-pack\n{}\n{dev_pub}\n{ts}", cert.license_id);
-        let sig = B64_STD.encode(kp.sign(msg.as_bytes()).as_ref());
+        let ts = chrono::Utc::now().timestamp();
+        let (dev_pub, sig) = device_proof_b64(secrets, &cert.license_id, ts)?;
         json!({
             "license_id": cert.license_id,
             "device_pubkey": dev_pub,
@@ -238,7 +232,16 @@ pub struct AccountTokens {
     pub refresh_expires_at: i64,
 }
 
+#[cfg(test)]
+static TEST_BASE_URL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 pub fn pro_base_url() -> String {
+    #[cfg(test)]
+    if let Ok(g) = TEST_BASE_URL.lock()
+        && let Some(u) = g.as_ref()
+    {
+        return u.clone();
+    }
     std::env::var("ANYPROFILE_PRO_URL")
         .ok()
         .map(|s| s.trim().trim_end_matches('/').to_string())
@@ -451,20 +454,122 @@ fn http_client() -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
+fn extract_cert(body: &Value) -> Option<&str> {
+    body.get("cert")
+        .or_else(|| body.get("certificate"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+}
+
+fn server_error_msg(status: reqwest::StatusCode, raw: &str, fallback: &str) -> String {
+    let code = serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_string))
+        .unwrap_or_default();
+    match code.as_str() {
+        "bad_key" => "this key is not right".into(),
+        "revoked" => "this key was revoked (refund or dispute)".into(),
+        "too_many_devices" => "this key is in use on 3 computers already".into(),
+        "gift_invalid" | "gift_used" | "gift_expired" | "gift_revoked" => {
+            "this gift code cannot be used".into()
+        }
+        "bad_device" => "this computer's Pro device key is not recognised".into(),
+        "bad_install_id" => "this computer's Pro install id is not valid".into(),
+        "slow_down" => "the Pro server asks to wait a moment".into(),
+        "" => format!("{fallback} (HTTP {status})"),
+        other => other.to_string(),
+    }
+}
+
+fn save_account_tokens(secrets: &Arc<dyn SecretStore>, tokens: &AccountTokens) -> Result<(), String> {
+    let raw = serde_json::to_vec(tokens).map_err(|e| e.to_string())?;
+    secrets
+        .set(PRO_VAULT, PRO_ACCOUNT_ACCESS, &raw)
+        .map_err(|e| e.to_string())
+}
+
+fn parse_account_status(v: &Value) -> ProAccountStatus {
+    let license = v
+        .get("license")
+        .and_then(|l| serde_json::from_value::<AccountLicense>(l.clone()).ok());
+    ProAccountStatus {
+        signed_in: v.get("signed_in").and_then(Value::as_bool).unwrap_or(true),
+        email: v
+            .get("email")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        name: v
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        license,
+        error: String::new(),
+    }
+}
+
+async fn refresh_account_tokens(
+    client: &reqwest::Client,
+    secrets: &Arc<dyn SecretStore>,
+    refresh_token: &str,
+    install_id: &str,
+) -> Result<(AccountTokens, ProAccountStatus), String> {
+    if refresh_token.is_empty() {
+        return Err("missing refresh token".into());
+    }
+    let resp = client
+        .post(format!("{}/v1/auth/refresh", pro_base_url()))
+        .json(&json!({
+            "refresh_token": refresh_token,
+            "install_id": install_id,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach AnyProfile Pro server: {e}"))?;
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "refresh account failed"));
+    }
+    let body: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid Pro refresh response: {e}"))?;
+    let tokens: AccountTokens = body
+        .get("tokens")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .ok_or_else(|| "Pro refresh response missing tokens".to_string())?;
+    if tokens.access_token.is_empty() {
+        return Err("Pro refresh response returned empty access token".into());
+    }
+    save_account_tokens(secrets, &tokens)?;
+    let acct = body
+        .get("account")
+        .map(parse_account_status)
+        .unwrap_or_else(|| ProAccountStatus {
+            signed_in: true,
+            ..Default::default()
+        });
+    if !acct.email.is_empty() {
+        let _ = secrets.set(PRO_VAULT, PRO_ACCOUNT_EMAIL, acct.email.as_bytes());
+    }
+    Ok((tokens, acct))
+}
+
 pub async fn activate_key(
     secrets: &Arc<dyn SecretStore>,
     install_id: &str,
     key: &str,
     app_version: &str,
 ) -> Result<ProStatus, String> {
-    let trimmed = key.trim();
+    let trimmed = key.trim().to_uppercase();
     if trimmed.is_empty() {
         return Err("license key is empty".into());
     }
     let _ = ensure_device_seed(secrets);
     let dev_pub = device_public_key_b64(secrets).unwrap_or_default();
     let client = http_client()?;
-    let url = format!("{}/v1/license/activate", pro_base_url());
+    let url = format!("{}/v1/activate", pro_base_url());
     let resp = client
         .post(&url)
         .json(&json!({
@@ -472,32 +577,27 @@ pub async fn activate_key(
             "install_id": install_id,
             "device_pubkey": dev_pub,
             "app": app_version,
-            "platform": std::env::consts::OS,
+            "platform": host_platform(),
         }))
         .send()
         .await
         .map_err(|e| format!("cannot reach AnyProfile Pro server: {e}"))?;
     let status = resp.status();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("invalid Pro server response: {e}"))?;
+    let raw = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let msg = body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("Pro activation failed");
-        return Err(msg.to_string());
+        return Err(server_error_msg(status, &raw, "Pro activation failed"));
     }
-    secrets
-        .set(PRO_VAULT, PRO_ACCOUNT_LICENSE, trimmed.as_bytes())
-        .map_err(|e| e.to_string())?;
-    if let Some(cert) = body.get("certificate").and_then(Value::as_str) {
+    let body: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid Pro server response: {e}"))?;
+    if let Some(cert) = extract_cert(&body) {
         verify_certificate_for_device(cert, Some(&dev_pub))?;
         secrets
             .set(PRO_VAULT, PRO_ACCOUNT_CERT, cert.as_bytes())
             .map_err(|e| e.to_string())?;
     }
+    secrets
+        .set(PRO_VAULT, PRO_ACCOUNT_LICENSE, trimmed.as_bytes())
+        .map_err(|e| e.to_string())?;
     Ok(read_status(secrets))
 }
 
@@ -522,27 +622,22 @@ pub async fn redeem_gift(
             "install_id": install_id,
             "device_pubkey": dev_pub,
             "app": app_version,
-            "platform": std::env::consts::OS,
+            "platform": host_platform(),
         }))
         .send()
         .await
         .map_err(|e| format!("cannot reach AnyProfile Pro server: {e}"))?;
     let status = resp.status();
-    let body: Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("invalid Pro server response: {e}"))?;
+    let raw = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        let msg = body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("gift redemption failed");
-        return Err(msg.to_string());
+        return Err(server_error_msg(status, &raw, "gift redemption failed"));
     }
+    let body: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid Pro server response: {e}"))?;
     if let Some(key) = body.get("key").and_then(Value::as_str) {
         let _ = secrets.set(PRO_VAULT, PRO_ACCOUNT_LICENSE, key.as_bytes());
     }
-    if let Some(cert) = body.get("certificate").and_then(Value::as_str) {
+    if let Some(cert) = extract_cert(&body) {
         verify_certificate_for_device(cert, Some(&dev_pub))?;
         secrets
             .set(PRO_VAULT, PRO_ACCOUNT_CERT, cert.as_bytes())
@@ -560,7 +655,7 @@ pub async fn deactivate(secrets: &Arc<dyn SecretStore>, install_id: &str) -> Res
     {
         // Best-effort server slot release so deactivating frees the device seat.
         let _ = client
-            .post(format!("{}/v1/license/deactivate", pro_base_url()))
+            .post(format!("{}/v1/device/remove", pro_base_url()))
             .json(&json!({ "key": key.trim(), "install_id": install_id }))
             .send()
             .await;
@@ -570,33 +665,91 @@ pub async fn deactivate(secrets: &Arc<dyn SecretStore>, install_id: &str) -> Res
     Ok(())
 }
 
-pub async fn license_devices(
+pub async fn portal_url(
     secrets: &Arc<dyn SecretStore>,
     install_id: &str,
-) -> Result<Vec<DeviceInfo>, String> {
+) -> Result<String, String> {
+    let client = http_client()?;
+    if let Ok(raw_key) = secrets.get(PRO_VAULT, PRO_ACCOUNT_LICENSE)
+        && let Ok(key) = String::from_utf8(raw_key)
+        && !key.trim().is_empty()
+    {
+        let resp = client
+            .post(format!("{}/portal", pro_base_url()))
+            .json(&json!({ "key": key.trim() }))
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach Pro server: {e}"))?;
+        let status = resp.status();
+        let raw = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(server_error_msg(status, &raw, "billing portal failed"));
+        }
+        let body: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        if let Some(u) = body.get("url").and_then(Value::as_str) {
+            return Ok(u.to_string());
+        }
+        return Err("Pro portal response missing URL".into());
+    }
+    let tokens = read_account_tokens(secrets);
+    if tokens.access_token.is_empty() {
+        return Err("no key or signed-in Pro account on this computer".into());
+    }
+    let resp = client
+        .post(format!("{}/v1/account/portal", pro_base_url()))
+        .bearer_auth(&tokens.access_token)
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach Pro server: {e}"))?;
+    let resp = if !resp.status().is_success() && !tokens.refresh_token.is_empty() {
+        let (t2, _) =
+            refresh_account_tokens(&client, secrets, &tokens.refresh_token, install_id).await?;
+        client
+            .post(format!("{}/v1/account/portal", pro_base_url()))
+            .bearer_auth(&t2.access_token)
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach Pro server: {e}"))?
+    } else {
+        resp
+    };
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "billing portal failed"));
+    }
+    let body: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    body.get("url")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| "Pro portal response missing URL".to_string())
+}
+
+pub async fn license_devices(secrets: &Arc<dyn SecretStore>) -> Result<Vec<DeviceInfo>, String> {
     let cert_raw = secrets
         .get(PRO_VAULT, PRO_ACCOUNT_CERT)
         .map_err(|_| "no active Pro certificate".to_string())?;
     let cert = verify_certificate(&String::from_utf8_lossy(&cert_raw))?;
     let now = chrono::Utc::now().timestamp();
-    let (pub_b64, proof) = device_proof_b64(secrets, &cert.license_id, now)?;
+    let (pub_b64, sig) = device_proof_b64(secrets, &cert.license_id, now)?;
     let client = http_client()?;
     let resp = client
         .post(format!("{}/v1/license/devices", pro_base_url()))
         .json(&json!({
             "license_id": cert.license_id,
-            "install_id": install_id,
             "device_pubkey": pub_b64,
-            "timestamp": now,
-            "proof": proof,
+            "ts": now,
+            "sig": sig,
         }))
         .send()
         .await
         .map_err(|e| format!("cannot reach Pro server: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Pro devices request failed ({})", resp.status()));
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "Pro devices request failed"));
     }
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let body: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     let list = body
         .get("devices")
         .cloned()
@@ -606,7 +759,6 @@ pub async fn license_devices(
 
 pub async fn remove_license_device(
     secrets: &Arc<dyn SecretStore>,
-    current_install_id: &str,
     target_install_id: &str,
 ) -> Result<(), String> {
     if target_install_id.trim().is_empty() {
@@ -617,28 +769,29 @@ pub async fn remove_license_device(
         .map_err(|_| "no active Pro certificate".to_string())?;
     let cert = verify_certificate(&String::from_utf8_lossy(&cert_raw))?;
     let now = chrono::Utc::now().timestamp();
-    let (pub_b64, proof) = device_proof_b64(secrets, &cert.license_id, now)?;
+    let (pub_b64, sig) = device_proof_b64(secrets, &cert.license_id, now)?;
     let client = http_client()?;
     let resp = client
-        .post(format!("{}/v1/license/devices/remove", pro_base_url()))
+        .post(format!("{}/v1/license/device/remove", pro_base_url()))
         .json(&json!({
             "license_id": cert.license_id,
-            "install_id": current_install_id,
-            "target_install_id": target_install_id.trim(),
             "device_pubkey": pub_b64,
-            "timestamp": now,
-            "proof": proof,
+            "ts": now,
+            "sig": sig,
+            "install_id": target_install_id.trim(),
         }))
         .send()
         .await
         .map_err(|e| format!("cannot reach Pro server: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("remove device failed ({})", resp.status()));
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "remove device failed"));
     }
     Ok(())
 }
 
-pub async fn account_status(secrets: &Arc<dyn SecretStore>) -> ProAccountStatus {
+pub async fn account_status(secrets: &Arc<dyn SecretStore>, install_id: &str) -> ProAccountStatus {
     let tokens = read_account_tokens(secrets);
     if tokens.access_token.is_empty() {
         return ProAccountStatus::default();
@@ -646,7 +799,7 @@ pub async fn account_status(secrets: &Arc<dyn SecretStore>) -> ProAccountStatus 
     let Ok(client) = http_client() else {
         return ProAccountStatus::default();
     };
-    let url = format!("{}/v1/account/me", pro_base_url());
+    let url = format!("{}/v1/account", pro_base_url());
     match client
         .get(&url)
         .bearer_auth(&tokens.access_token)
@@ -655,43 +808,58 @@ pub async fn account_status(secrets: &Arc<dyn SecretStore>) -> ProAccountStatus 
     {
         Ok(resp) if resp.status().is_success() => {
             if let Ok(v) = resp.json::<Value>().await {
-                let license = v
-                    .get("license")
-                    .and_then(|l| serde_json::from_value::<AccountLicense>(l.clone()).ok());
-                return ProAccountStatus {
-                    signed_in: v.get("signed_in").and_then(Value::as_bool).unwrap_or(true),
-                    email: v
-                        .get("email")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    name: v
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    license,
-                    error: String::new(),
-                };
+                let st = parse_account_status(&v);
+                if !st.email.is_empty() {
+                    let _ = secrets.set(PRO_VAULT, PRO_ACCOUNT_EMAIL, st.email.as_bytes());
+                }
+                return st;
             }
             ProAccountStatus::default()
         }
-        Ok(resp) => ProAccountStatus {
-            signed_in: false,
-            error: format!("account status HTTP {}", resp.status()),
-            ..Default::default()
-        },
-        Err(e) => ProAccountStatus {
-            signed_in: false,
-            error: e.to_string(),
-            ..Default::default()
-        },
+        Ok(resp) => {
+            let status = resp.status();
+            if !tokens.refresh_token.is_empty() {
+                match refresh_account_tokens(&client, secrets, &tokens.refresh_token, install_id)
+                    .await
+                {
+                    Ok((_, acct)) => return acct,
+                    Err(e) => {
+                        return ProAccountStatus {
+                            signed_in: false,
+                            error: e,
+                            ..Default::default()
+                        };
+                    }
+                }
+            }
+            ProAccountStatus {
+                signed_in: false,
+                error: format!("account status HTTP {status}"),
+                ..Default::default()
+            }
+        }
+        Err(e) => {
+            if !tokens.refresh_token.is_empty()
+                && let Ok((_, acct)) =
+                    refresh_account_tokens(&client, secrets, &tokens.refresh_token, install_id)
+                        .await
+            {
+                return acct;
+            }
+            ProAccountStatus {
+                signed_in: false,
+                error: e.to_string(),
+                ..Default::default()
+            }
+        }
     }
 }
 
 pub async fn account_link(
     secrets: &Arc<dyn SecretStore>,
+    install_id: &str,
     key: &str,
+    app_version: &str,
 ) -> Result<ProAccountStatus, String> {
     let trimmed = key.trim();
     if trimmed.is_empty() {
@@ -702,21 +870,41 @@ pub async fn account_link(
         return Err("sign in to your AnyProfile account first".into());
     }
     let client = http_client()?;
+    let mut access = tokens.access_token.clone();
     let resp = client
-        .post(format!("{}/v1/account/link", pro_base_url()))
-        .bearer_auth(&tokens.access_token)
+        .post(format!("{}/v1/account/link-license", pro_base_url()))
+        .bearer_auth(&access)
         .json(&json!({ "key": trimmed }))
         .send()
         .await
         .map_err(|e| format!("cannot reach Pro server: {e}"))?;
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("account link failed: {body}"));
+    let resp = if !resp.status().is_success() && !tokens.refresh_token.is_empty() {
+        let (t2, _) =
+            refresh_account_tokens(&client, secrets, &tokens.refresh_token, install_id).await?;
+        access = t2.access_token;
+        client
+            .post(format!("{}/v1/account/link-license", pro_base_url()))
+            .bearer_auth(&access)
+            .json(&json!({ "key": trimmed }))
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach Pro server: {e}"))?
+    } else {
+        resp
+    };
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "account link failed"));
     }
-    Ok(account_status(secrets).await)
+    let _ = account_activate(secrets, install_id, app_version).await;
+    Ok(account_status(secrets, install_id).await)
 }
 
-pub async fn account_devices(secrets: &Arc<dyn SecretStore>) -> Result<Vec<AccountDevice>, String> {
+pub async fn account_devices(
+    secrets: &Arc<dyn SecretStore>,
+    install_id: &str,
+) -> Result<Vec<AccountDevice>, String> {
     let tokens = read_account_tokens(secrets);
     if tokens.access_token.is_empty() {
         return Ok(Vec::new());
@@ -728,10 +916,24 @@ pub async fn account_devices(secrets: &Arc<dyn SecretStore>) -> Result<Vec<Accou
         .send()
         .await
         .map_err(|e| format!("cannot reach Pro server: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("account devices failed ({})", resp.status()));
+    let resp = if !resp.status().is_success() && !tokens.refresh_token.is_empty() {
+        let (t2, _) =
+            refresh_account_tokens(&client, secrets, &tokens.refresh_token, install_id).await?;
+        client
+            .get(format!("{}/v1/account/devices", pro_base_url()))
+            .bearer_auth(&t2.access_token)
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach Pro server: {e}"))?
+    } else {
+        resp
+    };
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "account devices failed"));
     }
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let body: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     let list = body
         .get("devices")
         .cloned()
@@ -741,9 +943,10 @@ pub async fn account_devices(secrets: &Arc<dyn SecretStore>) -> Result<Vec<Accou
 
 pub async fn account_remove_device(
     secrets: &Arc<dyn SecretStore>,
-    install_id: &str,
+    current_install_id: &str,
+    target_install_id: &str,
 ) -> Result<(), String> {
-    if install_id.trim().is_empty() {
+    if target_install_id.trim().is_empty() {
         return Err("install_id is required".into());
     }
     let tokens = read_account_tokens(secrets);
@@ -752,18 +955,34 @@ pub async fn account_remove_device(
     }
     let client = http_client()?;
     let resp = client
-        .delete(format!(
-            "{}/v1/account/devices/{}",
-            pro_base_url(),
-            url::form_urlencoded::byte_serialize(install_id.trim().as_bytes())
-                .collect::<String>()
-        ))
+        .post(format!("{}/v1/account/devices/remove", pro_base_url()))
         .bearer_auth(&tokens.access_token)
+        .json(&json!({ "install_id": target_install_id.trim() }))
         .send()
         .await
         .map_err(|e| format!("cannot reach Pro server: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("remove account device failed ({})", resp.status()));
+    let resp = if !resp.status().is_success() && !tokens.refresh_token.is_empty() {
+        let (t2, _) = refresh_account_tokens(
+            &client,
+            secrets,
+            &tokens.refresh_token,
+            current_install_id,
+        )
+        .await?;
+        client
+            .post(format!("{}/v1/account/devices/remove", pro_base_url()))
+            .bearer_auth(&t2.access_token)
+            .json(&json!({ "install_id": target_install_id.trim() }))
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach Pro server: {e}"))?
+    } else {
+        resp
+    };
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "remove account device failed"));
     }
     Ok(())
 }
@@ -780,27 +999,42 @@ pub async fn account_activate(
     let _ = ensure_device_seed(secrets);
     let dev_pub = device_public_key_b64(secrets).unwrap_or_default();
     let client = http_client()?;
+    let payload = json!({
+        "install_id": install_id,
+        "device_pubkey": dev_pub,
+        "app": app_version,
+        "platform": host_platform(),
+    });
     let resp = client
         .post(format!("{}/v1/account/activate", pro_base_url()))
         .bearer_auth(&tokens.access_token)
-        .json(&json!({
-            "install_id": install_id,
-            "device_pubkey": dev_pub,
-            "app": app_version,
-            "platform": std::env::consts::OS,
-        }))
+        .json(&payload)
         .send()
         .await
         .map_err(|e| format!("cannot reach Pro server: {e}"))?;
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("account activate failed: {body}"));
+    let resp = if !resp.status().is_success() && !tokens.refresh_token.is_empty() {
+        let (t2, _) =
+            refresh_account_tokens(&client, secrets, &tokens.refresh_token, install_id).await?;
+        client
+            .post(format!("{}/v1/account/activate", pro_base_url()))
+            .bearer_auth(&t2.access_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach Pro server: {e}"))?
+    } else {
+        resp
+    };
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "account activate failed"));
     }
-    let body: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let body: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
     if let Some(key) = body.get("key").and_then(Value::as_str) {
         let _ = secrets.set(PRO_VAULT, PRO_ACCOUNT_LICENSE, key.as_bytes());
     }
-    if let Some(cert) = body.get("certificate").and_then(Value::as_str) {
+    if let Some(cert) = extract_cert(&body) {
         verify_certificate_for_device(cert, Some(&dev_pub))?;
         secrets
             .set(PRO_VAULT, PRO_ACCOUNT_CERT, cert.as_bytes())
@@ -810,9 +1044,23 @@ pub async fn account_activate(
 }
 
 pub fn sign_out_account(secrets: &Arc<dyn SecretStore>) {
+    let access = read_account_tokens(secrets).access_token;
     let _ = secrets.delete(PRO_VAULT, PRO_ACCOUNT_ACCESS);
     let _ = secrets.delete(PRO_VAULT, PRO_ACCOUNT_EMAIL);
     let _ = secrets.delete(PRO_VAULT, LEGACY_ACCOUNT_TOKENS);
+    if !access.is_empty()
+        && let Ok(handle) = tokio::runtime::Handle::try_current()
+    {
+        handle.spawn(async move {
+            if let Ok(client) = http_client() {
+                let _ = client
+                    .post(format!("{}/v1/auth/logout", pro_base_url()))
+                    .bearer_auth(&access)
+                    .send()
+                    .await;
+            }
+        });
+    }
 }
 
 /// Refreshes the stored Pro license certificate against the server when a key or account token is present.
@@ -822,6 +1070,34 @@ pub async fn refresh_certificate(
     install_id: &str,
     app_version: &str,
 ) -> ProStatus {
+    if let Ok(raw_cert) = secrets.get(PRO_VAULT, PRO_ACCOUNT_CERT)
+        && let Ok(tok) = String::from_utf8(raw_cert)
+        && let Ok(cert) = verify_certificate_for_device(&tok, device_public_key_b64(secrets).as_deref())
+        && let Ok(client) = http_client()
+    {
+        let now = chrono::Utc::now().timestamp();
+        if let Ok((dev_pub, sig)) = device_proof_b64(secrets, &cert.license_id, now)
+            && let Ok(resp) = client
+                .post(format!("{}/v1/license/refresh", pro_base_url()))
+                .json(&json!({
+                    "license_id": cert.license_id,
+                    "device_pubkey": dev_pub,
+                    "ts": now,
+                    "sig": sig,
+                }))
+                .send()
+                .await
+            && resp.status().is_success()
+            && let Ok(body) = resp.json::<Value>().await
+            && let Some(fresh) = extract_cert(&body)
+            && verify_certificate_for_device(fresh, Some(&dev_pub)).is_ok()
+            && secrets
+                .set(PRO_VAULT, PRO_ACCOUNT_CERT, fresh.as_bytes())
+                .is_ok()
+        {
+            return read_status(secrets);
+        }
+    }
     if let Ok(raw_key) = secrets.get(PRO_VAULT, PRO_ACCOUNT_LICENSE)
         && let Ok(key) = String::from_utf8(raw_key)
         && !key.trim().is_empty()
@@ -837,10 +1113,19 @@ pub async fn refresh_certificate(
     read_status(secrets)
 }
 
-/// Runs a localhost OAuth callback listener for Pro account sign-in, saves the received
-/// access/refresh tokens into `PRO_VAULT / PRO_ACCOUNT_ACCESS`, and returns the live account status.
+fn random_url_token(n: usize) -> Result<String, String> {
+    let mut bytes = vec![0u8; n];
+    getrandom::getrandom(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(B64_URL.encode(bytes))
+}
+
+/// Runs a localhost PKCE OAuth callback listener for Pro account sign-in via `/auth/google/start`,
+/// exchanges the returned ticket at `/v1/auth/device`, saves tokens/email, activates any attached
+/// license, and returns the live account status.
 pub async fn account_login_oauth<F>(
     secrets: &Arc<dyn SecretStore>,
+    install_id: &str,
+    app_version: &str,
     open_browser: F,
 ) -> Result<ProAccountStatus, String>
 where
@@ -853,20 +1138,21 @@ where
         .await
         .map_err(|e| format!("bind OAuth callback: {e}"))?;
     let port = ln.local_addr().map_err(|e| e.to_string())?.port();
-    let mut state_bytes = [0u8; 16];
-    getrandom::getrandom(&mut state_bytes).map_err(|e| e.to_string())?;
-    let expected_state = hex::encode(state_bytes);
+    let expected_state = random_url_token(32)?;
+    let verifier = random_url_token(48)?;
+    let challenge = B64_URL.encode(Sha256::digest(verifier.as_bytes()));
 
-    let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-    let enc_redir: String = url::form_urlencoded::byte_serialize(redirect_uri.as_bytes()).collect();
-    let login_url = format!(
-        "{}/login?redirect_uri={enc_redir}&state={expected_state}",
-        pro_base_url()
-    );
-    open_browser(&login_url)?;
+    let mut login_url = url::Url::parse(&format!("{}/auth/google/start", pro_base_url()))
+        .map_err(|e| format!("invalid Pro URL: {e}"))?;
+    login_url
+        .query_pairs_mut()
+        .append_pair("port", &port.to_string())
+        .append_pair("state", &expected_state)
+        .append_pair("challenge", &challenge);
+    open_browser(login_url.as_str())?;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-    let (got_state, mut access_token, mut refresh_token, code) = loop {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(300);
+    let ticket = loop {
         let rem = deadline
             .checked_duration_since(tokio::time::Instant::now())
             .ok_or_else(|| "sign-in timed out waiting for browser callback".to_string())?;
@@ -898,65 +1184,73 @@ where
             continue;
         }
         let mut got_state = String::new();
-        let mut access_token = String::new();
-        let mut refresh_token = String::new();
-        let mut code = String::new();
+        let mut ticket = String::new();
         for (k, v) in parsed.query_pairs() {
             match k.as_ref() {
                 "state" => got_state = v.into_owned(),
-                "access_token" => access_token = v.into_owned(),
-                "refresh_token" => refresh_token = v.into_owned(),
-                "code" => code = v.into_owned(),
+                "ticket" => ticket = v.into_owned(),
                 _ => {}
             }
         }
-        let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<html><body><h3>AnyProfile sign-in received. You may close this tab.</h3></body></html>";
-        let _ = stream.write_all(html.as_bytes()).await;
-        break (got_state, access_token, refresh_token, code);
-    };
-
-    if got_state != expected_state {
-        return Err("OAuth state mismatch; please try signing in again".into());
-    }
-
-    if access_token.is_empty() && !code.is_empty() {
-        let client = http_client()?;
-        let resp = client
-            .post(format!("{}/v1/account/exchange", pro_base_url()))
-            .json(&json!({ "code": code, "redirect_uri": redirect_uri }))
-            .send()
-            .await
-            .map_err(|e| format!("exchange sign-in code: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("account sign-in exchange failed ({})", resp.status()));
+        if got_state != expected_state {
+            let _ = stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nstate mismatch")
+                .await;
+            continue;
         }
-        let body: Value = resp.json().await.map_err(|e| e.to_string())?;
-        access_token = body
-            .get("access_token")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        refresh_token = body
-            .get("refresh_token")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-    }
-    if access_token.is_empty() {
-        return Err("sign-in callback did not include an access token".into());
-    }
-
-    let tokens = AccountTokens {
-        access_token,
-        refresh_token,
-        access_expires_at: 0,
-        refresh_expires_at: 0,
+        if ticket.is_empty() {
+            let _ = stream
+                .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nmissing ticket")
+                .await;
+            continue;
+        }
+        let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n<!doctype html><meta charset=utf-8><title>AnyProfile</title><body style=\"font-family:system-ui;padding:40px\">Signed in. You can close this tab and return to AnyProfile.<script>history.replaceState(null, \"\", \"/callback\");setTimeout(function(){window.close()},600)</script></body>";
+        let _ = stream.write_all(html.as_bytes()).await;
+        break ticket;
     };
-    let raw = serde_json::to_vec(&tokens).map_err(|e| e.to_string())?;
-    secrets
-        .set(PRO_VAULT, PRO_ACCOUNT_ACCESS, &raw)
-        .map_err(|e| e.to_string())?;
-    Ok(account_status(secrets).await)
+
+    let client = http_client()?;
+    let resp = client
+        .post(format!("{}/v1/auth/device", pro_base_url()))
+        .json(&json!({
+            "ticket": ticket,
+            "verifier": verifier,
+            "install_id": install_id,
+        }))
+        .send()
+        .await
+        .map_err(|e| format!("exchange sign-in ticket: {e}"))?;
+    let status = resp.status();
+    let raw = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "account sign-in failed"));
+    }
+    let body: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("invalid sign-in response: {e}"))?;
+    let tokens: AccountTokens = body
+        .get("tokens")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .ok_or_else(|| "sign-in response missing tokens".to_string())?;
+    if tokens.access_token.is_empty() {
+        return Err("sign-in response did not include an access token".into());
+    }
+    save_account_tokens(secrets, &tokens)?;
+
+    let exchanged = body
+        .get("account")
+        .map(parse_account_status)
+        .unwrap_or_else(|| ProAccountStatus {
+            signed_in: true,
+            ..Default::default()
+        });
+    if !exchanged.email.is_empty() {
+        let _ = secrets.set(PRO_VAULT, PRO_ACCOUNT_EMAIL, exchanged.email.as_bytes());
+    }
+    if exchanged.license.is_some() {
+        let _ = account_activate(secrets, install_id, app_version).await;
+    }
+    Ok(account_status(secrets, install_id).await)
 }
 
 #[cfg(test)]
@@ -988,5 +1282,194 @@ mod tests {
         let mut traversal = good.clone();
         traversal.version = "../evil".into();
         assert!(!verify_runtime_with_key(&traversal, kp.public_key().as_ref()));
+    }
+
+    #[tokio::test]
+    async fn oauth_pkce_login_refresh_and_account_endpoints_match_server_contract() {
+        use std::sync::Mutex;
+        use storage_core::secrets::MemorySecretStore;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let seen_paths: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_paths);
+        let expected_challenge: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let ch_clone = Arc::clone(&expected_challenge);
+
+        let ln = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = ln.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut account_hits = 0usize;
+            for _ in 0..8 {
+                let Ok((mut s, _)) = ln.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 16384];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    continue;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let first = req.lines().next().unwrap_or_default().to_string();
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or_default().to_string();
+                let path = parts.next().unwrap_or_default().to_string();
+                let body = req.split("\r\n\r\n").nth(1).unwrap_or_default();
+                seen_clone.lock().unwrap().push(format!("{method} {path}"));
+
+                let (status, resp_body) = match (method.as_str(), path.as_str()) {
+                    ("POST", "/v1/auth/device") => {
+                        let v: Value = serde_json::from_str(body).unwrap();
+                        assert_eq!(v["ticket"], "tkt-123");
+                        assert_eq!(v["install_id"], "inst-test");
+                        let verifier = v["verifier"].as_str().unwrap();
+                        let got_ch = B64_URL.encode(Sha256::digest(verifier.as_bytes()));
+                        assert_eq!(got_ch, *ch_clone.lock().unwrap());
+                        (
+                            "200 OK",
+                            json!({
+                                "tokens": {
+                                    "access_token": "acc-1",
+                                    "refresh_token": "ref-1",
+                                    "access_expires_at": 0,
+                                    "refresh_expires_at": 0
+                                },
+                                "account": {
+                                    "signed_in": true,
+                                    "email": "user@example.com",
+                                    "name": "Test User"
+                                }
+                            })
+                            .to_string(),
+                        )
+                    }
+                    ("GET", "/v1/account") => {
+                        account_hits += 1;
+                        if account_hits == 1 {
+                            (
+                                "200 OK",
+                                json!({
+                                    "signed_in": true,
+                                    "email": "user@example.com",
+                                    "name": "Test User"
+                                })
+                                .to_string(),
+                            )
+                        } else {
+                            ("401 Unauthorized", json!({"error": "expired"}).to_string())
+                        }
+                    }
+                    ("POST", "/v1/auth/refresh") => {
+                        let v: Value = serde_json::from_str(body).unwrap();
+                        assert_eq!(v["refresh_token"], "ref-1");
+                        assert_eq!(v["install_id"], "inst-test");
+                        (
+                            "200 OK",
+                            json!({
+                                "tokens": {
+                                    "access_token": "acc-2",
+                                    "refresh_token": "ref-2"
+                                },
+                                "account": {
+                                    "signed_in": true,
+                                    "email": "user@example.com",
+                                    "name": "Refreshed User"
+                                }
+                            })
+                            .to_string(),
+                        )
+                    }
+                    ("POST", "/v1/account/link-license") => {
+                        let v: Value = serde_json::from_str(body).unwrap();
+                        assert_eq!(v["key"], "APRO-TEST-KEY");
+                        (
+                            "200 OK",
+                            json!({"signed_in": true, "email": "user@example.com"}).to_string(),
+                        )
+                    }
+                    ("POST", "/v1/account/devices/remove") => {
+                        let v: Value = serde_json::from_str(body).unwrap();
+                        assert_eq!(v["install_id"], "other-mac");
+                        ("200 OK", "{}".to_string())
+                    }
+                    _ => ("404 Not Found", json!({"error": "not_found"}).to_string()),
+                };
+                let http = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                    resp_body.len()
+                );
+                let _ = s.write_all(http.as_bytes()).await;
+            }
+        });
+
+        *TEST_BASE_URL.lock().unwrap() = Some(format!("http://{addr}"));
+        let secrets: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+
+        let ch_setter = Arc::clone(&expected_challenge);
+        let st = account_login_oauth(&secrets, "inst-test", "2.1.3", move |url| {
+            let parsed = url::Url::parse(url).unwrap();
+            assert_eq!(parsed.path(), "/auth/google/start");
+            let mut port = String::new();
+            let mut state = String::new();
+            let mut challenge = String::new();
+            for (k, v) in parsed.query_pairs() {
+                match k.as_ref() {
+                    "port" => port = v.into_owned(),
+                    "state" => state = v.into_owned(),
+                    "challenge" => challenge = v.into_owned(),
+                    _ => {}
+                }
+            }
+            assert!(!port.is_empty());
+            assert_eq!(state.len(), 43);
+            assert_eq!(challenge.len(), 43);
+            *ch_setter.lock().unwrap() = challenge;
+
+            // Simulate stray bad-state hit followed by real Google OAuth callback.
+            tokio::spawn(async move {
+                let c = reqwest::Client::new();
+                let bad = c
+                    .get(format!("http://127.0.0.1:{port}/callback?state=wrong&ticket=bad"))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+                let ok = c
+                    .get(format!(
+                        "http://127.0.0.1:{port}/callback?state={state}&ticket=tkt-123"
+                    ))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(ok.status(), reqwest::StatusCode::OK);
+            });
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+        assert!(st.signed_in);
+        assert_eq!(st.email, "user@example.com");
+
+        // Second account_status triggers 401 -> /v1/auth/refresh flow.
+        let refreshed = account_status(&secrets, "inst-test").await;
+        assert!(refreshed.signed_in);
+        assert_eq!(refreshed.name, "Refreshed User");
+
+        // Link license & remove account device hit exact server paths.
+        account_remove_device(&secrets, "inst-test", "other-mac")
+            .await
+            .unwrap();
+        let _ = account_link(&secrets, "inst-test", "APRO-TEST-KEY", "2.1.3").await;
+
+        *TEST_BASE_URL.lock().unwrap() = None;
+        server.abort();
+
+        let paths = seen_paths.lock().unwrap();
+        assert!(paths.contains(&"POST /v1/auth/device".to_string()));
+        assert!(paths.contains(&"GET /v1/account".to_string()));
+        assert!(paths.contains(&"POST /v1/auth/refresh".to_string()));
+        assert!(paths.contains(&"POST /v1/account/link-license".to_string()));
+        assert!(paths.contains(&"POST /v1/account/devices/remove".to_string()));
     }
 }

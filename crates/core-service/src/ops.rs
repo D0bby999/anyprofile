@@ -1052,9 +1052,15 @@ impl CoreService {
     where
         F: FnOnce(&str) -> Result<(), String>,
     {
-        let st = pro::account_login_oauth(&self.secrets, open_browser).await?;
+        let st =
+            pro::account_login_oauth(&self.secrets, &self.install_id(), &self.version, open_browser)
+                .await?;
         self.notify("pro");
         Ok(st)
+    }
+
+    pub async fn pro_portal_url(&self) -> Result<String, String> {
+        pro::portal_url(&self.secrets, &self.install_id()).await
     }
 
     pub fn install_id(&self) -> String {
@@ -1093,29 +1099,30 @@ impl CoreService {
     }
 
     pub async fn pro_devices(&self) -> Result<Vec<DeviceInfo>, String> {
-        pro::license_devices(&self.secrets, &self.install_id()).await
+        pro::license_devices(&self.secrets).await
     }
 
     pub async fn pro_remove_device(&self, target_install_id: &str) -> Result<(), String> {
-        pro::remove_license_device(&self.secrets, &self.install_id(), target_install_id).await
+        pro::remove_license_device(&self.secrets, target_install_id).await
     }
 
     pub async fn pro_account_status(&self) -> ProAccountStatus {
-        pro::account_status(&self.secrets).await
+        pro::account_status(&self.secrets, &self.install_id()).await
     }
 
     pub async fn pro_account_link(&self, key: &str) -> Result<ProAccountStatus, String> {
-        let st = pro::account_link(&self.secrets, key).await?;
+        let st =
+            pro::account_link(&self.secrets, &self.install_id(), key, &self.version).await?;
         self.notify("pro");
         Ok(st)
     }
 
     pub async fn pro_account_devices(&self) -> Result<Vec<AccountDevice>, String> {
-        pro::account_devices(&self.secrets).await
+        pro::account_devices(&self.secrets, &self.install_id()).await
     }
 
     pub async fn pro_account_remove_device(&self, install_id: &str) -> Result<(), String> {
-        pro::account_remove_device(&self.secrets, install_id).await
+        pro::account_remove_device(&self.secrets, &self.install_id(), install_id).await
     }
 
     pub async fn pro_account_activate(&self) -> Result<ProStatus, String> {
@@ -1369,7 +1376,7 @@ impl CoreService {
         dev.android_id = apk_rec.android_id.clone();
 
         if let Some(adb) = self.avo.adb_for(&target_id) {
-            adb.wait_boot(Duration::from_secs(90)).await?;
+            adb.wait_boot(mobile_engine::adb::BOOT_TIMEOUT).await?;
             let installed = adb
                 .shell(&format!("pm path {pkg}"), Duration::from_secs(8))
                 .await
