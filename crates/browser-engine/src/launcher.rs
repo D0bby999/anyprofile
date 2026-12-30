@@ -1002,7 +1002,10 @@ mod tests {
         launcher.touch("agent-stale");
         assert!(launcher.idle_agent_profiles(AGENT_IDLE_TIMEOUT, now).is_empty());
 
-        assert_eq!(should_restart_for_missing_pipe(true, true, false), cfg!(unix));
+        assert_eq!(
+            should_restart_for_missing_pipe(true, true, false),
+            cfg!(any(unix, windows))
+        );
         assert!(!should_restart_for_missing_pipe(false, true, false));
         assert!(!should_restart_for_missing_pipe(true, true, true));
     }
