@@ -744,33 +744,11 @@ async fn dispatch_tool_depth(
         }
         "list_uploads" => {
             let dir = st.svc.dirs.root.join("uploads");
-            let mut names = Vec::new();
-            if let Ok(rd) = fs::read_dir(&dir) {
-                for ent in rd.flatten() {
-                    if ent.path().is_file()
-                        && let Some(n) = ent.file_name().to_str()
-                    {
-                        names.push(n.to_string());
-                    }
-                }
-            }
-            names.sort();
-            json_result(&names)
+            json_result(&list_upload_entries(&dir))
         }
         "delete_upload" => {
-            let name = str_arg(args, "name").trim();
-            if name.is_empty()
-                || name.contains('/')
-                || name.contains('\\')
-                || name.contains("..")
-                || name == "."
-            {
-                return Err("invalid upload filename".into());
-            }
-            let p = st.svc.dirs.root.join("uploads").join(name);
-            if p.is_file() {
-                fs::remove_file(&p).map_err(|e| e.to_string())?;
-            }
+            let uploads_dir = st.svc.dirs.root.join("uploads");
+            delete_upload_entry(&uploads_dir, str_arg(args, "name"))?;
             text_result("deleted")
         }
         "captcha_check" => {
@@ -1344,6 +1322,87 @@ fn str_vec_arg(args: &Value, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn list_upload_entries(uploads_dir: &std::path::Path) -> Vec<String> {
+    fn walk(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
+        if out.len() >= 500 {
+            return;
+        }
+        let Ok(rd) = fs::read_dir(dir) else {
+            return;
+        };
+        for ent in rd.flatten() {
+            if out.len() >= 500 {
+                break;
+            }
+            let name = ent.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(ft) = ent.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = ent.path();
+            if ft.is_dir() {
+                walk(root, &path, out);
+            } else if ft.is_file()
+                && let Ok(rel) = path.strip_prefix(root)
+            {
+                out.push(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut names = Vec::new();
+    walk(uploads_dir, uploads_dir, &mut names);
+    names.sort();
+    names
+}
+
+fn delete_upload_entry(uploads_dir: &std::path::Path, raw_name: &str) -> Result<(), String> {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || std::path::Path::new(trimmed).is_absolute()
+    {
+        return Err("invalid upload filename".into());
+    }
+    let rel = std::path::Path::new(trimmed);
+    if rel.components().any(|c| {
+        matches!(
+            c,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    }) {
+        return Err("invalid upload filename".into());
+    }
+    let canon_root = fs::canonicalize(uploads_dir)
+        .map_err(|e| format!("uploads directory unavailable: {e}"))?;
+    let target = uploads_dir.join(rel);
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    if meta.file_type().is_symlink() {
+        return Err("invalid upload filename".into());
+    }
+    let canon = fs::canonicalize(&target).map_err(|e| e.to_string())?;
+    if !canon.starts_with(&canon_root) || canon == canon_root {
+        return Err("invalid upload filename".into());
+    }
+    if canon.is_dir() {
+        fs::remove_dir_all(&canon).map_err(|e| e.to_string())?;
+    } else if canon.is_file() {
+        fs::remove_file(&canon).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 fn resolve_safe_upload_paths(
     uploads_dir: &std::path::Path,
     raw_files: &[String],
@@ -1507,9 +1566,9 @@ fn tool_definitions() -> Vec<Value> {
         tool("extract", "Extract text or attribute values from elements matching a CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "selector": s("CSS selector"), "attr": s("Optional HTML attribute"), "limit": i("Max results")}), &["profile", "selector"]),
         tool("find", "Find elements by text, ARIA role, or CSS selector.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "text": s("Text query"), "role": s("ARIA role"), "selector": s("CSS selector")}), &["profile"]),
         tool("wait_for", "Wait until text, selector, or URL substring appears.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "text": s("Text to wait for"), "selector": s("Selector to wait for"), "url": s("URL substring"), "timeout_ms": i("Timeout in ms (max 30000)")}), &["profile"]),
-        tool("upload_file", "Set file(s) on a file input element.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref"), "selector": s("CSS selector"), "path": s("File path"), "files": {"type": "array", "items": {"type": "string"}}}), &["profile"]),
-        tool("list_uploads", "List staged files in the AnyProfile uploads folder.", json!({}), &[]),
-        tool("delete_upload", "Delete a file from the AnyProfile uploads folder.", json!({"name": s("Filename")}), &["name"]),
+        tool("upload_file", "Set file(s) on a file input element or click an upload trigger button to intercept its file chooser dialog.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID"), "ref": s("Element ref (file input or upload button)"), "selector": s("CSS selector (file input or upload button)"), "path": s("File path"), "files": {"type": "array", "items": {"type": "string"}}}), &["profile"]),
+        tool("list_uploads", "List staged files (including subdirectories) in the AnyProfile uploads folder.", json!({}), &[]),
+        tool("delete_upload", "Delete a staged file or folder from the AnyProfile uploads folder.", json!({"name": s("Relative filename or subfolder")}), &["name"]),
         tool("captcha_check", "Check whether the page currently displays a CAPTCHA/anti-bot challenge.", json!({"profile": s("Profile ID, #serial, or name"), "tab": s("Optional tab ID")}), &["profile"]),
         tool("download_media", "Download video or audio via yt-dlp using optional profile proxy/cookies.", json!({"url": s("Media URL"), "profile": s("Optional profile ID/name"), "audio_only": b("Extract audio only"), "quality": s("Target quality"), "out_dir": s("Optional output directory")}), &["url"]),
 
@@ -1606,6 +1665,20 @@ mod tests {
         assert!(
             resolve_safe_upload_paths(&uploads, &[secret.to_string_lossy().into_owned()]).is_err()
         );
+
+        fs::create_dir_all(uploads.join("ep1")).unwrap();
+        fs::write(uploads.join("ep1/video.mp4"), "vid").unwrap();
+        fs::write(uploads.join(".DS_Store"), "x").unwrap();
+        assert_eq!(
+            list_upload_entries(&uploads),
+            vec!["doc.txt".to_string(), "ep1/video.mp4".to_string()]
+        );
+        assert!(resolve_safe_upload_paths(&uploads, &["ep1/video.mp4".into()]).is_ok());
+
+        assert!(delete_upload_entry(&uploads, "../secrets.vault").is_err());
+        assert!(delete_upload_entry(&uploads, ".").is_err());
+        delete_upload_entry(&uploads, "ep1").unwrap();
+        assert!(!uploads.join("ep1").exists());
     }
 
     #[test]
