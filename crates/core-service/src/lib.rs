@@ -408,5 +408,11 @@ mod tests {
         let esig = base64::engine::general_purpose::STANDARD.encode(kp.sign(&emsg).as_ref());
         assert!(crate::updater::verify_engines_with_key(pub_b, eng_raw, &esig).is_ok());
         assert!(crate::updater::verify_engines_with_key(pub_b, b"[]", &esig).is_err());
+
+        // APK host helpers must return real errors when host is stopped (never fake success),
+        // and empty device_id in list_uncataloged_apks must resolve cleanly without panicking.
+        assert!(svc.close_apk("com.example.game", false).await.is_err());
+        assert!(svc.clear_apk_storage("com.example.game", true).await.is_err());
+        assert!(svc.list_uncataloged_apks("").await.unwrap().is_empty());
     }
 }

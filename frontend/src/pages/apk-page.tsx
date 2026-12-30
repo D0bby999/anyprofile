@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Api, mobile as mobileModels, onDataChanged, onMobileChanged, service, store } from '../api'
 import { t } from '../i18n'
 import { errorText, fold } from '../lib/format'
@@ -9,6 +9,9 @@ import { ApkDrawer } from '../components/apk-drawer'
 import { Dialog } from '../components/dialog'
 import { EmptyState } from '../components/empty-state'
 import { Icon } from '../components/icons'
+import { MobileStudio } from '../components/mobile-studio'
+import { MobileSyncDialog } from '../components/mobile-sync-dialog'
+import { MobileViewer } from '../components/mobile-viewer'
 import { NewApkDialog, type PendingStoreConfig } from '../components/new-apk-dialog'
 import { PageHead } from '../components/page-head'
 import { PopMenu } from '../components/pop-menu'
@@ -32,6 +35,11 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   const [proxies, setProxies] = useState<service.ProxyRow[]>([])
   const [query, setQuery] = useState('')
   const [activePkg, setActivePkg] = useState<string | null>(null)
+  const [selectedAccId, setSelectedAccId] = useState<string | null>(null)
+  const [expandedPkgs, setExpandedPkgs] = useState<Set<string>>(() => new Set())
+  const [studioOpen, setStudioOpen] = useState(false)
+  const [syncOpen, setSyncOpen] = useState(false)
+  const [viewing, setViewing] = useState<service.MobileRow | null>(null)
   const [editingPkg, setEditingPkg] = useState<string | null>(null)
   const [editingLabel, setEditingLabel] = useState('')
   const [busyPkgs, setBusyPkgs] = useState<Set<string>>(() => new Set())
@@ -110,6 +118,9 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   useEffect(() => onDataChanged(['apk', 'mobile'], reload), [reload])
   useEffect(() => onDataChanged(['proxies'], reloadProxies), [])
   useEffect(() => onMobileChanged((info) => {
+    setApkHost((cur) => (cur && cur.hostId && cur.hostId === info.deviceId
+      ? service.APKHostInfo.createFrom({ ...cur, state: info.state })
+      : cur))
     setAccounts((cur) => {
       if (!cur.some((a) => a.id === info.deviceId)) return cur
       const afk = typeof (info as { afkBackground?: boolean }).afkBackground === 'boolean'
@@ -201,6 +212,8 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
       toast.success(t.apk.multiAccDone(created?.length ?? multiAccCount))
       setMultiAccApp(null)
       reloadAccounts()
+      setExpandedPkgs((cur) => { const next = new Set(cur); next.add(targetPkg); return next })
+      setSelectedAccId(null)
       setActivePkg(targetPkg)
     } catch (e) {
       toast.error(errorText(e))
@@ -209,16 +222,129 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     }
   }
 
+  const toggleExpanded = (pkg: string) => {
+    setExpandedPkgs((cur) => {
+      const next = new Set(cur)
+      if (next.has(pkg)) next.delete(pkg)
+      else next.add(pkg)
+      return next
+    })
+  }
+
   const startAccount = async (acc: service.APKAccountRow) => {
     addBusyAcc(acc.id)
     try {
       const res = await Api.StartMobileDevice(acc.id)
-      if (res?.warning === 'ram_tight') toast.error(t.mobile.ramTight)
+      if (res?.warning === 'ram_tight') toast.info(t.mobile.ramTight)
       reloadAccounts()
     } catch (e) {
       toast.error(errorText(e))
     } finally {
       delBusyAcc(acc.id)
+    }
+  }
+
+  const showAccount = async (acc: service.APKAccountRow) => {
+    addBusyAcc(acc.id)
+    try {
+      await Api.ShowMobileDevice(acc.id)
+      reloadAccounts()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      delBusyAcc(acc.id)
+    }
+  }
+
+  const showHost = async () => {
+    if (!apkHost?.hostId) return
+    setHostBusy(true)
+    try {
+      await Api.ShowMobileDevice(apkHost.hostId)
+      refreshHost()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      setHostBusy(false)
+    }
+  }
+
+  const openAllAccounts = async (app: store.MobileAPK) => {
+    const list = accountsByPkg.get(app.package) ?? []
+    const stoppedIds = list.filter((a) => a.state !== 'running').map((a) => a.id)
+    const needHost = !hostRunning || (apkHost?.activePackage || '') !== app.package
+    if (stoppedIds.length === 0 && !needHost) {
+      const firstRunning = list.find((a) => a.state === 'running')
+      if (firstRunning) await showAccount(firstRunning)
+      else if (hostRunning && apkHost?.hostId) await showHost()
+      return
+    }
+    if (needHost) {
+      await launch(app)
+    }
+    if (stoppedIds.length === 0) return
+    stoppedIds.forEach(addBusyAcc)
+    try {
+      if (Api.BulkStartMobileDevices) {
+        const res = await Api.BulkStartMobileDevices(stoppedIds)
+        if (res?.failed > 0 && res.errors?.length) toast.error(res.errors[0])
+      } else {
+        for (const id of stoppedIds) await Api.StartMobileDevice(id)
+      }
+      reloadAccounts()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      stoppedIds.forEach(delBusyAcc)
+    }
+  }
+
+  const arrangeWindows = async (layout: string) => {
+    try {
+      const n = await Api.ArrangeMobileWindows(layout)
+      toast.success(t.mobile.arranged(n))
+    } catch (e) {
+      toast.error(errorText(e))
+    }
+  }
+
+  const afkAllRunning = async () => {
+    const ids = accounts.filter((a) => a.state === 'running' && !a.afkBackground).map((a) => a.id)
+    if (ids.length === 0) return
+    ids.forEach(addBusyAcc)
+    try {
+      if (Api.BulkSendMobileToAFK) {
+        await Api.BulkSendMobileToAFK(ids)
+      } else {
+        for (const id of ids) await Api.SendMobileToAFK(id)
+      }
+      toast.success(t.mobile.afkBgDone)
+      reloadAccounts()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      ids.forEach(delBusyAcc)
+    }
+  }
+
+  const stopAllRunning = async () => {
+    const runningIds = accounts.filter((a) => a.state === 'running').map((a) => a.id)
+    if (runningIds.length === 0 && !hostRunning) return
+    setHostBusy(true)
+    runningIds.forEach(addBusyAcc)
+    try {
+      if (runningIds.length > 0) {
+        if (Api.BulkStopMobileDevices) await Api.BulkStopMobileDevices(runningIds)
+        else for (const id of runningIds) await Api.StopMobileDevice(id)
+      }
+      if (hostRunning) await Api.StopAPKHost()
+      reloadAccounts()
+      refreshHost()
+    } catch (e) {
+      toast.error(errorText(e))
+    } finally {
+      runningIds.forEach(delBusyAcc)
+      setHostBusy(false)
     }
   }
 
@@ -309,12 +435,13 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     } catch (e) { toast.error(errorText(e)) } finally { setHostBusy(false) }
   }
 
+  const hostActivePkg = hostRunning ? (apkHost?.activePackage || '') : ''
+
   const stopHost = async () => {
-    const runningAccounts = accounts.filter((a) => a.state === 'running').length
-    if (hostRunning || runningAccounts > 0) {
+    if (hostRunning) {
       const ok = await confirm({
         title: t.apk.hostStopTitle,
-        body: runningAccounts > 0 ? t.apk.hostStopBodyAccs(runningAccounts) : t.apk.hostStopBody,
+        body: t.apk.hostStopBody,
         confirm: t.apk.hostStop,
         danger: true,
       })
@@ -456,6 +583,10 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
 
   const active = activePkg ? apps.find((a) => a.package === activePkg) ?? null : null
   const proxyById = useMemo(() => new Map(proxies.map((p) => [p.id, p])), [proxies])
+  const freeProxyCount = useMemo(
+    () => proxies.filter((p) => p.assignable && (!p.usedBy || p.usedBy.length === 0)).length,
+    [proxies],
+  )
   const accountsByPkg = useMemo(() => {
     const m = new Map<string, service.APKAccountRow[]>()
     for (const acc of accounts) {
@@ -465,6 +596,28 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     }
     return m
   }, [accounts])
+  const runningAccounts = useMemo(
+    () => accounts.filter((a) => a.state === 'running'),
+    [accounts],
+  )
+  const runningApkRows = useMemo<service.MobileRow[]>(() => {
+    const list: service.MobileRow[] = [...runningAccounts]
+    if (hostRunning && apkHost?.hostId) {
+      list.unshift(service.MobileRow.createFrom({
+        id: apkHost.hostId,
+        name: t.apk.mainAccount,
+        state: 'running',
+        ramMb: apkHost.ramMb || 2048,
+        cpus: apkHost.cpus || 2,
+      }))
+    }
+    return list
+  }, [runningAccounts, hostRunning, apkHost])
+  const runningSessionCount = runningAccounts.length + (hostRunning ? 1 : 0)
+  const nonAfkRunningAccounts = useMemo(
+    () => runningAccounts.filter((a) => !a.afkBackground),
+    [runningAccounts],
+  )
 
   const visible = useMemo(() => {
     const q = fold(query.trim())
@@ -559,6 +712,11 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
 
   const remove = async (app: store.MobileAPK) => {
     const linked = accountsByPkg.get(app.package) ?? []
+    const runningLinked = linked.filter((a) => a.state === 'running').length
+    if (runningLinked > 0) {
+      toast.error(t.apk.stopRunningFirst(runningLinked))
+      return
+    }
     const ok = await confirm({
       title: t.apk.removeTitle(app.label),
       body: linked.length > 0 ? t.apk.removeBodyLinked(app.label, linked.length) : t.apk.removeBody,
@@ -568,7 +726,10 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
     if (!ok) return
     setApps((cur) => cur.filter((x) => x.package !== app.package))
     setDetected((cur) => cur.filter((x) => x.package !== app.package))
-    if (activePkg === app.package) setActivePkg(null)
+    if (activePkg === app.package) {
+      setActivePkg(null)
+      setSelectedAccId(null)
+    }
     try {
       await Api.TrashAPK(app.package)
       storeBaselineRef.current.add(app.package)
@@ -588,6 +749,26 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
   return (
     <>
       <PageHead title={t.apk.title} badge={t.apk.badge} sub={t.apk.total(apps.length)}>
+        {runningSessionCount > 0 && (
+          <>
+            <button type="button" className="btn sm nodrag" onClick={() => arrangeWindows('row')} title={t.mobile.arrangeRow}>
+              {t.mobile.arrangeRow}
+            </button>
+            <button type="button" className="btn sm nodrag" onClick={() => arrangeWindows('expose')} title={t.mobile.arrangeGrid}>
+              {t.mobile.arrangeGrid}
+            </button>
+            {runningApkRows.length > 0 && (
+              <button type="button" className="btn sm nodrag" onClick={() => setStudioOpen(true)}>
+                Mobile Studio
+              </button>
+            )}
+            {runningApkRows.length >= 2 && (
+              <button type="button" className="btn sm nodrag" onClick={() => setSyncOpen(true)}>
+                {t.mobile.sync}
+              </button>
+            )}
+          </>
+        )}
         <button type="button" className="btn nodrag" disabled={!canUse} onClick={openNewDialog}>
           <Icon name="plus" />{t.apk.addApk}
         </button>
@@ -646,7 +827,9 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
           const meterCls = ramPct >= 88 ? ' is-tight' : ramPct >= 74 ? ' is-warn' : ''
           const usedGb = (hostStats.usedRamMb / 1024).toFixed(1)
           const totalGb = (hostStats.totalRamMb / 1024).toFixed(0)
-          const hostLabel = t.apk.hostState[apkHost?.state || 'stopped'] || t.apk.hostState.stopped
+          const hostLabel = runningAccounts.length > 0
+            ? `${t.apk.runningSummary(runningSessionCount)}`
+            : (t.apk.hostState[apkHost?.state || 'stopped'] || t.apk.hostState.stopped)
           const diskLabel = apkHost && apkHost.diskMb > 0 ? ` · ${(apkHost.diskMb / 1024).toFixed(1)} GB` : ''
           return (
             <div className="mobile-gov-bar" role="region" aria-label="APK Host capacity">
@@ -659,6 +842,7 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                 <span className="mobile-gov-stat">{t.mobile.govCpu(Math.round(hostStats.cpuPercent))}</span>
                 <span className="mobile-gov-sep" aria-hidden="true" />
                 <span className="mobile-gov-hint">
+                  <span className={`apk-acc-dot${runningSessionCount > 0 ? ' is-run' : ''}`} aria-hidden="true" />
                   {hostLabel}{diskLabel}
                 </span>
               </div>
@@ -673,6 +857,10 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                     )
                   })}
                 </div>
+                <button type="button" className="mobile-gov-toggle" aria-pressed={hostStats.focusAudio}
+                  title={t.mobile.govFocusAudioTip} onClick={toggleFocusAudio}>
+                  <span className="mobile-gov-dot" aria-hidden="true" />{t.mobile.govFocusAudio}
+                </button>
                 <button
                   ref={hostMenuBtn}
                   type="button"
@@ -738,7 +926,24 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                     </button>
                   )}
                 </PopMenu>
-                {hostRunning && (
+                {hostRunning && apkHost?.hostId && (
+                  <button type="button" className="mobile-gov-toggle" disabled={hostBusy} onClick={showHost} title={t.apk.showHost}>
+                    <Icon name="monitor" className="icon xs" />
+                    <span>{t.apk.showHost}</span>
+                  </button>
+                )}
+                {nonAfkRunningAccounts.length > 0 && (
+                  <button type="button" className="mobile-gov-toggle" disabled={hostBusy} onClick={afkAllRunning} title={t.apk.afkAll}>
+                    <Icon name="moon" className="icon xs" />
+                    <span>{t.apk.afkAll}</span>
+                  </button>
+                )}
+                {runningAccounts.length > 0 ? (
+                  <button type="button" className="mobile-gov-toggle is-danger" disabled={hostBusy} onClick={stopAllRunning}>
+                    <Icon name="power" className="icon xs" />
+                    <span>{t.apk.stopAll}</span>
+                  </button>
+                ) : hostRunning && (
                   <button type="button" className="mobile-gov-toggle is-danger" disabled={hostBusy} onClick={stopHost}>
                     <Icon name="power" className="icon xs" />
                     <span>{t.apk.hostStop}</span>
@@ -795,8 +1000,6 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                       <th scope="col" className="col-no">{t.profiles.colNo}</th>
                       <th scope="col">{t.apk.colApp}</th>
                       <th scope="col" className="apk-col-proxy">{t.apk.colProxy}</th>
-                      <th scope="col" className="apk-col-abi">{t.apk.colAbi}</th>
-                      <th scope="col" className="apk-col-shortcut">{t.apk.colShortcut}</th>
                       <th scope="col" className="col-actions" />
                     </tr>
                   </thead>
@@ -805,147 +1008,330 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
                       const working = busyPkgs.has(app.package)
                       const isActive = activePkg === app.package
                       const appAccounts = accountsByPkg.get(app.package) ?? []
-                      const runningAccs = appAccounts.filter((a) => a.state === 'running').length
+                      const hasMulti = appAccounts.length > 0
+                      const totalAccs = appAccounts.length + 1
+                      const isOnHost = hostRunning && hostActivePkg === app.package
+                      const runningAccs = appAccounts.filter((a) => a.state === 'running').length + (isOnHost ? 1 : 0)
+                      const proxiedCount = (app.proxyId ? 1 : 0) + appAccounts.filter((a) => !!a.proxyId).length
+                      const expanded = hasMulti && expandedPkgs.has(app.package)
                       return (
-                        <tr
-                          key={app.package}
-                          className={isActive ? 'active' : undefined}
-                          aria-current={isActive ? 'true' : undefined}
-                          onClick={(e) => {
-                            if (e.detail <= 1 && !(e.target as HTMLElement).closest('button, select, input, a')) {
-                              setActivePkg((cur) => (cur === app.package ? null : app.package))
-                            }
-                          }}
-                          onDoubleClick={(e) => {
-                            if (!canUse || working) return
-                            if ((e.target as HTMLElement).closest('button, select, input, a')) return
-                            void launch(app)
-                          }}
-                        >
-                          <td className="col-no">{i + 1}</td>
-                          <td>
-                            <div className="apk-id">
-                              <div className="apk-icon">
-                                {app.iconData ? (
-                                  <img src={app.iconData} alt="" />
-                                ) : (
-                                  <span>{app.label.slice(0, 2).toUpperCase()}</span>
-                                )}
-                              </div>
-                              <div className="min0">
-                                {editingPkg === app.package ? (
-                                  <input
-                                    className="input apk-name-input"
-                                    autoFocus
-                                    value={editingLabel}
-                                    aria-label={`${t.apk.renameApp} ${app.label}`}
-                                    onChange={(e) => setEditingLabel(e.target.value)}
-                                    onBlur={() => { void saveInlineRename(app) }}
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') { e.preventDefault(); void saveInlineRename(app) }
-                                      if (e.key === 'Escape') { e.preventDefault(); setEditingPkg(null) }
-                                    }}
-                                  />
-                                ) : (
-                                  <div className="apk-name-row">
-                                    <div className="apk-name" title={app.label}>{app.label}</div>
-                                    {appAccounts.length > 0 && (
+                        <Fragment key={app.package}>
+                          <tr
+                            className={isActive ? 'active' : undefined}
+                            aria-current={isActive ? 'true' : undefined}
+                            onClick={(e) => {
+                              if (e.detail <= 1 && !(e.target as HTMLElement).closest('button, select, input, a')) {
+                                setSelectedAccId(null)
+                                setActivePkg((cur) => (cur === app.package ? null : app.package))
+                              }
+                            }}
+                            onDoubleClick={(e) => {
+                              if (!canUse || working) return
+                              if ((e.target as HTMLElement).closest('button, select, input, a')) return
+                              if (hasMulti) toggleExpanded(app.package)
+                              else void launch(app)
+                            }}
+                          >
+                            <td className="col-no">{i + 1}</td>
+                            <td>
+                              <div className="apk-id">
+                                <div className="apk-icon">
+                                  {app.iconData ? (
+                                    <img src={app.iconData} alt="" />
+                                  ) : (
+                                    <span>{app.label.slice(0, 2).toUpperCase()}</span>
+                                  )}
+                                </div>
+                                <div className="min0">
+                                  {editingPkg === app.package ? (
+                                    <input
+                                      className="input apk-name-input"
+                                      autoFocus
+                                      value={editingLabel}
+                                      aria-label={`${t.apk.renameApp} ${app.label}`}
+                                      onChange={(e) => setEditingLabel(e.target.value)}
+                                      onBlur={() => { void saveInlineRename(app) }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') { e.preventDefault(); void saveInlineRename(app) }
+                                        if (e.key === 'Escape') { e.preventDefault(); setEditingPkg(null) }
+                                      }}
+                                    />
+                                  ) : (
+                                    <div className="apk-name-row">
+                                      <div className="apk-name" title={app.label}>{app.label}</div>
+                                      {hasMulti && (
+                                        <button
+                                          type="button"
+                                          className={`chip${runningAccs > 0 ? ' ok' : ''} apk-acc-pill`}
+                                          aria-expanded={expanded}
+                                          title={expanded ? t.apk.collapseAccounts : t.apk.expandAccounts}
+                                          onClick={() => toggleExpanded(app.package)}
+                                        >
+                                          {runningAccs > 0 && <span className="dot" aria-hidden="true" />}
+                                          {runningAccs > 0
+                                            ? t.apk.multiAccRunningBadge(runningAccs, totalAccs)
+                                            : t.apk.multiAccBadge(totalAccs)}
+                                          <Icon name="chevron" className={`icon xs apk-acc-chev${expanded ? ' is-open' : ''}`} />
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
-                                        className={`chip${runningAccs > 0 ? ' ok' : ''} apk-acc-pill`}
-                                        onClick={() => setActivePkg(app.package)}
+                                        className="iconbtn sm apk-rename-btn"
+                                        aria-label={`${t.apk.renameApp} ${app.label}`}
+                                        title={t.apk.renameApp}
+                                        onClick={() => { setEditingPkg(app.package); setEditingLabel(app.label) }}
                                       >
-                                        {runningAccs > 0 && <span className="dot" aria-hidden="true" />}
-                                        {runningAccs > 0
-                                          ? t.apk.multiAccRunningBadge(runningAccs, appAccounts.length)
-                                          : t.apk.multiAccBadge(appAccounts.length)}
+                                        <Icon name="pencil" className="icon xs" />
+                                      </button>
+                                    </div>
+                                  )}
+                                  <div className="apk-meta" title={`${app.package} · v${app.versionName}${app.notes ? ` · ${app.notes}` : ''}`}>
+                                    v{app.versionName}
+                                    {app.notes ? ` · ${app.notes}` : ` · ${app.package}`}
+                                  </div>
+                                  <div className="apk-proxy-inline">
+                                    {hasMulti ? (
+                                      <span className="proxy-pill"><span className="faint">{t.apk.proxySummary(proxiedCount, totalAccs)}</span></span>
+                                    ) : renderProxy(app.proxyId)}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="apk-col-proxy">
+                              {hasMulti ? (
+                                <span className="proxy-pill">
+                                  <Icon name={proxiedCount > 0 ? 'proxy' : 'direct'} className="icon xs" />
+                                  <span className={proxiedCount === 0 ? 'faint' : undefined}>
+                                    {proxiedCount === 0 ? t.common.direct : t.apk.proxySummary(proxiedCount, totalAccs)}
+                                  </span>
+                                </span>
+                              ) : renderProxy(app.proxyId)}
+                            </td>
+                            <td className="col-actions">
+                              <div className="row">
+                                {isOnHost && apkHost?.hostId && !hasMulti && (
+                                  <button
+                                    type="button"
+                                    className="iconbtn sm"
+                                    disabled={!canUse || working}
+                                    aria-label={t.apk.showHost}
+                                    title={t.apk.showHost}
+                                    onClick={showHost}
+                                  >
+                                    <Icon name="monitor" className="icon sm" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className={`iconbtn sm${isActive && !selectedAccId ? ' on' : ''}`}
+                                  aria-pressed={isActive && !selectedAccId}
+                                  disabled={working}
+                                  aria-label={`${t.apk.settings} ${app.label}`}
+                                  title={t.apk.settings}
+                                  onClick={() => {
+                                    setSelectedAccId(null)
+                                    setActivePkg((cur) => (cur === app.package && !selectedAccId ? null : app.package))
+                                  }}
+                                >
+                                  <Icon name="settings" className="icon sm" />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="iconbtn sm"
+                                  disabled={!canUse || working}
+                                  aria-label={t.apk.multiAccTitle(app.label)}
+                                  title={t.apk.multiAccTitle(app.label)}
+                                  onClick={() => openMultiAcc(app)}
+                                >
+                                  <Icon name="copy" className="icon sm" />
+                                </button>
+                                {hasMulti ? (
+                                  <button
+                                    type="button"
+                                    className="btn sm open"
+                                    disabled={!canUse || working}
+                                    onClick={() => { void openAllAccounts(app) }}
+                                  >
+                                    <Icon name="play" className="icon xs" />
+                                    {t.apk.openAll}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="btn sm open"
+                                    disabled={!canUse || working}
+                                    onClick={() => launch(app)}
+                                  >
+                                    <Icon name="play" className="icon xs" />
+                                    {launchingPkgs.has(app.package) ? t.apk.opening : t.apk.open}
+                                  </button>
+                                )}
+                                <span className="apk-acc-sep" aria-hidden="true" />
+                                <button
+                                  type="button"
+                                  className="iconbtn sm danger"
+                                  disabled={working}
+                                  aria-label={`${t.apk.remove} ${app.label}`}
+                                  title={t.apk.remove}
+                                  onClick={() => remove(app)}
+                                >
+                                  <Icon name="trash" className="icon sm" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                          {expanded && (
+                            <>
+                              <tr className="apk-subrow">
+                                <td className="col-no" />
+                                <td>
+                                  <div className="apk-sub-id">
+                                    <span className={`apk-acc-dot${isOnHost ? ' is-run' : ''}`} aria-hidden="true" />
+                                    <span className="apk-acc-name">{t.apk.mainAccount}</span>
+                                    <span className="apk-meta">{isOnHost ? t.mobile.state.running : t.apk.mainAccountSub}</span>
+                                  </div>
+                                </td>
+                                <td className="apk-col-proxy">{renderProxy(app.proxyId)}</td>
+                                <td className="col-actions">
+                                  <div className="row">
+                                    {isOnHost && apkHost?.hostId && (
+                                      <button
+                                        type="button"
+                                        className="iconbtn sm"
+                                        disabled={!canUse || working}
+                                        aria-label={t.apk.showHost}
+                                        title={t.apk.showHost}
+                                        onClick={showHost}
+                                      >
+                                        <Icon name="monitor" className="icon sm" />
                                       </button>
                                     )}
                                     <button
                                       type="button"
-                                      className="iconbtn sm apk-rename-btn"
-                                      aria-label={`${t.apk.renameApp} ${app.label}`}
-                                      title={t.apk.renameApp}
-                                      onClick={() => { setEditingPkg(app.package); setEditingLabel(app.label) }}
+                                      className="btn sm open"
+                                      disabled={!canUse || working}
+                                      onClick={() => launch(app)}
                                     >
-                                      <Icon name="pencil" className="icon xs" />
+                                      <Icon name="play" className="icon xs" />
+                                      {launchingPkgs.has(app.package) ? t.apk.opening : t.apk.open}
                                     </button>
+                                    {isOnHost && (
+                                      <button
+                                        type="button"
+                                        className="iconbtn sm"
+                                        disabled={!canUse || working}
+                                        aria-label={`${t.apk.closeApp} ${t.apk.mainAccount}`}
+                                        title={t.apk.closeApp}
+                                        onClick={() => closeApp(app)}
+                                      >
+                                        <Icon name="stop" className="icon sm" />
+                                      </button>
+                                    )}
                                   </div>
-                                )}
-                                <div className="apk-meta" title={`${app.package} · v${app.versionName}${app.notes ? ` · ${app.notes}` : ''}`}>
-                                  {app.package} · v{app.versionName}
-                                  {app.notes ? ` · ${app.notes}` : ''}
-                                </div>
-                                <div className="apk-proxy-inline">{renderProxy(app.proxyId)}</div>
-                              </div>
-                            </div>
-                          </td>
-                          <td className="apk-col-proxy">{renderProxy(app.proxyId)}</td>
-                          <td className="apk-col-abi">
-                            <div className="apk-meta" title={app.abis?.join(', ') || t.apk.universalAbi}>
-                              {app.abis && app.abis.length > 0 ? app.abis.join(', ') : t.apk.universalAbi}
-                            </div>
-                          </td>
-                          <td className="apk-col-shortcut">
-                            {app.shortcutPath ? (
-                              <span className="pill ok">{t.apk.shortcutCreated}</span>
-                            ) : (
-                              <button
-                                type="button"
-                                className="btn sm"
-                                disabled={!canUse || working}
-                                onClick={() => createShortcut(app.package)}
-                              >
-                                {t.apk.createShortcut}
-                              </button>
-                            )}
-                          </td>
-                          <td className="col-actions">
-                            <div className="row">
-                              <button
-                                type="button"
-                                className={`iconbtn sm${isActive ? ' on' : ''}`}
-                                aria-pressed={isActive}
-                                disabled={working}
-                                aria-label={`${t.apk.settings} ${app.label}`}
-                                title={t.apk.settings}
-                                onClick={() => setActivePkg((cur) => (cur === app.package ? null : app.package))}
-                              >
-                                <Icon name="settings" className="icon sm" />
-                              </button>
-                              <button
-                                type="button"
-                                className="iconbtn sm"
-                                disabled={!canUse || working}
-                                aria-label={t.apk.multiAccTitle(app.label)}
-                                title={t.apk.multiAccTitle(app.label)}
-                                onClick={() => openMultiAcc(app)}
-                              >
-                                <Icon name="copy" className="icon sm" />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn sm open"
-                                disabled={!canUse || working}
-                                onClick={() => launch(app)}
-                              >
-                                <Icon name="play" className="icon xs" />
-                                {launchingPkgs.has(app.package) ? t.apk.opening : t.apk.open}
-                              </button>
-                              <span className="apk-acc-sep" aria-hidden="true" />
-                              <button
-                                type="button"
-                                className="iconbtn sm danger"
-                                disabled={working}
-                                aria-label={`${t.apk.remove} ${app.label}`}
-                                title={t.apk.remove}
-                                onClick={() => remove(app)}
-                              >
-                                <Icon name="trash" className="icon sm" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
+                                </td>
+                              </tr>
+                              {appAccounts.map((acc) => {
+                                const accBusy = busyAccIds.has(acc.id) || acc.state === 'starting' || acc.state === 'stopping' || acc.state === 'working'
+                                const running = acc.state === 'running'
+                                const afk = running && !!acc.afkBackground
+                                const stateLabel = afk ? t.mobile.afkBgShort : (t.mobile.state[acc.state] || acc.state)
+                                return (
+                                  <tr
+                                    key={acc.id}
+                                    className={`apk-subrow${selectedAccId === acc.id && isActive ? ' active' : ''}`}
+                                    onClick={(e) => {
+                                      if (!(e.target as HTMLElement).closest('button, select, input, a')) {
+                                        setActivePkg(app.package)
+                                        setSelectedAccId(acc.id)
+                                      }
+                                    }}
+                                  >
+                                    <td className="col-no" />
+                                    <td>
+                                      <div className="apk-sub-id">
+                                        <span className={`apk-acc-dot${afk ? ' is-afk' : running ? ' is-run' : ''}`} aria-hidden="true" />
+                                        <span className="apk-acc-name" title={acc.name}>{acc.name}</span>
+                                        <span className="apk-meta">{stateLabel}</span>
+                                      </div>
+                                    </td>
+                                    <td className="apk-col-proxy">{renderProxy(acc.proxyId)}</td>
+                                    <td className="col-actions">
+                                      <div className="row">
+                                        {running && (
+                                          <button
+                                            type="button"
+                                            className="iconbtn sm"
+                                            disabled={accBusy}
+                                            aria-label={`${t.apk.multiAccShow} ${acc.name}`}
+                                            title={t.apk.multiAccShow}
+                                            onClick={() => showAccount(acc)}
+                                          >
+                                            <Icon name="monitor" className="icon sm" />
+                                          </button>
+                                        )}
+                                        {running && !afk && (
+                                          <button
+                                            type="button"
+                                            className="iconbtn sm"
+                                            disabled={accBusy}
+                                            aria-label={`${t.apk.multiAccAfk} ${acc.name}`}
+                                            title={t.apk.multiAccAfk}
+                                            onClick={() => afkAccount(acc)}
+                                          >
+                                            <Icon name="moon" className="icon sm" />
+                                          </button>
+                                        )}
+                                        {!running ? (
+                                          <button
+                                            type="button"
+                                            className="btn sm open"
+                                            disabled={!canUse || accBusy}
+                                            aria-label={`${t.apk.open} ${acc.name}`}
+                                            onClick={() => startAccount(acc)}
+                                          >
+                                            <Icon name={accBusy ? 'refresh' : 'play'} className={accBusy ? 'icon xs spin' : 'icon xs'} />
+                                            {t.apk.open}
+                                          </button>
+                                        ) : (
+                                          <button
+                                            type="button"
+                                            className="btn sm"
+                                            disabled={accBusy}
+                                            aria-label={`${t.apk.closeApp} ${acc.name}`}
+                                            onClick={() => stopAccount(acc)}
+                                          >
+                                            <Icon name="stop" className="icon xs" />
+                                            {t.apk.closeApp}
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          className="iconbtn sm"
+                                          disabled={accBusy}
+                                          aria-label={`${t.apk.editAccount} ${acc.name}`}
+                                          title={t.apk.editAccount}
+                                          onClick={() => { setActivePkg(app.package); setSelectedAccId(acc.id) }}
+                                        >
+                                          <Icon name="settings" className="icon sm" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="iconbtn sm danger"
+                                          disabled={accBusy || running}
+                                          aria-label={`${t.common.delete} ${acc.name}`}
+                                          title={running ? t.drawer.closeFirst : t.common.delete}
+                                          onClick={() => deleteAccount(acc)}
+                                        >
+                                          <Icon name="trash" className="icon sm" />
+                                        </button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )
+                              })}
+                            </>
+                          )}
+                        </Fragment>
                       )
                     })}
                   </tbody>
@@ -959,15 +1345,20 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
               app={active}
               proxies={proxies}
               accounts={accountsByPkg.get(active.package) ?? []}
+              selectedAccountId={selectedAccId}
+              onSelectAccount={setSelectedAccId}
               busyAccountIds={busyAccIds}
               canUse={canUse}
               working={busyPkgs.has(active.package)}
               launching={launchingPkgs.has(active.package)}
               hostRunning={hostRunning}
-              onClose={() => setActivePkg(null)}
+              onClose={() => { setActivePkg(null); setSelectedAccId(null) }}
               onOpen={launch}
+              onShowHost={apkHost?.hostId ? showHost : undefined}
               onMultiAcc={openMultiAcc}
+              onOpenAllAccounts={openAllAccounts}
               onStartAccount={startAccount}
+              onShowAccount={showAccount}
               onStopAccount={stopAccount}
               onAfkAccount={afkAccount}
               onDeleteAccount={deleteAccount}
@@ -982,6 +1373,20 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
           )}
         </div>
       </div>
+
+      {studioOpen && !viewing && runningApkRows.length > 0 && (
+        <MobileStudio rows={runningApkRows} onView={setViewing} onClose={() => setStudioOpen(false)} />
+      )}
+      {viewing && (
+        <MobileViewer row={viewing} onClose={() => setViewing(null)} />
+      )}
+      {syncOpen && runningApkRows.length >= 2 && (
+        <MobileSyncDialog
+          running={runningApkRows}
+          onClose={() => setSyncOpen(false)}
+          onChanged={(msg) => toast.success(msg)}
+        />
+      )}
 
       {newOpen && (
         <NewApkDialog
@@ -1069,6 +1474,9 @@ export function ApkPage({ mobile, createSeq = 0, onOpenPro, onOpenMobile, onChan
             <input type="checkbox" checked={multiAccAutoProxy} disabled={multiAccBusy} onChange={(e) => setMultiAccAutoProxy(e.target.checked)} />
             {t.apk.multiAccAutoProxy}
           </label>
+          {multiAccAutoProxy && (
+            <span className="dfacts">{t.apk.freeProxyNote(freeProxyCount, multiAccCount)}</span>
+          )}
         </Dialog>
       )}
     </>

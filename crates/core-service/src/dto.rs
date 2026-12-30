@@ -678,6 +678,8 @@ pub struct ApkHostInfo {
     pub cpus: i32,
     pub with_gms: bool,
     pub keep_running: bool,
+    #[serde(default)]
+    pub active_package: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -27,7 +27,7 @@ let previewAPKs = [...(mobileAPKs as unknown as Array<Record<string, unknown>>)]
 let previewTrashedAPKs: Array<Record<string, unknown>> = []
 let previewTrashedAPKAccounts: Array<Record<string, unknown>> = []
 let previewPerfMode: 'normal' | 'eco' | 'afk' = 'afk'
-let previewApkHost = { hostId: 'apk-host', state: 'running', diskMb: 2840, profile: 'game', ramMb: 4096, cpus: 4, withGms: true, keepRunning: true }
+let previewApkHost = { hostId: 'apk-host', state: 'running', diskMb: 2840, profile: 'game', ramMb: 4096, cpus: 4, withGms: true, keepRunning: true, activePackage: 'com.zhiliaoapp.musically' }
 const eventHandlers = new Map<string, Set<(...args: unknown[]) => void>>()
 const emitEvent = (name: string, ...args: unknown[]) => {
   eventHandlers.get(name)?.forEach((fn) => fn(...args))

@@ -15,8 +15,18 @@ const mockApi = vi.hoisted(() => ({
   DeleteAPKAccount: vi.fn().mockResolvedValue(undefined),
   CloneAPKToMobile: vi.fn().mockResolvedValue([]),
   StartMobileDevice: vi.fn().mockResolvedValue({ warning: '' }),
+  ShowMobileDevice: vi.fn().mockResolvedValue(undefined),
   StopMobileDevice: vi.fn().mockResolvedValue(undefined),
   SendMobileToAFK: vi.fn().mockResolvedValue(undefined),
+  UpdateMobileDevice: vi.fn().mockResolvedValue(undefined),
+  ArrangeMobileWindows: vi.fn().mockResolvedValue(2),
+  BulkStartMobileDevices: vi.fn().mockResolvedValue({ ok: 1, failed: 0, errors: [] }),
+  BulkStopMobileDevices: vi.fn().mockResolvedValue({ ok: 1, failed: 0, errors: [] }),
+  BulkSendMobileToAFK: vi.fn().mockResolvedValue({ ok: 1, failed: 0, errors: [] }),
+  MobileWindowMuted: vi.fn().mockResolvedValue(false),
+  SetMobileWindowMuted: vi.fn().mockResolvedValue(undefined),
+  TrashAPK: vi.fn().mockResolvedValue(undefined),
+  RestoreAPK: vi.fn().mockResolvedValue(undefined),
   ListProxies: vi.fn().mockResolvedValue([]),
   PickAPKFile: vi.fn(),
   InspectAPK: vi.fn(),
@@ -80,6 +90,9 @@ vi.mock('../api', () => ({
     APKStoreInstallInput: { createFrom: (x: unknown) => x },
     APKImportInput: { createFrom: (x: unknown) => x },
     APKHostConfig: { createFrom: (x: unknown) => x },
+    APKHostInfo: { createFrom: (x: unknown) => x },
+    MobileInput: { createFrom: (x: unknown) => x },
+    MobileRow: { createFrom: (x: unknown) => x },
   },
   store: {},
 }))
@@ -336,8 +349,11 @@ describe('ApkPage', () => {
     await waitFor(() => expect(mockApi.SetMobileFocusAudio).toHaveBeenCalledWith(true))
   })
 
-  it('keeps multi-accounts inside the APK tab and manages them from the APK drawer', async () => {
+  it('keeps multi-accounts inside the APK tab, counts main + multi transparently, shows running windows, and edits account proxy', async () => {
     const onOpenMobile = vi.fn()
+    mockApi.ListProxies.mockResolvedValue([
+      { id: 'px1', label: 'US Exit', country: 'US', exitIp: '1.2.3.4', scheme: 'socks5', host: '1.2.3.4', port: 1080, usedBy: [], assignable: true, rotating: false },
+    ])
     mockApi.ListAPKs.mockResolvedValue([
       {
         package: 'com.farm.game',
@@ -384,16 +400,44 @@ describe('ApkPage', () => {
       expect(mockApi.CloneAPKToMobile).toHaveBeenCalledWith('com.farm.game', 'Farm Game', 3, true, 'clean', true)
     })
     expect(onOpenMobile).not.toHaveBeenCalled()
-    expect(await screen.findByText('Farm #1')).toBeTruthy()
-    expect(screen.getByText('Farm #2')).toBeTruthy()
+    // 1 main (APK Host) + 2 multi-accounts = 3 total accounts, 1 running.
+    expect(await screen.findByText(t.apk.multiAccRunningBadge(1, 3))).toBeTruthy()
+    const drawer = screen.getByRole('complementary', { name: t.apk.settingsTitle('Farm Game') })
+    expect(within(drawer).getByText(t.apk.mainAccount)).toBeTruthy()
+    expect(within(drawer).getByText('Farm #1')).toBeTruthy()
+    expect(within(drawer).getByText('Farm #2')).toBeTruthy()
 
-    fireEvent.click(screen.getByRole('button', { name: `${t.apk.open} Farm #1` }))
+    // Show button works for running non-AFK account via ShowMobileDevice (not StartMobileDevice).
+    fireEvent.click(within(drawer).getByRole('button', { name: `${t.apk.multiAccShow} Farm #2` }))
+    await waitFor(() => expect(mockApi.ShowMobileDevice).toHaveBeenCalledWith('acc-2'))
+    expect(mockApi.StartMobileDevice).not.toHaveBeenCalled()
+
+    // Running Deck arrange button is available in PageHead when an APK account is running.
+    fireEvent.click(screen.getByRole('button', { name: t.mobile.arrangeRow }))
+    await waitFor(() => expect(mockApi.ArrangeMobileWindows).toHaveBeenCalledWith('row'))
+
+    // Removing the base APK while Farm #2 is still running is blocked.
+    fireEvent.click(screen.getByRole('button', { name: `${t.apk.remove} Farm Game` }))
+    expect(mockApi.TrashAPK).not.toHaveBeenCalled()
+
+    // Open individual account settings in the drawer and assign a proxy.
+    fireEvent.click(within(drawer).getByRole('button', { name: `${t.apk.editAccount} Farm #1` }))
+    const accDrawer = await screen.findByRole('complementary', { name: t.apk.settingsTitle('Farm #1') })
+    fireEvent.change(within(accDrawer).getByLabelText(t.create.proxy), { target: { value: 'px1' } })
+    fireEvent.click(within(accDrawer).getByRole('button', { name: t.drawer.apply }))
+    await waitFor(() => {
+      expect(mockApi.UpdateMobileDevice).toHaveBeenCalledWith('acc-1', expect.objectContaining({ proxyId: 'px1' }))
+    })
+    fireEvent.click(within(accDrawer).getByRole('button', { name: t.apk.backToApp }))
+
+    const appDrawer = await screen.findByRole('complementary', { name: t.apk.settingsTitle('Farm Game') })
+    fireEvent.click(within(appDrawer).getByRole('button', { name: `${t.apk.open} Farm #1` }))
     await waitFor(() => expect(mockApi.StartMobileDevice).toHaveBeenCalledWith('acc-1'))
 
-    fireEvent.click(screen.getByRole('button', { name: `${t.apk.closeApp} Farm #2` }))
+    fireEvent.click(within(appDrawer).getByRole('button', { name: `${t.apk.closeApp} Farm #2` }))
     await waitFor(() => expect(mockApi.StopMobileDevice).toHaveBeenCalledWith('acc-2'))
 
-    fireEvent.click(screen.getByRole('button', { name: `${t.common.delete} Farm #1` }))
+    fireEvent.click(within(appDrawer).getByRole('button', { name: `${t.common.delete} Farm #1` }))
     fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: t.common.delete }))
     await waitFor(() => expect(mockApi.TrashAPKAccount).toHaveBeenCalledWith('acc-1'))
     expect(mockApi.DeleteAPKAccount).not.toHaveBeenCalled()

@@ -1255,10 +1255,34 @@ impl CoreService {
             .and_then(|id| running.iter().find(|r| r.device_id == id))
             .map(|r| r.state.clone())
             .unwrap_or_else(|| "stopped".into());
-        let disk_mb = host_id
-            .as_deref()
-            .map(|id| disk::unique_dir_size(&[self.dirs.mobile_device(id).as_path()]) >> 20)
-            .unwrap_or(0);
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(id) = host_id.as_deref() {
+            dirs.push(self.dirs.mobile_device(id));
+        }
+        if let Ok(devs) = self.store.list_mobile_devices(&ProfileFilter::default()) {
+            for d in devs {
+                if d.notes != APK_HOST_NOTES && !d.apk_package.is_empty() {
+                    dirs.push(self.dirs.mobile_device(&d.id));
+                }
+            }
+        }
+        let dir_refs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+        let disk_mb = if dir_refs.is_empty() {
+            0
+        } else {
+            disk::unique_dir_size(&dir_refs) >> 20
+        };
+        let active_package = if state == "stopped" {
+            if let Ok(mut g) = self.apk_host_active_pkg.lock() {
+                g.clear();
+            }
+            String::new()
+        } else {
+            self.apk_host_active_pkg
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default()
+        };
         ApkHostInfo {
             host_id: host_id.unwrap_or_default(),
             state,
@@ -1268,6 +1292,7 @@ impl CoreService {
             cpus: cfg.cpus,
             with_gms: cfg.with_gms,
             keep_running: cfg.keep_running,
+            active_package,
         }
     }
 
@@ -1303,52 +1328,89 @@ impl CoreService {
         Ok(host.id)
     }
 
+    fn view_badge_for_proxy(&self, proxy_id: &str) -> mobile_engine::types::ViewBadge {
+        if !proxy_id.is_empty()
+            && let Ok(px) = self.store.get_proxy(proxy_id)
+        {
+            mobile_engine::types::ViewBadge {
+                country: px.country,
+                label: px.label,
+                status: if px.failed_at.is_empty() {
+                    "ok".into()
+                } else {
+                    "error".into()
+                },
+            }
+        } else {
+            mobile_engine::types::ViewBadge::default()
+        }
+    }
+
     pub async fn launch_apk(&self, pkg: &str, device_id: &str) -> Result<(), String> {
         self.require_pro()?;
         Self::validate_package_name(pkg)?;
-        let apk_rec = self
+        let mut apk_rec = self
             .store
             .get_mobile_apk(pkg)
             .map_err(|e| e.to_string())?;
-        let using_host = device_id.is_empty() && apk_rec.device_id.is_empty();
-        let target_id = if !device_id.is_empty() {
-            device_id.to_string()
+        let existing_host_id = self.apk_host_device_id();
+        let (target_id, using_host) = if !device_id.is_empty() {
+            let is_host = existing_host_id.as_deref() == Some(device_id);
+            (device_id.to_string(), is_host)
         } else if !apk_rec.device_id.is_empty() {
-            apk_rec.device_id.clone()
+            // Imported APKs store the APK Host ID in device_id; treat that as using the shared host.
+            let is_host = existing_host_id.as_deref() == Some(apk_rec.device_id.as_str());
+            (apk_rec.device_id.clone(), is_host)
         } else {
             let _create_host = self.lock_mobile_launch("").await;
-            self.ensure_apk_host()?
+            (self.ensure_apk_host()?, true)
         };
         let _launch = self.lock_mobile_launch(&target_id).await;
+        let was_running = self.avo.is_running_or_starting(&target_id);
 
-        // Sync proxy onto shared APK Host (including clearing stale proxy when apk_rec.proxy_id is empty),
-        // or onto an assigned device that has no own proxy. Never overwrite an explicit multi-account VM's proxy.
-        if using_host {
-            if let Ok(mut host_dev) = self.store.get_mobile_device(&target_id)
+        // Guard against silent cross-app proxy leaks on the shared APK Host: refuse to switch
+        // upstream while another app with a different proxy is active on the running host.
+        if using_host && was_running {
+            let active_pkg = self
+                .apk_host_active_pkg
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_default();
+            if let Ok(host_dev) = self.store.get_mobile_device(&target_id)
                 && host_dev.proxy_id != apk_rec.proxy_id
+                && !active_pkg.is_empty()
+                && active_pkg != pkg
             {
-                host_dev.proxy_id = apk_rec.proxy_id.clone();
-                let _ = self.store.update_mobile_device(&host_dev);
+                return Err(format!(
+                    "APK Host is already running {active_pkg} with a different proxy. Close it first or create a separate multi-account to avoid mixing IPs."
+                ));
             }
-            if self.avo.is_running_or_starting(&target_id) {
+        }
+
+        // Sync proxy and (before cold boot) device identity onto the shared APK Host.
+        if using_host {
+            if let Ok(mut host_dev) = self.store.get_mobile_device(&target_id) {
+                let mut changed = false;
+                if host_dev.proxy_id != apk_rec.proxy_id {
+                    host_dev.proxy_id = apk_rec.proxy_id.clone();
+                    changed = true;
+                }
+                if !was_running
+                    && !apk_rec.identity_json.is_empty()
+                    && host_dev.identity_json != apk_rec.identity_json
+                {
+                    host_dev.identity_json = apk_rec.identity_json.clone();
+                    changed = true;
+                }
+                if changed {
+                    let _ = self.store.update_mobile_device(&host_dev);
+                }
+            }
+            if was_running {
                 let upstream = self.resolve_mobile_upstream(&apk_rec.proxy_id)?;
                 self.avo.set_upstream(&target_id, upstream)?;
-                let badge = if !apk_rec.proxy_id.is_empty()
-                    && let Ok(px) = self.store.get_proxy(&apk_rec.proxy_id)
-                {
-                    mobile_engine::types::ViewBadge {
-                        country: px.country,
-                        label: px.label,
-                        status: if px.failed_at.is_empty() {
-                            "ok".into()
-                        } else {
-                            "error".into()
-                        },
-                    }
-                } else {
-                    mobile_engine::types::ViewBadge::default()
-                };
-                self.avo.set_badge(&target_id, badge);
+                self.avo
+                    .set_badge(&target_id, self.view_badge_for_proxy(&apk_rec.proxy_id));
             }
         } else if device_id.is_empty()
             && !apk_rec.proxy_id.is_empty()
@@ -1357,13 +1419,15 @@ impl CoreService {
         {
             assigned_dev.proxy_id = apk_rec.proxy_id.clone();
             let _ = self.store.update_mobile_device(&assigned_dev);
-            if self.avo.is_running_or_starting(&target_id) {
+            if was_running {
                 let upstream = self.resolve_mobile_upstream(&apk_rec.proxy_id)?;
                 self.avo.set_upstream(&target_id, upstream)?;
+                self.avo
+                    .set_badge(&target_id, self.view_badge_for_proxy(&apk_rec.proxy_id));
             }
         }
 
-        if !self.avo.is_running_or_starting(&target_id) {
+        if !was_running {
             self.start_mobile_device_with_window(&target_id, false).await?;
         }
         let dev_rec = self
@@ -1397,29 +1461,69 @@ impl CoreService {
                     self.notify("mobile");
                     return Ok(());
                 }
-            }
-            if !apk_rec.launch_activity.is_empty()
-                && apk_rec
-                    .launch_activity
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'/'))
+            } else if apk_rec.version_code > 0
+                && !apk_rec.file_path.is_empty()
+                && Path::new(&apk_rec.file_path).exists()
             {
-                let _ = adb
+                let cur_code = adb
                     .shell(
-                        &format!("am start -n {pkg}/{}", apk_rec.launch_activity),
-                        Duration::from_secs(10),
+                        &format!("dumpsys package {pkg} | grep -m1 'versionCode='"),
+                        Duration::from_secs(6),
                     )
-                    .await;
-            } else {
-                let _ = adb
+                    .await
+                    .ok()
+                    .and_then(|out| {
+                        out.split("versionCode=")
+                            .nth(1)?
+                            .split_whitespace()
+                            .next()?
+                            .parse::<i64>()
+                            .ok()
+                    })
+                    .unwrap_or(0);
+                if cur_code > 0 && cur_code < apk_rec.version_code as i64 {
+                    adb.install_package(Path::new(&apk_rec.file_path)).await?;
+                }
+            }
+            // If this package is already the foreground window on the running VM, just focus the window
+            // instead of re-invoking am start/monkey (which can reload or stutter games).
+            let already_foreground = was_running
+                && adb
                     .shell(
-                        &format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
-                        Duration::from_secs(10),
+                        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
+                        Duration::from_secs(4),
                     )
-                    .await;
+                    .await
+                    .is_ok_and(|out| out.contains(&format!("{pkg}/")));
+            if !already_foreground {
+                if !apk_rec.launch_activity.is_empty()
+                    && apk_rec
+                        .launch_activity
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'/'))
+                {
+                    let _ = adb
+                        .shell(
+                            &format!("am start -n {pkg}/{}", apk_rec.launch_activity),
+                            Duration::from_secs(10),
+                        )
+                        .await;
+                } else {
+                    let _ = adb
+                        .shell(
+                            &format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
+                            Duration::from_secs(10),
+                        )
+                        .await;
+                }
             }
         } else {
             return Err(format!("ADB unavailable for device {target_id}"));
+        }
+        apk_rec.last_open_at = chrono::Utc::now().to_rfc3339();
+        let _ = self.store.upsert_mobile_apk(&mut apk_rec);
+        if using_host && let Ok(mut g) = self.apk_host_active_pkg.lock() {
+            *g = pkg.to_string();
         }
         self.avo.show_window(&dev).await?;
         self.notify("apk");
@@ -1544,16 +1648,27 @@ impl CoreService {
             .upsert_mobile_apk(&mut cur)
             .map_err(|e| e.to_string())?;
 
-        // Install the upgraded APK onto the target VM if it is currently running.
-        let target_id = if !cur.device_id.is_empty() {
+        // Install the upgraded APK onto the host VM and any running multi-account VMs for this package.
+        let mut target_ids: Vec<String> = Vec::new();
+        let primary = if !cur.device_id.is_empty() {
             Some(cur.device_id.clone())
         } else {
             self.apk_host_device_id()
         };
-        if let Some(tid) = target_id
-            && let Some(adb) = self.avo.adb_for(&tid)
-        {
-            adb.install_package(Path::new(&local_path)).await?;
+        if let Some(tid) = primary {
+            target_ids.push(tid);
+        }
+        if let Ok(accs) = self.list_apk_accounts(pkg) {
+            for acc in accs {
+                if !target_ids.contains(&acc.row.device.id) {
+                    target_ids.push(acc.row.device.id);
+                }
+            }
+        }
+        for tid in target_ids {
+            if let Some(adb) = self.avo.adb_for(&tid) {
+                adb.install_package(Path::new(&local_path)).await?;
+            }
         }
         self.notify("apk");
         Ok(cur)
@@ -1562,15 +1677,21 @@ impl CoreService {
     pub async fn close_apk(&self, pkg: &str, stop_host: bool) -> Result<(), String> {
         Self::validate_package_name(pkg)?;
         // Only act on the shared APK Host; never kill isolated multi-account clones.
-        if let Some(host_id) = self.apk_host_device_id() {
-            if let Some(adb) = self.avo.adb_for(&host_id) {
-                let _ = adb
-                    .shell(&format!("am force-stop {pkg}"), Duration::from_secs(5))
-                    .await;
-            }
-            if stop_host {
-                let _ = self.stop_mobile_device(&host_id).await;
-            }
+        let Some(host_id) = self.apk_host_device_id() else {
+            return Err("APK host is not running".into());
+        };
+        let Some(adb) = self.avo.adb_for(&host_id) else {
+            return Err("APK host is not running".into());
+        };
+        adb.shell(&format!("am force-stop {pkg}"), Duration::from_secs(5))
+            .await?;
+        if let Ok(mut g) = self.apk_host_active_pkg.lock()
+            && *g == pkg
+        {
+            g.clear();
+        }
+        if stop_host {
+            self.stop_mobile_device(&host_id).await?;
         }
         self.notify("apk");
         Ok(())
@@ -1581,6 +1702,9 @@ impl CoreService {
             && self.avo.is_running_or_starting(&host_id)
         {
             self.stop_mobile_device(&host_id).await?;
+        }
+        if let Ok(mut g) = self.apk_host_active_pkg.lock() {
+            g.clear();
         }
         self.notify("apk");
         Ok(())
@@ -1615,7 +1739,7 @@ impl CoreService {
         Self::validate_package_name(pkg)?;
         // Only clear storage on the shared APK Host; never wipe multi-account clones.
         let Some(host_id) = self.apk_host_device_id() else {
-            return Ok(());
+            return Err("APK host is not running".into());
         };
         let Some(adb) = self.avo.adb_for(&host_id) else {
             return Err("APK host is not running".into());
@@ -1839,7 +1963,15 @@ impl CoreService {
     }
 
     pub async fn list_uncataloged_apks(&self, device_id: &str) -> Result<Vec<UncatalogedApk>, String> {
-        let Some(adb) = self.avo.adb_for(device_id) else {
+        let resolved_id = if device_id.trim().is_empty() {
+            let Some(host_id) = self.apk_host_device_id() else {
+                return Ok(Vec::new());
+            };
+            host_id
+        } else {
+            device_id.trim().to_string()
+        };
+        let Some(adb) = self.avo.adb_for(&resolved_id) else {
             return Ok(Vec::new());
         };
         let out = adb
@@ -1859,7 +1991,7 @@ impl CoreService {
             {
                 res.push(UncatalogedApk {
                     package: pkg.to_string(),
-                    device_id: device_id.to_string(),
+                    device_id: resolved_id.clone(),
                 });
             }
         }
@@ -1950,8 +2082,12 @@ impl CoreService {
         if prev.as_ref().map(|p| p.proxy_id.as_str()) != Some(d.proxy_id.as_str()) {
             let upstream = self.resolve_mobile_upstream(&d.proxy_id)?;
             let _ = self.avo.set_upstream(&d.id, upstream);
+            self.avo.set_badge(&d.id, self.view_badge_for_proxy(&d.proxy_id));
         }
         self.notify("mobile");
+        if !d.apk_package.is_empty() {
+            self.notify("apk");
+        }
         Ok(())
     }
 

@@ -636,6 +636,7 @@ export namespace service {
 	    cpus: number;
 	    withGms: boolean;
 	    keepRunning: boolean;
+	    activePackage?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new APKHostInfo(source);
@@ -651,6 +652,7 @@ export namespace service {
 	        this.cpus = source["cpus"];
 	        this.withGms = source["withGms"];
 	        this.keepRunning = source["keepRunning"];
+	        this.activePackage = source["activePackage"] || "";
 	    }
 	}
 	export class APKImportInput {

@@ -94,6 +94,7 @@ pub struct CoreService {
     perf_mode: Mutex<String>,
     hotkeys_enabled: Mutex<bool>,
     mobile_launch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    pub(crate) apk_host_active_pkg: Mutex<String>,
 }
 
 impl CoreService {
@@ -160,6 +161,7 @@ impl CoreService {
             }),
             hotkeys_enabled: Mutex::new(true),
             mobile_launch_locks: Mutex::default(),
+            apk_host_active_pkg: Mutex::new(String::new()),
         });
 
         // Wire AVO live callbacks (view state changes, master sync mirroring, and VMM exit notification).
@@ -1512,11 +1514,22 @@ impl CoreService {
             started_at: String::new(),
         });
 
-        // Post-boot Google ID reset if cloned with reset_google_ids=true, plus Play Store bloat trim.
+        // Post-boot Google ID reset if cloned with reset_google_ids=true, Play Store bloat trim,
+        // and automatic sync of newer local APK package upgrades onto multi-account clones.
         let reset_marker = self.dirs.mobile_device(id).join("inst/.reset_google_ids");
         let needs_reset = reset_marker.exists();
         let trim_bloat = !dev_rec.apk_package.is_empty() || dev_rec.preset == "afk";
-        if (needs_reset || trim_bloat)
+        let apk_sync = if !dev_rec.apk_package.is_empty()
+            && let Ok(rec) = self.store.get_mobile_apk(&dev_rec.apk_package)
+            && rec.version_code > 0
+            && !rec.file_path.is_empty()
+            && Path::new(&rec.file_path).exists()
+        {
+            Some((rec.package, rec.version_code as i64, std::path::PathBuf::from(rec.file_path)))
+        } else {
+            None
+        };
+        if (needs_reset || trim_bloat || apk_sync.is_some())
             && let Some(adb) = self.avo.adb_for(id)
         {
             tokio::spawn(async move {
@@ -1543,6 +1556,27 @@ impl CoreService {
                                 Duration::from_secs(15),
                             )
                             .await;
+                    }
+                    if let Some((pkg, want_code, apk_path)) = apk_sync {
+                        let installed_code = adb
+                            .shell(
+                                &format!("dumpsys package {pkg} | grep -m1 'versionCode='"),
+                                Duration::from_secs(6),
+                            )
+                            .await
+                            .ok()
+                            .and_then(|out| {
+                                out.split("versionCode=")
+                                    .nth(1)?
+                                    .split_whitespace()
+                                    .next()?
+                                    .parse::<i64>()
+                                    .ok()
+                            })
+                            .unwrap_or(0);
+                        if installed_code > 0 && installed_code < want_code {
+                            let _ = adb.install_package(&apk_path).await;
+                        }
                     }
                 }
             });

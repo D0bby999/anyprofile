@@ -1104,8 +1104,7 @@ html.win .welcome-top { height: 52px; min-height: 52px; padding: 0 24px; }
 .apk-table { table-layout: fixed; }
 .apk-table td:not(.col-actions) { overflow: hidden; }
 .table.apk-table .col-no { display: table-cell; width: 44px; }
-.apk-table .apk-col-proxy { width: 16%; overflow: hidden; }
-.apk-table .apk-col-abi { width: 84px; }
+.apk-table .apk-col-proxy { width: 22%; overflow: hidden; }
 .apk-table .proxy-pill {
   display: flex; align-items: center; gap: 6px; flex-wrap: nowrap;
   width: 100%; max-width: 100%; white-space: nowrap; overflow: hidden;
@@ -1114,17 +1113,18 @@ html.win .welcome-top { height: 52px; min-height: 52px; padding: 0 24px; }
 .apk-table .proxy-pill .cc-flag,
 .apk-table .proxy-pill svg { flex: 0 0 auto; }
 .apk-table .proxy-pill > span:not(.cc-flag) { flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.apk-table .apk-col-shortcut { width: 96px; }
-.apk-table .pill.ok {
-  display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
-  border-radius: var(--r-pill); font-size: 11.5px; font-weight: 500;
-  background: var(--success-soft); color: var(--success-ink); border: 1px solid var(--success-line);
-}
 .apk-proxy-inline { display: none; margin-top: 2px; font-size: 11.5px; }
-.apk-table .col-actions { width: 184px; position: sticky; right: 0; }
+.apk-table .col-actions { width: 210px; position: sticky; right: 0; }
 .apk-table th.col-actions { z-index: 2; }
 :where(.table.apk-table tbody) td.col-actions { z-index: 1; background: var(--surface); }
 .table.apk-table tbody tr:hover td.col-actions { background: var(--surface-hover); }
+.apk-table tbody tr.apk-subrow td { background: var(--surface-sunken); padding-top: 7px; padding-bottom: 7px; }
+.apk-table tbody tr.apk-subrow:hover td { background: var(--surface-hover); }
+.apk-sub-id { display: flex; align-items: center; gap: 8px; padding-left: 16px; min-width: 0; }
+.apk-acc-chev { transition: transform 140ms ease; }
+.apk-acc-chev.is-open { transform: rotate(90deg); }
+.rot-180 { transform: rotate(180deg); }
+.mobile-gov-hint { display: inline-flex; align-items: center; gap: 6px; }
 .apk-id { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .apk-id > div:not(.apk-icon) { min-width: 0; flex: 1 1 0; }
 .apk-icon {
