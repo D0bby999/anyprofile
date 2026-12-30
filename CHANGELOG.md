@@ -3,6 +3,13 @@
 The notes of each release tag are shown in the app's update prompt; this file
 keeps them together.
 
+## 2.2.1
+
+- Manage APK accounts and their proxies in the APK tab and see which app is running on the host.
+- Verify Android app focus before reporting a successful launch. Avoid relaunching the foreground app.
+- Allow cancellation while Windows VMs start, queue boots on smaller Macs and defer memory reclamation during Android startup.
+- Align Pro sign-in, session refresh and device management with the server API.
+
 ## 2.2.0
 
 - Mobile Studio previews running Android devices and opens the existing viewer.

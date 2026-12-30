@@ -1038,7 +1038,7 @@ mod tests {
         dirs.ensure().unwrap();
         let st = Arc::new(Store::open(dirs.db(), dirs.backups()).unwrap());
         let sec = Arc::new(MemorySecretStore::new());
-        let svc = CoreService::new(st, sec, dirs, "2.1.3", None, None);
+        let svc = CoreService::new(st, sec, dirs, env!("CARGO_PKG_VERSION"), None, None);
         let state = crate::ServerState {
             svc,
             token_hash: std::sync::RwLock::new([0u8; 32]),
