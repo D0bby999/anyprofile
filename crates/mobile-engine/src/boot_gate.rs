@@ -25,12 +25,12 @@ impl Budget {
         }
     }
 
-    fn reserve(&mut self, charge: u64, available: Option<u64>) -> bool {
+    fn reserve(&mut self, charge: u64, available: Option<u64>, max_active: usize) -> bool {
         let enough = match available {
             Some(mib) => mib >= 768 + self.reserved + charge,
             None => self.active == 0,
         };
-        if self.active >= 2 || !enough {
+        if self.active >= max_active || !enough {
             return false;
         }
         self.active += 1;
@@ -61,11 +61,19 @@ pub(crate) async fn acquire(ram_mb: i32) -> Result<BootPermit, String> {
     let limit = BOOTS.lock().unwrap().wait_limit();
     tokio::time::timeout(limit, async {
         loop {
-            let available = sys::host_memory()
-                .ok()
+            let memory = sys::host_memory().ok();
+            let compact_mac = cfg!(target_os = "macos")
+                && memory
+                    .as_ref()
+                    .is_none_or(|m| m.total_bytes <= 16_i64 << 30);
+            let available = memory
                 .filter(|m| m.used_bytes > 0 && m.avail_bytes >= 0)
                 .map(|m| m.avail_bytes as u64 >> 20);
-            if BOOTS.lock().unwrap().reserve(charge, available) {
+            if BOOTS
+                .lock()
+                .unwrap()
+                .reserve(charge, available, if compact_mac { 1 } else { 2 })
+            {
                 return BootPermit(charge);
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -83,19 +91,20 @@ mod tests {
     fn queue_allows_an_active_boot_to_finish_before_memory_timeout() {
         let mut budget = Budget::default();
         assert_eq!(budget.wait_limit(), Duration::from_secs(120));
-        assert!(budget.reserve(1024, None));
+        assert!(budget.reserve(1024, None, 1));
+        assert!(!budget.reserve(1024, Some(8192), 1));
         assert!(budget.wait_limit() > crate::adb::BOOT_TIMEOUT);
     }
 
     #[test]
     fn reserves_host_headroom_and_limits_overlap() {
         let mut budget = Budget::default();
-        assert!(!budget.reserve(1024, Some(1791)));
-        assert!(budget.reserve(1024, Some(1792)));
-        assert!(!budget.reserve(1024, Some(2048)));
-        assert!(!budget.reserve(1024, None));
-        assert!(budget.reserve(1024, Some(4096)));
-        assert!(!budget.reserve(1024, Some(8192)));
-        assert!(Budget::default().reserve(1024, None));
+        assert!(!budget.reserve(1024, Some(1791), 2));
+        assert!(budget.reserve(1024, Some(1792), 2));
+        assert!(!budget.reserve(1024, Some(2048), 2));
+        assert!(!budget.reserve(1024, None, 2));
+        assert!(budget.reserve(1024, Some(4096), 2));
+        assert!(!budget.reserve(1024, Some(8192), 2));
+        assert!(Budget::default().reserve(1024, None, 2));
     }
 }

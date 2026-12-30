@@ -1485,37 +1485,9 @@ impl CoreService {
                     adb.install_package(Path::new(&apk_rec.file_path)).await?;
                 }
             }
-            // If this package is already the foreground window on the running VM, just focus the window
-            // instead of re-invoking am start/monkey (which can reload or stutter games).
-            let already_foreground = was_running
-                && adb
-                    .shell(
-                        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
-                        Duration::from_secs(4),
-                    )
-                    .await
-                    .is_ok_and(|out| out.contains(&format!("{pkg}/")));
-            if !already_foreground {
-                if !apk_rec.launch_activity.is_empty()
-                    && apk_rec
-                        .launch_activity
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'/'))
-                {
-                    let _ = adb
-                        .shell(
-                            &format!("am start -n {pkg}/{}", apk_rec.launch_activity),
-                            Duration::from_secs(10),
-                        )
-                        .await;
-                } else {
-                    let _ = adb
-                        .shell(
-                            &format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
-                            Duration::from_secs(10),
-                        )
-                        .await;
-                }
+            let control = mobile_engine::control::Control::new(&adb);
+            if !was_running || !control.is_foreground(pkg).await.unwrap_or(false) {
+                control.launch_app(pkg, &apk_rec.launch_activity).await?;
             }
         } else {
             return Err(format!("ADB unavailable for device {target_id}"));
