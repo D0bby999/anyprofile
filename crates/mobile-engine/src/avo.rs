@@ -2324,7 +2324,8 @@ impl AvoDriver {
                                 if p.paused {
                                     return None;
                                 }
-                                let warmed = p.started_at.elapsed() >= BALLOON_WARMUP;
+                                let warmed = p.started_at.elapsed() >= BALLOON_WARMUP
+                                    && !p.adb.boot_probe_active();
                                 let target = desired_balloon_mib(
                                     p.ram_mb,
                                     p.balloon_mib,

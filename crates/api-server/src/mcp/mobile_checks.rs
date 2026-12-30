@@ -180,6 +180,14 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
         .into_iter()
         .collect::<Result<Vec<_>, String>>()?;
         println!("QA settings_ms={launches:?}");
+        if let Some(apk) = std::env::var_os("QA_AURORA_APK") {
+            let adb = svc.avo.adb_for(&ids[0]).ok_or("no adb")?;
+            adb.install_package(std::path::Path::new(&apk)).await?;
+            let control = mobile_engine::control::Control::new(&adb);
+            control.launch_app(mobile_engine::adb::AURORA_PKG, "").await?;
+            println!("QA Aurora Store retained foreground focus");
+            control.stop_app(mobile_engine::adb::AURORA_PKG).await?;
+        }
         Ok(())
     }
     .await;

@@ -219,6 +219,10 @@ impl Adb {
             .await
     }
 
+    pub(crate) fn boot_probe_active(&self) -> bool {
+        self.boot_probe.try_lock().is_err()
+    }
+
     pub async fn wait_boot(&self, timeout: Duration) -> Result<(), String> {
         let requested = tokio::time::Instant::now();
         tokio::time::timeout(timeout, async {
@@ -493,7 +497,11 @@ mod tests {
         let adb = Adb::for_port(&bin, 1234);
         let clone = adb.clone();
         let timeout = Duration::from_secs(3);
+        let probe = adb.boot_probe.lock().await;
+        assert!(clone.boot_probe_active());
+        drop(probe);
         tokio::try_join!(adb.wait_boot(timeout), clone.wait_boot(timeout), adb.wait_boot(timeout)).unwrap();
+        assert!(!clone.boot_probe_active());
         let calls = || fs::read_to_string(bin.with_extension("calls")).unwrap().lines().count();
         assert_eq!(calls(), 2);
         adb.wait_boot(timeout).await.unwrap();
