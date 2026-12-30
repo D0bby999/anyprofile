@@ -1398,26 +1398,9 @@ impl CoreService {
                     return Ok(());
                 }
             }
-            if !apk_rec.launch_activity.is_empty()
-                && apk_rec
-                    .launch_activity
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$' | b'/'))
-            {
-                let _ = adb
-                    .shell(
-                        &format!("am start -n {pkg}/{}", apk_rec.launch_activity),
-                        Duration::from_secs(10),
-                    )
-                    .await;
-            } else {
-                let _ = adb
-                    .shell(
-                        &format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1"),
-                        Duration::from_secs(10),
-                    )
-                    .await;
-            }
+            mobile_engine::control::Control::new(&adb)
+                .launch_app(pkg, &apk_rec.launch_activity)
+                .await?;
         } else {
             return Err(format!("ADB unavailable for device {target_id}"));
         }

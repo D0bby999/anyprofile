@@ -34,6 +34,24 @@ pub struct Control<'a> {
     adb: &'a Adb,
 }
 
+fn has_focus(windows: &str, pkg: &str) -> bool {
+    windows.lines().any(|line| {
+        line.trim_start().starts_with("mCurrentFocus=Window{")
+            && line
+                .split_whitespace()
+                .any(|part| part.split_once('/').is_some_and(|(owner, _)| owner == pkg))
+    })
+}
+
+#[test]
+fn focus_requires_exact_current_window_owner() {
+    let windows = "  mCurrentFocus=Window{abcd u0 com.game/.Main}\nmFocusedApp=ActivityRecord{abcd u0 other.game/.Main}";
+    assert!(has_focus(windows, "com.game"));
+    assert!(!has_focus(windows, "game"));
+    assert!(!has_focus(windows, "other.game"));
+    assert!(!has_focus("mCurrentFocus=null", "com.game"));
+}
+
 impl<'a> Control<'a> {
     pub fn new(adb: &'a Adb) -> Self {
         Self { adb }
@@ -133,8 +151,8 @@ impl<'a> Control<'a> {
         let out = self
             .adb
             .shell(
-                "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2",
-                Duration::from_secs(5),
+                "dumpsys window displays | grep -E 'mCurrentFocus|mFocusedApp' | head -n 2",
+                Duration::from_secs(12),
             )
             .await?;
         Ok(json!({ "raw": out.trim() }))
@@ -156,13 +174,49 @@ impl<'a> Control<'a> {
     }
 
     pub async fn launch_app(&self, pkg: &str, activity: &str) -> Result<(), String> {
+        if pkg.is_empty()
+            || !pkg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+        {
+            return Err("invalid Android package".into());
+        }
         let cmd = if activity.is_empty() {
             format!("monkey -p {pkg} -c android.intent.category.LAUNCHER 1")
         } else {
-            format!("am start -n {pkg}/{activity}")
+            let class = activity
+                .strip_prefix(pkg)
+                .and_then(|s| s.strip_prefix('/'))
+                .unwrap_or(activity);
+            if class.is_empty()
+                || !class
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'$'))
+            {
+                return Err("invalid Android activity".into());
+            }
+            format!("am start -n '{pkg}/{class}'")
         };
-        self.adb.shell(&cmd, Duration::from_secs(10)).await?;
-        Ok(())
+        let output = self.adb.shell(&cmd, Duration::from_secs(20)).await?;
+        if output.lines().any(|line| {
+            line.trim_start().starts_with("Error:") || line.contains("No activities found")
+        }) {
+            return Err(format!("Android rejected launch of {pkg}"));
+        }
+        tokio::time::timeout(Duration::from_secs(45), async {
+            let mut focused = false;
+            loop {
+                let windows = self.current_app().await?;
+                let current = has_focus(windows["raw"].as_str().unwrap_or_default(), pkg);
+                if current && focused {
+                    return Ok(());
+                }
+                focused = current;
+                tokio::time::sleep(Duration::from_millis(if current { 2000 } else { 500 })).await;
+            }
+        })
+        .await
+        .map_err(|_| format!("{pkg} did not retain foreground focus"))?
     }
 
     pub async fn stop_app(&self, pkg: &str) -> Result<(), String> {
