@@ -24,7 +24,12 @@ export function MobileViewer({ row, onClose, onOpenGps }: Props) {
     try {
       const b64 = await Api.MobilePreviewFrame(row.id)
       if (alive.current) {
-        setSrc(`data:image/jpeg;base64,${b64}`)
+        if (!b64) {
+          setSrc('')
+          setErr(t.mobile.previewUnavailable)
+          return
+        }
+        setSrc(b64.startsWith('data:image/') ? b64 : `data:image/jpeg;base64,${b64}`)
         setErr('')
       }
     } catch (e) {

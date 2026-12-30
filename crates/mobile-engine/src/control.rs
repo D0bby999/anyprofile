@@ -141,12 +141,7 @@ impl<'a> Control<'a> {
     }
 
     pub async fn dump_ui_xml(&self) -> Result<String, String> {
-        self.adb
-            .shell(
-                "uiautomator dump /sdcard/window_dump.xml >/dev/null && cat /sdcard/window_dump.xml",
-                Duration::from_secs(15),
-            )
-            .await
+        self.adb.reader.lock().await.snapshot(self.adb).await
     }
 
     pub async fn list_packages(&self) -> Result<Vec<String>, String> {

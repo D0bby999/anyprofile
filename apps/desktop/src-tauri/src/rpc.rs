@@ -1323,6 +1323,7 @@ pub async fn rpc(
             Ok(Value::Null)
         }
         "ScreenshotMobileDevice" => to_val(svc.screenshot_mobile_device(&str_arg(&args, 0)).await?),
+        "MobileThumbnail" => to_val(svc.mobile_thumbnail(&str_arg(&args, 0), str_arg(&args, 1)).await?),
         "MobilePreviewFrame" => {
             let id = str_arg(&args, 0);
             match svc.screenshot_mobile_device(&id).await {

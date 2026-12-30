@@ -128,6 +128,7 @@ export interface ApiMethods {
   MobileMetrics(arg1:string):Promise<mobile.Metrics>;
   MobilePlayProtectInfo(arg1:string):Promise<vm.PlayProtectInfo>;
   MobilePreviewFrame(arg1:string):Promise<string>;
+  MobileThumbnail(id:string,previous:string):Promise<[string,string]>;
   MobileSyncStatus():Promise<sync.Status>;
   MobileWindowMuted(arg1:string):Promise<boolean>;
   MobileWindowOnTop(arg1:string):Promise<boolean>;

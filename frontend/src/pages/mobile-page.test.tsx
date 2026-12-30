@@ -21,7 +21,8 @@ const api = {
   MobileFastStart: vi.fn(() => Promise.resolve(true)),
   SetMobileFastStart: vi.fn(() => Promise.resolve()),
   ScreenshotMobileDevice: vi.fn(() => Promise.resolve('/tmp/shot.jpg')),
-  MobilePreviewFrame: vi.fn(() => Promise.resolve('abc')),
+  MobilePreviewFrame: vi.fn(() => Promise.resolve('data:image/png;base64,abc')),
+  MobileThumbnail: vi.fn(() => Promise.resolve(['hash', 'data:image/jpeg;base64,preview'])),
   TapMobileDevice: vi.fn(() => Promise.resolve()),
   SwipeMobileDevice: vi.fn(() => Promise.resolve()),
   PressMobileKey: vi.fn(() => Promise.resolve()),
@@ -74,6 +75,36 @@ describe('MobilePage', () => {
     await openRowMenu()
     fireEvent.click(screen.getByRole('menuitem', { name: t.mobile.backup }))
     await waitFor(() => expect(api.BackupMobileDevice).toHaveBeenCalledWith('d1'))
+  })
+
+  it('shows running devices in Studio and opens the correct viewer', async () => {
+    page([device({ state: 'running' }), device({ id: 'd2', name: 'Phone 2', state: 'stopped' })], avail())
+    fireEvent.click(screen.getByRole('button', { name: 'Mobile Studio' }))
+    const studio = await screen.findByRole('dialog', { name: 'Mobile Studio · 1' })
+    await waitFor(() => expect(api.MobileThumbnail).toHaveBeenCalledWith('d1', ''))
+    expect(within(studio).queryByText('Phone 2')).toBeNull()
+    fireEvent.click(within(studio).getByRole('button', { name: /Phone 1/ }))
+    const img = await screen.findByRole('img', { name: 'Phone 1' })
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,abc')
+  })
+
+  it('stops Studio polling on close, including late frames', async () => {
+    api.MobileThumbnail.mockClear()
+    let finish!: (frame: string[]) => void
+    api.MobileThumbnail.mockImplementationOnce(() => new Promise<string[]>(resolve => { finish = resolve }))
+    page([device({ state: 'running' })], avail())
+    fireEvent.click(screen.getByRole('button', { name: 'Mobile Studio' }))
+    await waitFor(() => expect(api.MobileThumbnail).toHaveBeenCalledTimes(1))
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: 'Mobile Studio · 1' })).toBeNull()
+    vi.useFakeTimers()
+    try {
+      finish(['etag', 'data:image/jpeg;base64,a'])
+      await vi.advanceTimersByTimeAsync(2500)
+      expect(api.MobileThumbnail).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('fits the in-app viewer and its input coordinates to the live frame', async () => {

@@ -8,7 +8,7 @@
 //! - 30 Hz EDID (--refresh-rate 30) & camera omission on AFK/APK VMs
 //! - dalvik.vm.dex2oat64.enabled=true on A12.1 + bg-dexopt skip + blur disable + silent logcat tags
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -64,7 +64,7 @@ pub fn desired_balloon_mib(
     if cap <= 0 {
         return 0;
     }
-    if host_avail_mib >= BALLOON_HOST_LOW_AVAIL_MIB && running_vms < 4 {
+    if host_avail_mib >= BALLOON_HOST_LOW_AVAIL_MIB {
         return (current_mib - BALLOON_STEP_MIB).max(0);
     }
     let limit = if host_avail_mib >= BALLOON_HOST_TIGHT_MIB && running_vms < 4 {
@@ -622,6 +622,7 @@ impl ViewIpc {
             stop_tx,
         });
         let ipc_weak = Arc::downgrade(&ipc);
+        let runtime = tokio::runtime::Handle::current();
 
         std::thread::Builder::new()
             .name("avo-view-ipc-win".into())
@@ -641,7 +642,9 @@ impl ViewIpc {
                             let on_ev = Arc::clone(&on_event);
                             let reader_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
                             let rd_flag = Arc::clone(&reader_done);
+                            let runtime = runtime.clone();
                             let r_thread = std::thread::spawn(move || {
+                                let _entered = runtime.enter();
                                 let mut br = StdBufReader::new(stream);
                                 let mut line = String::new();
                                 loop {
@@ -700,6 +703,10 @@ impl ViewIpc {
         Err("AVO view IPC socket is not supported on this platform".into())
     }
 
+    fn reveal(&self, pid: i32) -> bool {
+        pid > 0 && process::alive(pid) && self.send_json(json!({"cmd": "set-visible", "visible": true}))
+    }
+
     fn send_json(&self, val: serde_json::Value) -> bool {
         if let Ok(mut s) = serde_json::to_string(&val) {
             s.push('\n');
@@ -714,8 +721,34 @@ impl ViewIpc {
     }
 }
 
+#[derive(Default)]
+struct VolumeState {
+    applied: Option<bool>,
+    pending: Option<bool>,
+}
+
+impl VolumeState {
+    fn request(&mut self, muted: bool) -> bool {
+        if self.pending.or(self.applied) == Some(muted) {
+            return false;
+        }
+        self.pending = Some(muted);
+        true
+    }
+
+    fn complete(&mut self, muted: bool, success: bool) -> Option<bool> {
+        self.applied = success.then_some(muted);
+        if self.pending == Some(muted) {
+            self.pending = None;
+        }
+        self.pending
+    }
+}
+
 struct VmProc {
+    _boot_lifetime: Option<tokio::sync::oneshot::Sender<()>>,
     device_id: String,
+    volume: Arc<Mutex<VolumeState>>,
     pid: i32,
     pid_start_time: String,
     rt_dir: PathBuf,
@@ -735,6 +768,36 @@ struct VmProc {
     on_top: bool,
 }
 
+impl VmProc {
+    fn set_muted(&self, muted: bool) {
+        let mut state = self.volume.lock().unwrap();
+        let busy = state.pending.is_some();
+        if !state.request(muted) {
+            return;
+        }
+        if let Some(ipc) = &self.ipc {
+            ipc.send_json(json!({"cmd": "set-muted", "muted": muted}));
+        }
+        if busy {
+            return;
+        }
+        let volume = Arc::clone(&self.volume);
+        let adb = self.adb.clone();
+        tokio::spawn(async move {
+            let mut target = muted;
+            loop {
+                let vol = if target { 0 } else { 10 };
+                let cmd = format!("cmd media_session volume --stream 3 --set {vol}");
+                let success = adb.shell(&cmd, Duration::from_secs(4)).await.is_ok();
+                let Some(next) = volume.lock().unwrap().complete(target, success) else {
+                    break;
+                };
+                target = next;
+            }
+        });
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FpsLimits {
     pub fg: i32,
@@ -745,7 +808,7 @@ pub struct FpsLimits {
 
 struct DriverState {
     procs: HashMap<String, VmProc>,
-    starting: HashSet<String>,
+    starting: HashMap<String, watch::Sender<bool>>,
     metrics: HashMap<String, DeviceMetrics>,
     perf_mode: String,
     focus_audio: bool,
@@ -756,6 +819,7 @@ struct DriverState {
     orient_modes: HashMap<String, String>,
     sync_roles: HashMap<String, (String, usize)>,
     balloon_gov_running: bool,
+    host_busy: bool,
     windows_hidden: bool,
     hotkeys_enabled: bool,
     view_order: Vec<String>,
@@ -782,7 +846,7 @@ impl AvoDriver {
             dirs,
             state: Arc::new(Mutex::new(DriverState {
                 procs: HashMap::new(),
-                starting: HashSet::new(),
+                starting: HashMap::new(),
                 metrics: HashMap::new(),
                 perf_mode: "normal".into(),
                 focus_audio: false,
@@ -793,6 +857,7 @@ impl AvoDriver {
                 orient_modes: HashMap::new(),
                 sync_roles: HashMap::new(),
                 balloon_gov_running: false,
+                host_busy: false,
                 windows_hidden: false,
                 hotkeys_enabled: true,
                 view_order: Vec::new(),
@@ -867,7 +932,7 @@ impl AvoDriver {
 
     pub fn is_running_or_starting(&self, device_id: &str) -> bool {
         let st = self.state.lock().unwrap();
-        st.procs.contains_key(device_id) || st.starting.contains(device_id)
+        st.procs.contains_key(device_id) || st.starting.contains_key(device_id)
     }
 
     pub fn is_landscape(&self, device_id: &str) -> bool {
@@ -926,7 +991,9 @@ impl AvoDriver {
             let adb = Adb::new(adb_bin, format!("127.0.0.1:{adb_port}"));
             let pid_start_time = process::pid_start_time(pid).unwrap_or_default();
             let proc_entry = VmProc {
+                _boot_lifetime: None,
                 device_id: dev.id.clone(),
+                volume: Default::default(),
                 pid,
                 pid_start_time,
                 rt_dir,
@@ -1036,28 +1103,10 @@ impl AvoDriver {
     }
 
     pub fn set_window_muted(&self, device_id: &str, muted: bool) -> Result<(), String> {
-        let (adb, ipc) = {
-            let mut st = self.state.lock().unwrap();
-            st.user_muted.insert(device_id.to_string(), muted);
-            let p = st.procs.get(device_id);
-            (
-                p.map(|p| p.adb.clone()),
-                p.and_then(|p| p.ipc.clone()),
-            )
-        };
-        if let Some(ipc) = ipc {
-            ipc.send_json(json!({"cmd": "set-muted", "muted": muted}));
-        }
-        if let Some(adb) = adb {
-            tokio::spawn(async move {
-                let vol = if muted { "0" } else { "10" };
-                let _ = adb
-                    .shell(
-                        &format!("cmd media_session volume --stream 3 --set {vol}"),
-                        Duration::from_secs(4),
-                    )
-                    .await;
-            });
+        let mut st = self.state.lock().unwrap();
+        st.user_muted.insert(device_id.to_string(), muted);
+        if let Some(p) = st.procs.get(device_id) {
+            p.set_muted(muted);
         }
         Ok(())
     }
@@ -1257,7 +1306,7 @@ impl AvoDriver {
                 error: String::new(),
             })
             .collect();
-        for id in &st.starting {
+        for id in st.starting.keys() {
             if !st.procs.contains_key(id) {
                 out.push(MobileRun {
                     device_id: id.clone(),
@@ -1324,7 +1373,7 @@ impl AvoDriver {
         upstream: Option<Upstream>,
         opts: StartOptions,
     ) -> Result<MobileRun, String> {
-        // Atomic TOCTOU guard preventing duplicate VMs on double-click.
+        let (cancel, mut cancelled) = watch::channel(false);
         let existing = {
             let mut st = self.state.lock().unwrap();
             if let Some(p) = st.procs.get(&dev.id) {
@@ -1342,7 +1391,7 @@ impl AvoDriver {
                     phase: String::new(),
                     error: String::new(),
                 })
-            } else if !st.starting.insert(dev.id.clone()) {
+            } else if st.starting.contains_key(&dev.id) {
                 return Ok(MobileRun {
                     device_id: dev.id.clone(),
                     pid: 0,
@@ -1354,6 +1403,7 @@ impl AvoDriver {
                     error: String::new(),
                 });
             } else {
+                st.starting.insert(dev.id.clone(), cancel);
                 None
             }
         };
@@ -1364,9 +1414,19 @@ impl AvoDriver {
             return Ok(run);
         }
 
-        let res = self.start_inner(dev, upstream, opts).await;
-        self.state.lock().unwrap().starting.remove(&dev.id);
-        res
+        struct Starting<'a>(&'a AvoDriver, &'a str);
+        impl Drop for Starting<'_> {
+            fn drop(&mut self) {
+                self.0.state.lock().unwrap().starting.remove(self.1);
+            }
+        }
+        let _starting = Starting(self, &dev.id);
+        let permit = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return Err("Mobile start cancelled".into()),
+            result = crate::boot_gate::acquire(dev.ram_mb) => result?,
+        };
+        self.start_inner(dev, upstream, opts, permit).await
     }
 
     async fn start_inner(
@@ -1374,6 +1434,7 @@ impl AvoDriver {
         dev: &Device,
         upstream: Option<Upstream>,
         opts: StartOptions,
+        permit: crate::boot_gate::BootPermit,
     ) -> Result<MobileRun, String> {
         let t0 = Instant::now();
         let rt = self
@@ -1523,6 +1584,11 @@ impl AvoDriver {
 
         let log_file = fs::File::create(inst_dir.join("vmm.log")).map_err(|e| e.to_string())?;
         let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
+        if *self.state.lock().unwrap().starting[&dev.id].borrow() {
+            vnet.close();
+            let _ = fs::remove_dir_all(&rt_dir);
+            return Err("Mobile start cancelled".into());
+        }
         let mut child = Command::new(&rt.vmm_bin)
             .args(&args)
             .stdin(Stdio::null())
@@ -1554,8 +1620,11 @@ impl AvoDriver {
         let adb_port = bridge.port;
         let adb = Adb::for_port(&rt.adb_bin, adb_port);
 
+        let (lifetime, stopped) = tokio::sync::oneshot::channel();
         let proc_entry = VmProc {
+            _boot_lifetime: Some(lifetime),
             device_id: dev.id.clone(),
+            volume: Default::default(),
             pid,
             pid_start_time: pid_start_time.clone(),
             rt_dir: rt_dir.clone(),
@@ -1580,6 +1649,15 @@ impl AvoDriver {
         }
         {
             let mut st = self.state.lock().unwrap();
+            if *st.starting[&dev.id].borrow() {
+                drop(st);
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(bridge) = &proc_entry.bridge { bridge.close(); }
+                if let Some(vnet) = &proc_entry.vnet { vnet.close(); }
+                let _ = fs::remove_dir_all(&rt_dir);
+                return Err("Mobile start cancelled".into());
+            }
             st.procs.insert(dev.id.clone(), proc_entry);
             st.metrics.insert(
                 dev.id.clone(),
@@ -1650,8 +1728,10 @@ impl AvoDriver {
         let country_opt = opts.country;
         let lat_opt = opts.lat;
         let lon_opt = opts.lon;
-        tokio::spawn(async move {
-            if adb_bg.wait_boot(Duration::from_secs(90)).await.is_ok() {
+        let post_boot = async move {
+            let ready = adb_bg.wait_boot(Duration::from_secs(90)).await.is_ok();
+            drop(permit);
+            if ready {
                 cleanup_stale_install_sessions(&adb_bg).await;
                 let mut script = String::from(
                     "for t in Scheduler AudioFlinger Finsky PhBaseOp AsyncOperation RILJ; do setprop log.tag.$t ERROR; done",
@@ -1689,6 +1769,13 @@ impl AvoDriver {
                         )
                         .await;
                 }
+            }
+        };
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = stopped => (),
+                _ = post_boot => (),
             }
         });
 
@@ -1732,14 +1819,11 @@ impl AvoDriver {
                 .procs
                 .get_mut(&dev.id)
                 .ok_or_else(|| format!("device {} is not running", dev.id))?;
-            if mode_matches && p.view_pid > 0 && process::alive(p.view_pid as i32) {
-                let vpid = p.view_pid as i32;
-                if let Some(ref ipc) = p.ipc {
-                    ipc.send_json(json!({"cmd": "set-visible", "visible": true}));
-                }
-                if window::activate(vpid) {
-                    return Ok(());
-                }
+            let vpid = p.view_pid as i32;
+            if mode_matches && p.ipc.as_ref().is_some_and(|ipc| ipc.reveal(vpid)) {
+                drop(st);
+                tokio::task::spawn_blocking(move || window::activate(vpid));
+                return Ok(());
             }
             (
                 p.rt_dir.clone(),
@@ -1967,6 +2051,9 @@ impl AvoDriver {
     pub async fn stop(&self, device_id: &str) -> Result<(), String> {
         let (removed, moves) = {
             let mut st = self.state.lock().unwrap();
+            if let Some(cancel) = st.starting.get(device_id) {
+                cancel.send_replace(true);
+            }
             let rem = st.procs.remove(device_id);
             let moves = remove_view_state_locked(&mut st, device_id)
                 .map(|mode| rearrange_open_views_locked(&mut st, mode))
@@ -1974,6 +2061,7 @@ impl AvoDriver {
             (rem, moves)
         };
         if let Some(mut p) = removed {
+            p._boot_lifetime.take();
             if let Some(ref ipc) = p.ipc {
                 ipc.close();
             }
@@ -2007,14 +2095,13 @@ impl AvoDriver {
     }
 
     pub async fn stop_all(&self) {
-        let ids: Vec<String> = self
-            .state
-            .lock()
-            .unwrap()
-            .procs
-            .keys()
-            .cloned()
-            .collect();
+        let ids: Vec<String> = {
+            let st = self.state.lock().unwrap();
+            for cancel in st.starting.values() {
+                cancel.send_replace(true);
+            }
+            st.procs.keys().cloned().collect()
+        };
         let futs: Vec<_> = ids.iter().map(|id| self.stop(id)).collect();
         let _ = join_all(futs).await;
     }
@@ -2051,11 +2138,15 @@ impl AvoDriver {
     fn handle_view_event(self: &Arc<Self>, dev_id: &str, ev: ViewEvent) {
         match ev.ev.as_str() {
             "mute-toggle" => {
-                self.state
-                    .lock()
-                    .unwrap()
-                    .user_muted
-                    .insert(dev_id.to_string(), ev.muted);
+                let mut st = self.state.lock().unwrap();
+                st.user_muted.insert(dev_id.to_string(), ev.muted);
+                if let Some(p) = st.procs.get(dev_id) {
+                    let mut volume = p.volume.lock().unwrap();
+                    volume.applied = Some(ev.muted);
+                    if volume.pending.is_some() {
+                        volume.pending = Some(ev.muted);
+                    }
+                }
             }
             "focus" => {
                 self.apply_focus_audio(dev_id);
@@ -2148,35 +2239,14 @@ impl AvoDriver {
     }
 
     fn apply_focus_audio(&self, focused_id: &str) {
-        let targets: Vec<(Adb, Option<Arc<ViewIpc>>, bool)> = {
-            let mut st = self.state.lock().unwrap();
-            st.focused_id = focused_id.to_string();
-            let active = st.focus_audio || st.procs.len() >= 3 || st.perf_mode != "normal";
-            if !active || st.procs.len() < 2 {
-                return;
-            }
-            st.procs
-                .iter()
-                .map(|(id, p)| {
-                    let should_mute =
-                        id != focused_id || *st.user_muted.get(id).unwrap_or(&false);
-                    (p.adb.clone(), p.ipc.clone(), should_mute)
-                })
-                .collect()
-        };
-        for (adb, ipc, muted) in targets {
-            tokio::spawn(async move {
-                let vol = if muted { "0" } else { "10" };
-                let _ = adb
-                    .shell(
-                        &format!("cmd media_session volume --stream 3 --set {vol}"),
-                        Duration::from_secs(4),
-                    )
-                    .await;
-                if let Some(ipc) = ipc {
-                    ipc.send_json(json!({"cmd": "set-muted", "muted": muted}));
-                }
-            });
+        let mut st = self.state.lock().unwrap();
+        st.focused_id = focused_id.to_string();
+        let active = st.focus_audio || st.procs.len() >= 3 || st.perf_mode != "normal";
+        if !active || st.procs.len() < 2 {
+            return;
+        }
+        for (id, p) in &st.procs {
+            p.set_muted(id != focused_id || st.user_muted.get(id).copied().unwrap_or(false));
         }
     }
 
@@ -2208,15 +2278,22 @@ impl AvoDriver {
         let this = Arc::clone(self);
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(BALLOON_TICK);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            sys::host_cpu_percent();
             tick.tick().await;
             loop {
                 tick.tick().await;
                 let avail_mib = sys::host_memory()
                     .map(|m| m.avail_bytes >> 20)
                     .unwrap_or(8192);
+                let cpu = sys::host_cpu_percent();
+                let refresh_fps;
                 let (stop_after, todo): (bool, Vec<(String, PathBuf, i32)>) = {
                     let mut st = this.state.lock().unwrap();
                     let n = st.procs.len();
+                    let busy = n >= 2 && host_under_pressure(st.host_busy, cpu, avail_mib);
+                    refresh_fps = busy != st.host_busy && st.perf_mode == "normal";
+                    st.host_busy = busy;
                     if n < 2 {
                         // Release any remaining inflated balloon on the last surviving VM before exiting.
                         let release: Vec<_> = st
@@ -2252,6 +2329,9 @@ impl AvoDriver {
                         (false, list)
                     }
                 };
+                if refresh_fps {
+                    this.broadcast_fps();
+                }
                 for (id, sock, target) in todo {
                     if send_control(&sock, &format!("balloon {target}")).await.is_ok()
                         && let Some(p) = this.state.lock().unwrap().procs.get_mut(&id)
@@ -2264,6 +2344,14 @@ impl AvoDriver {
                 }
             }
         });
+    }
+}
+
+fn host_under_pressure(busy: bool, cpu: f64, avail_mib: i64) -> bool {
+    if busy {
+        cpu >= 70.0 || avail_mib < 3072
+    } else {
+        cpu >= 85.0 || avail_mib < BALLOON_HOST_TIGHT_MIB
     }
 }
 
@@ -2283,10 +2371,11 @@ fn fps_limits_locked(st: &DriverState, dev_id: &str) -> FpsLimits {
         },
         _ => {
             let p = st.procs.get(dev_id);
-            if st.procs.len() >= 3 || p.is_some_and(|p| p.preset == "afk" || p.is_apk) {
+            let busy = st.host_busy && st.procs.len() >= 2;
+            if busy || st.procs.len() >= 3 || p.is_some_and(|p| p.preset == "afk" || p.is_apk) {
                 FpsLimits {
                     fg: 30,
-                    bg: 5,
+                    bg: if busy { 2 } else { 5 },
                     hidden: 1,
                     afk: false,
                 }
@@ -3172,6 +3261,31 @@ async fn ensure_anyhome_installed(adb: &Adb) {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn stop_cancels_only_selected_pending_boot_then_stop_all_cancels_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = AvoDriver::new(Dirs::new(dir.path()));
+        let (a, first) = watch::channel(false);
+        let (b, second) = watch::channel(false);
+        driver.state.lock().unwrap().starting.extend([("a".into(), a), ("b".into(), b)]);
+        driver.stop("a").await.unwrap();
+        assert!(*first.borrow());
+        assert!(!*second.borrow());
+        driver.stop_all().await;
+        assert!(*second.borrow());
+    }
+
+    #[test]
+    fn host_pressure_uses_separate_entry_and_recovery_thresholds() {
+        assert!(host_under_pressure(false, 85.0, 8192));
+        assert!(!host_under_pressure(false, 75.0, 8192));
+        assert!(host_under_pressure(true, 75.0, 8192));
+        assert!(host_under_pressure(false, 40.0, 2047));
+        assert!(host_under_pressure(true, 40.0, 2500));
+        assert!(!host_under_pressure(true, 65.0, 3072));
+        assert_eq!(desired_balloon_mib(3072, 512, 8, 8192, false, true), 256);
+    }
+
     #[test]
     fn balloon_governor_ramp_and_focus_deflate() {
         assert_eq!(desired_balloon_mib(3072, 0, 5, 3000, true, true), 0);
@@ -3197,10 +3311,51 @@ mod tests {
     }
 
     #[test]
+    fn reuse_view_requires_live_process_and_open_ipc() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let ipc = ViewIpc {
+            path: PathBuf::new(),
+            tx,
+            stop_tx: watch::channel(false).0,
+        };
+        let pid = std::process::id() as i32;
+        assert!(!ipc.reveal(0));
+        assert!(ipc.reveal(pid));
+        let cmd: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(cmd, json!({"cmd": "set-visible", "visible": true}));
+        drop(rx);
+        assert!(!ipc.reveal(pid));
+    }
+
+    #[test]
+    fn focus_only_updates_changed_volumes_and_coalesces_rapid_switches() {
+        let mut states: [VolumeState; 8] = Default::default();
+        let mut focus = |id| {
+            let mut changes = 0;
+            for (i, state) in states.iter_mut().enumerate() {
+                if state.request(i != id) {
+                    changes += 1;
+                    assert_eq!(state.complete(i != id, true), None);
+                }
+            }
+            changes
+        };
+        assert_eq!(focus(0), 8);
+        assert_eq!(focus(0), 0);
+        assert_eq!(focus(1), 2);
+        let state = &mut states[1];
+        assert!(state.request(true));
+        assert!(state.request(false));
+        assert_eq!(state.complete(true, true), Some(false));
+        assert_eq!(state.complete(false, false), None);
+        assert!(state.request(false));
+    }
+
+    #[test]
     fn per_vm_afk_and_multi_vm_fps_limits() {
         let st = DriverState {
             procs: HashMap::new(),
-            starting: HashSet::new(),
+            starting: HashMap::new(),
             metrics: HashMap::new(),
             perf_mode: "normal".into(),
             focus_audio: false,
@@ -3211,6 +3366,7 @@ mod tests {
             orient_modes: HashMap::new(),
             sync_roles: HashMap::new(),
             balloon_gov_running: false,
+            host_busy: false,
             windows_hidden: false,
             hotkeys_enabled: true,
             view_order: Vec::new(),
@@ -3376,7 +3532,7 @@ Finalized install sessions:
         };
         let mut st = DriverState {
             procs: HashMap::new(),
-            starting: HashSet::new(),
+            starting: HashMap::new(),
             metrics: HashMap::new(),
             perf_mode: "normal".into(),
             focus_audio: false,
@@ -3387,6 +3543,7 @@ Finalized install sessions:
             orient_modes: HashMap::new(),
             sync_roles: HashMap::new(),
             balloon_gov_running: false,
+            host_busy: false,
             windows_hidden: false,
             hotkeys_enabled: true,
             view_order: vec![

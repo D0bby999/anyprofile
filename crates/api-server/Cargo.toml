@@ -8,6 +8,7 @@ authors.workspace = true
 [dependencies]
 axum = { workspace = true }
 base64 = { workspace = true }
+futures-util = { workspace = true }
 browser-agent = { path = "../browser-agent" }
 core-service = { path = "../core-service" }
 mobile-engine = { path = "../mobile-engine" }

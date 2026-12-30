@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -25,6 +26,8 @@ const AURORA_GRANT_SCRIPT: &str = "appops set com.aurora.store REQUEST_INSTALL_P
 pub struct Adb {
     pub bin: PathBuf,
     pub serial: String,
+    boot_probe: Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
+    pub(crate) reader: Arc<tokio::sync::Mutex<crate::ui_reader::Reader>>,
 }
 
 fn adb_cmd(bin: &Path) -> Command {
@@ -43,6 +46,8 @@ impl Adb {
         Self {
             bin: bin.into(),
             serial: serial.into(),
+            boot_probe: Default::default(),
+            reader: Default::default(),
         }
     }
 
@@ -207,21 +212,28 @@ impl Adb {
     }
 
     pub async fn wait_boot(&self, timeout: Duration) -> Result<(), String> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let _ = self.connect().await;
-            if let Ok(out) = self
-                .shell("getprop sys.boot_completed", Duration::from_secs(4))
-                .await
-                && out.trim() == "1"
-            {
-                return Ok(());
+        let requested = tokio::time::Instant::now();
+        tokio::time::timeout(timeout, async {
+            let mut ready = self.boot_probe.lock().await;
+            // Only overlapping requests can reuse a success: Android may reboot later.
+            if ready.is_some_and(|at| at >= requested) {
+                return;
             }
-            if tokio::time::Instant::now() >= deadline {
-                return Err("android boot timed out".into());
+            loop {
+                let _ = self.connect().await;
+                if let Ok(out) = self
+                    .shell("getprop sys.boot_completed", Duration::from_secs(4))
+                    .await
+                    && out.trim() == "1"
+                {
+                    *ready = Some(tokio::time::Instant::now());
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(750)).await;
             }
-            tokio::time::sleep(Duration::from_millis(750)).await;
-        }
+        })
+        .await
+        .map_err(|_| "android boot timed out".into())
     }
 
     pub async fn list_usb_devices(bin: &Path) -> Result<Vec<String>, String> {
@@ -460,6 +472,24 @@ mod tests {
         assert_eq!(ex.obbs[0].package, "com.example.game");
         assert_eq!(ex.obbs[0].file_name, "main.1.com.example.game.obb");
         let _ = fs::remove_dir_all(&ex.tmp_dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn overlapping_boot_waiters_share_only_the_current_probe() {
+        use std::os::unix::fs::PermissionsExt;
+        let td = tempfile::tempdir().unwrap();
+        let bin = td.path().join("adb");
+        fs::write(&bin, "#!/bin/sh\necho called >> \"$0.calls\"\necho 1\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let adb = Adb::for_port(&bin, 1234);
+        let clone = adb.clone();
+        let timeout = Duration::from_secs(3);
+        tokio::try_join!(adb.wait_boot(timeout), clone.wait_boot(timeout), adb.wait_boot(timeout)).unwrap();
+        let calls = || fs::read_to_string(bin.with_extension("calls")).unwrap().lines().count();
+        assert_eq!(calls(), 2);
+        adb.wait_boot(timeout).await.unwrap();
+        assert_eq!(calls(), 4);
     }
 
     #[cfg(unix)]

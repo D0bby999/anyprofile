@@ -4,6 +4,7 @@
 
 pub mod dto;
 pub mod ops;
+mod mobile_preview;
 pub mod pro;
 pub mod service;
 pub mod updater;
@@ -20,6 +21,22 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::{CoreService, NewProfile};
+
+    #[tokio::test]
+    async fn concurrent_launches_queue_only_on_the_same_device() {
+        use futures_util::FutureExt;
+        let tmp = tempdir().unwrap();
+        let dirs = Dirs::new(tmp.path());
+        dirs.ensure().unwrap();
+        let store = Arc::new(Store::open(dirs.db(), dirs.backups()).unwrap());
+        let svc = CoreService::new(store, Arc::new(MemorySecretStore::new()), dirs, "test", None, None);
+        let first = svc.lock_mobile_launch("a").await;
+        let mut next = std::pin::pin!(svc.lock_mobile_launch("a"));
+        assert!(next.as_mut().now_or_never().is_none());
+        let _independent = svc.lock_mobile_launch("b").now_or_never().unwrap();
+        drop(first);
+        assert!(next.now_or_never().is_some());
+    }
 
     #[test]
     fn core_service_profiles_proxies_apk_accounts_and_tokens() {

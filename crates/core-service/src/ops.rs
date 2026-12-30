@@ -1309,8 +1309,10 @@ impl CoreService {
         } else if !apk_rec.device_id.is_empty() {
             apk_rec.device_id.clone()
         } else {
+            let _create_host = self.lock_mobile_launch("").await;
             self.ensure_apk_host()?
         };
+        let _launch = self.lock_mobile_launch(&target_id).await;
 
         // Sync proxy onto shared APK Host (including clearing stale proxy when apk_rec.proxy_id is empty),
         // or onto an assigned device that has no own proxy. Never overwrite an explicit multi-account VM's proxy.
@@ -1355,7 +1357,7 @@ impl CoreService {
         }
 
         if !self.avo.is_running_or_starting(&target_id) {
-            self.start_mobile_device_headless(&target_id).await?;
+            self.start_mobile_device_with_window(&target_id, false).await?;
         }
         let dev_rec = self
             .store
@@ -1383,7 +1385,7 @@ impl CoreService {
                             Duration::from_secs(10),
                         )
                         .await;
-                    let _ = self.avo.show_window(&dev).await;
+                    self.avo.show_window(&dev).await?;
                     self.notify("apk");
                     self.notify("mobile");
                     return Ok(());
@@ -1409,8 +1411,10 @@ impl CoreService {
                     )
                     .await;
             }
+        } else {
+            return Err(format!("ADB unavailable for device {target_id}"));
         }
-        let _ = self.avo.show_window(&dev).await;
+        self.avo.show_window(&dev).await?;
         self.notify("apk");
         self.notify("mobile");
         Ok(())

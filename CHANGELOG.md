@@ -3,6 +3,14 @@
 The notes of each release tag are shown in the app's update prompt; this file
 keeps them together.
 
+## 2.2.0
+
+- Mobile Studio previews running Android devices and opens the existing viewer.
+- Mobile startup now queues under memory pressure. Stop cancels queued devices.
+- Hive-Mind can run a mobile skill on selected device IDs with per-device results.
+- Experimental opt-in Android UI reader, with isolated UIAutomator dumps as fallback. See [mobile automation](docs/mobile-automation.md).
+- On memory-constrained hosts, cold-starting many devices may time out. Start smaller groups and check device status before retrying.
+
 ## 2.0.3 (2026-12-27)
 
 - **Multi-agent isolation & concurrency**: Scoped `browser_execute_chunk` and `browser_barge_in_cancel` cancellations per canonical `profileID:tabID` with ownership checks, added re-entrant `Browser.LockForeground` across `fill_form` and contiguous interactive chunk steps, eliminated the `open_tab` tab-claim race (`OpenBlankTab -> claimTab -> Navigate`), and deduplicated target aliases in `browser_hivemind_run` and `hivemind_run_skill`.

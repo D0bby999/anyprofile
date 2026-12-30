@@ -19,6 +19,7 @@ import { MobileGpsDialog } from '../components/mobile-gps-dialog'
 import { MobileMacroPanel } from '../components/mobile-macro-panel'
 import { MobileSyncDialog } from '../components/mobile-sync-dialog'
 import { MobileViewer } from '../components/mobile-viewer'
+import { MobileStudio } from '../components/mobile-studio'
 import { PageHead } from '../components/page-head'
 import { useToast } from '../components/toast'
 import { useConfirm } from '../components/confirm'
@@ -73,6 +74,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
   const [gpsRow, setGpsRow] = useState<service.MobileRow | null>(null)
   const [cloneRow, setCloneRow] = useState<service.MobileRow | null>(null)
   const [hostStats, setHostStats] = useState<mobileModels.HostStats | null>(null)
+  const [studioOpen, setStudioOpen] = useState(false)
   const [syncOpen, setSyncOpen] = useState(false)
   const [macroOpen, setMacroOpen] = useState(false)
   const [syncActive, setSyncActive] = useState(false)
@@ -716,6 +718,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
               {syncActive ? t.mobile.syncActive : t.mobile.sync}
             </button>
             <button className="btn sm nodrag" onClick={() => setMacroOpen(true)}>{t.mobile.macro}</button>
+            <button className="btn sm nodrag" onClick={() => setStudioOpen(true)}>Mobile Studio</button>
           </div>
         )}
         {avail && !avail.pro && (
@@ -920,6 +923,7 @@ export function MobilePage({ mobile, createSeq = 0, onOpenPro, onOpenSettings }:
           </footer>
         )}
       </div>
+      {studioOpen && !viewing && runningRows.length > 0 && <MobileStudio rows={runningRows} onView={setViewing} onClose={() => setStudioOpen(false)} />}
       {viewing && <MobileViewer row={viewing} onClose={() => setViewing(null)} onOpenGps={() => setGpsRow(viewing)} />}
       {gpsRow && <MobileGpsDialog row={gpsRow} onClose={() => setGpsRow(null)} onToast={(m) => toast.success(m)} />}
       {cloneRow && (

@@ -56,7 +56,7 @@ const DOH_HOST: &str = "cloudflare-dns.com";
 const TCP_DNS_ADDR: &str = "1.1.1.1:53";
 const DNS_TIMEOUT: Duration = Duration::from_secs(8);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VnetDialer {
     Direct,
     Proxy(Upstream),
@@ -165,11 +165,12 @@ impl Vnet {
     }
 
     pub fn set_dialer(&self, dialer: VnetDialer) {
-        if let Ok(mut g) = self.dialer.write() {
-            *g = dialer;
+        if let Ok(mut current) = self.dialer.write()
+            && *current != dialer
+        {
+            *current = dialer;
+            self.dialer_epoch.send_modify(|epoch| *epoch = epoch.wrapping_add(1));
         }
-        let next = self.dialer_epoch.borrow().wrapping_add(1);
-        let _ = self.dialer_epoch.send(next);
     }
 
     pub fn socket_path(&self) -> &Path {
@@ -420,6 +421,7 @@ async fn run_guest_frames(
     let mut flow_keys: HashMap<FlowKey, SocketHandle> = HashMap::new();
     let wake = Arc::new(Notify::new());
     let mut tick = tokio::time::interval(Duration::from_millis(10));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     loop {
         tokio::select! {
@@ -460,7 +462,7 @@ async fn run_guest_frames(
                 );
             }
             _ = wake.notified() => {}
-            _ = tick.tick() => {}
+            _ = tick.tick(), if !flows.is_empty() => {}
         }
 
         let ts = now_smol(epoch);
@@ -1094,6 +1096,29 @@ fn ipv4_checksum(hdr: &[u8]) -> u16 {
 #[cfg(test)]
 mod vnet_unit_tests {
     use super::*;
+
+    #[test]
+    fn repeated_apk_launch_preserves_flows_until_route_changes() {
+        let td = tempfile::tempdir().unwrap();
+        let (dialer_epoch, epoch) = watch::channel(0);
+        let vnet = Vnet {
+            dialer: Arc::new(RwLock::new(VnetDialer::Direct)),
+            dialer_epoch,
+            socket_path: td.path().join("test.sock"),
+            stop_tx: watch::channel(false).0,
+        };
+        vnet.set_dialer(VnetDialer::Direct);
+        assert_eq!(*epoch.borrow(), 0);
+        let mut proxy = Upstream { port: 8080, ..Default::default() };
+        vnet.set_dialer(VnetDialer::Proxy(proxy.clone()));
+        vnet.set_dialer(VnetDialer::Proxy(proxy.clone()));
+        assert_eq!(*epoch.borrow(), 1);
+        proxy.port += 1;
+        vnet.set_dialer(VnetDialer::Proxy(proxy));
+        assert_eq!(*epoch.borrow(), 2);
+        vnet.set_dialer(VnetDialer::Direct);
+        assert_eq!(*epoch.borrow(), 3);
+    }
 
     #[test]
     fn truncates_oversized_udp_dns_with_tc_flag() {

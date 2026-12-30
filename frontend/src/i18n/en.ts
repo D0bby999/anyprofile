@@ -459,6 +459,7 @@ export const en = {
     viewInApp: 'View in app',
     previewHint: 'Tap the screen to touch. The scrcpy window is still smoother for swiping and typing.',
     previewLoading: 'Loading the screen…',
+    previewUnavailable: 'Preview unavailable. Retrying…',
     back: 'Back',
     home: 'Home',
     recents: 'Recents',

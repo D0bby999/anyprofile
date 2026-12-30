@@ -460,6 +460,7 @@ export const vi: Messages = {
     viewInApp: 'Xem trong app',
     previewHint: 'Bấm vào màn hình để chạm. Cửa sổ scrcpy vẫn mượt hơn để vuốt và gõ.',
     previewLoading: 'Đang tải màn hình…',
+    previewUnavailable: 'Chưa tải được màn hình. Đang thử lại…',
     back: 'Quay lại',
     home: 'Trang chính',
     recents: 'Đa nhiệm',

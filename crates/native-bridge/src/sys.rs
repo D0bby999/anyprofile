@@ -3,7 +3,7 @@
 use std::path::Path;
 #[cfg(target_os = "macos")]
 use std::process::Command;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use std::sync::Mutex;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -198,7 +198,7 @@ fn darwin_vm_memory() -> Option<(u64, u64)> {
     Some((used, avail))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Default)]
 struct CpuSample {
     busy: u64,
@@ -207,7 +207,7 @@ struct CpuSample {
     last_pct: f64,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 static CPU_SAMPLE: Mutex<CpuSample> = Mutex::new(CpuSample {
     busy: 0,
     total: 0,
@@ -245,27 +245,51 @@ pub fn host_cpu_percent() -> f64 {
         let busy = u + s + n;
         let total = busy + i;
 
-        let mut st = CPU_SAMPLE.lock().unwrap();
-        if !st.has {
-            st.busy = busy;
-            st.total = total;
-            st.has = true;
+        CPU_SAMPLE.lock().unwrap().update(busy, total)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::{Foundation::FILETIME, System::Threading::GetSystemTimes};
+        let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut idle, mut kernel, mut user) = (zero, zero, zero);
+        if unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } == 0 {
             return 0.0;
         }
-        if total > st.total {
-            let db = (busy.saturating_sub(st.busy)) as f64;
-            let dt = (total - st.total) as f64;
-            let pct = ((db / dt) * 100.0).clamp(0.0, 100.0);
-            st.last_pct = (pct * 10.0).round() / 10.0;
-            st.busy = busy;
-            st.total = total;
-        }
-        st.last_pct
+        let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        let total = ticks(kernel) + ticks(user);
+        CPU_SAMPLE.lock().unwrap().update(total.saturating_sub(ticks(idle)), total)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         0.0
     }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+impl CpuSample {
+    fn update(&mut self, busy: u64, total: u64) -> f64 {
+        if total > self.total {
+            if self.has {
+                let db = busy.saturating_sub(self.busy) as f64;
+                let dt = (total - self.total) as f64;
+                self.last_pct = (1000.0 * db / dt).round().min(1000.0) / 10.0;
+            }
+            self.busy = busy;
+            self.total = total;
+            self.has = true;
+        }
+        self.last_pct
+    }
+}
+
+#[cfg(all(test, any(target_os = "macos", windows)))]
+#[test]
+fn cpu_uses_deltas_and_ignores_duplicate_samples() {
+    let mut sample = CpuSample::default();
+    assert_eq!(sample.update(100, 1000), 0.0);
+    assert_eq!(sample.update(190, 1100), 90.0);
+    assert_eq!(sample.update(190, 1100), 90.0);
+    assert_eq!(sample.update(190, 1200), 0.0);
 }
 
 pub fn os_version() -> String {

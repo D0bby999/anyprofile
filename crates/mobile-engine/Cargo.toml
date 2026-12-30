@@ -20,6 +20,7 @@ smoltcp = { workspace = true }
 storage-core = { path = "../storage-core" }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+uuid = { workspace = true }
 tokio-rustls = { workspace = true }
 tracing = { workspace = true }
 webpki-roots = { workspace = true }

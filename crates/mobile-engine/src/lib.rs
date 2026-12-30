@@ -5,6 +5,8 @@
 pub mod adb;
 pub mod apk;
 pub mod avo;
+mod boot_gate;
+mod ui_reader;
 pub mod control;
 pub mod drivers;
 pub mod realtime;

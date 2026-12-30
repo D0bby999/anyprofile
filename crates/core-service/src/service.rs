@@ -93,6 +93,7 @@ pub struct CoreService {
     on_change: DataChangedCb,
     perf_mode: Mutex<String>,
     hotkeys_enabled: Mutex<bool>,
+    mobile_launch_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl CoreService {
@@ -158,6 +159,7 @@ impl CoreService {
                 saved_perf
             }),
             hotkeys_enabled: Mutex::new(true),
+            mobile_launch_locks: Mutex::default(),
         });
 
         // Wire AVO live callbacks (view state changes, master sync mirroring, and VMM exit notification).
@@ -1440,15 +1442,26 @@ impl CoreService {
             .collect())
     }
 
+    pub(crate) async fn lock_mobile_launch(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.mobile_launch_locks.lock().unwrap();
+            locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+            locks.entry(id.to_owned()).or_default().clone()
+        };
+        lock.lock_owned().await
+    }
+
     pub async fn start_mobile_device(&self, id: &str) -> Result<MobileStart, String> {
+        let _launch = self.lock_mobile_launch(id).await;
         self.start_mobile_device_with_window(id, true).await
     }
 
     pub async fn start_mobile_device_headless(&self, id: &str) -> Result<MobileStart, String> {
+        let _launch = self.lock_mobile_launch(id).await;
         self.start_mobile_device_with_window(id, false).await
     }
 
-    async fn start_mobile_device_with_window(
+    pub(crate) async fn start_mobile_device_with_window(
         &self,
         id: &str,
         open_window: bool,

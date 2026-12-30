@@ -13,6 +13,27 @@ AnyProfile service ──► mobile/control (adb, uiautomator, FieldInput)
 QEMU LineageOS + proxy riêng
 ```
 
+## Mobile Studio và Hive-Mind theo nhóm (Rust)
+
+Mở **Mobile → Mobile Studio** khi có máy đang chạy. Bấm vào một máy để điều khiển và đóng viewer để quay về lưới. Studio chỉ yêu cầu ảnh cho thẻ đang thấy, tối đa hai ảnh cùng lúc. Backend vẫn chụp PNG qua ADB nhưng không gửi lại ảnh không đổi cho giao diện. Không lưu ảnh ra đĩa.
+
+Khi mở hàng loạt, tối đa hai VM được khởi động đồng thời trong một tiến trình, hoặc một khi không đọc được RAM. Dành 768 MiB cho host, tính tối đa 1.024 MiB cho mỗi lượt boot; đây là ước lượng tải khởi động, không phải giới hạn RAM của VM. Sau 120 giây chờ, yêu cầu báo lỗi thay vì cố mở thêm máy.
+
+Để chạy skill đã lưu bằng MCP `hivemind_run_skill`, ví dụ:
+
+```json
+{"name":"check-ui","devices":["id-may-1","id-may-2"],"parallelism":2}
+```
+
+Dùng 1 đến 64 ID máy khác nhau, không dùng tên hoặc `#serial`. Mặc định 2 máy song song, có thể chọn 1 đến 8. Chỉ dùng bước `device_*` được hỗ trợ (đọc UI, app hiện tại, chạm, vuốt, gõ, phím, mở URL, mở hoặc dừng app) và `vm_execute_chunk`. Mỗi ID thay thế đích đã lưu của mọi bước. Kết quả theo ID gồm `status`, `stepsRun`, `stoppedAt` (từ 1), `stepMs` và `elapsedMs`, không trả lại nội dung màn hình. Lỗi một máy không dừng máy khác. Không tự chạy lại; xác nhận trạng thái trước khi gửi lại thao tác. Không truyền `devices` và `parallelism` để chạy như cũ.
+
+### Reader thử nghiệm (mặc định tắt)
+
+1. Chỉ dùng trên VM thử nghiệm trống. Tự build [Reader của Mobile Runner tại 461a6ff](https://github.com/nassim-arifette/mobile-runner/blob/461a6ff/docs/GUIDE.md#speed-up-ui-reads-on-disposable-android-emulators). AnyProfile không tải hoặc cài APK.
+2. Cài thủ công bằng `adb -s 127.0.0.1:PORT install mobile-runner-ui.apk` trên đúng VM. Lấy SHA-256 của file APK tin cậy bằng `shasum -a 256 mobile-runner-ui.apk` hoặc `Get-FileHash mobile-runner-ui.apk`.
+3. Đặt `ANYPROFILE_UI_READER_SHA256` bằng 64 ký tự hex vừa lấy trong môi trường của tiến trình AnyProfile và mở lại ứng dụng. Áp dụng cho mọi VM cục bộ có đúng APK đó. Dùng ADB mặc định trên `127.0.0.1:5037`.
+4. Gọi `device_snapshot` hai lần. Dùng `adb -s 127.0.0.1:PORT shell dumpsys activity instrumentation` để kiểm tra `org.mobilerunner.ui`. Nếu không kết nối được hoặc dữ liệu lỗi, phiên đó quay lại `uiautomator dump` với file riêng cho mỗi lần gọi. Bỏ biến môi trường và khởi động lại để tắt.
+
 ## Một vòng làm việc
 
 | Bước | Tool MCP | HTTP `/v1/act` |
