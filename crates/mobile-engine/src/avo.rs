@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -41,6 +41,10 @@ pub const BALLOON_MAX_RECLAIM_MIB: i32 = 1024;
 pub const BALLOON_STEP_MIB: i32 = 256;
 pub const BALLOON_HOST_LOW_AVAIL_MIB: i64 = 4096;
 pub const BALLOON_HOST_TIGHT_MIB: i64 = 2048;
+
+const ANYHOME_APK: &[u8] = include_bytes!("../embed/anyhome.apk");
+const ANYHOME_PKG: &str = "com.anyprofile.home";
+const ANYHOME_VERSION_CODE: u32 = 3;
 
 pub fn desired_balloon_mib(
     ram_mb: i32,
@@ -268,10 +272,14 @@ struct SavedWindow {
     y: i32,
     w: i32,
     h: i32,
-    #[serde(default)]
+    #[serde(default, rename = "onTop")]
     on_top: bool,
     #[serde(default)]
+    unpinned: bool,
+    #[serde(default)]
     muted: bool,
+    #[serde(default)]
+    minimized: bool,
     #[serde(default)]
     landscape: bool,
 }
@@ -374,6 +382,14 @@ struct ViewEvent {
     muted: bool,
     #[serde(default)]
     landscape: bool,
+    #[serde(default)]
+    x: i32,
+    #[serde(default)]
+    y: i32,
+    #[serde(default)]
+    w: i32,
+    #[serde(default)]
+    h: i32,
     #[serde(default)]
     phase: String,
     #[serde(default)]
@@ -497,7 +513,7 @@ struct VmProc {
     bridge: Option<AdbBridge>,
     vnet: Option<Vnet>,
     ipc: Option<Arc<ViewIpc>>,
-    view_child: Option<Child>,
+    view_pid: u32,
     started_at: Instant,
     paused: bool,
     preset: String,
@@ -530,6 +546,10 @@ struct DriverState {
     balloon_gov_running: bool,
     windows_hidden: bool,
     hotkeys_enabled: bool,
+    view_order: Vec<String>,
+    view_dims: HashMap<String, (i32, i32)>,
+    view_app_mode: HashMap<String, bool>,
+    work_area: Option<window::Rect>,
 }
 
 type MasterInputCb = Arc<dyn Fn(&str, ViewInputEvent) + Send + Sync>;
@@ -563,6 +583,10 @@ impl AvoDriver {
                 balloon_gov_running: false,
                 windows_hidden: false,
                 hotkeys_enabled: true,
+                view_order: Vec::new(),
+                view_dims: HashMap::new(),
+                view_app_mode: HashMap::new(),
+                work_area: None,
             })),
             on_master_input: Mutex::new(None),
             on_view_state: Mutex::new(None),
@@ -654,9 +678,10 @@ impl AvoDriver {
 
     pub fn is_afk_background(&self, device_id: &str) -> bool {
         let st = self.state.lock().unwrap();
-        st.procs
-            .get(device_id)
-            .is_some_and(|p| p.view_child.is_none() && (p.preset == "afk" || *st.keep_running.get(device_id).unwrap_or(&false)))
+        st.procs.get(device_id).is_some_and(|p| {
+            p.view_pid == 0
+                && (p.preset == "afk" || *st.keep_running.get(device_id).unwrap_or(&false))
+        })
     }
 
     pub async fn adopt_running(self: &Arc<Self>, devices: &[Device]) {
@@ -699,7 +724,7 @@ impl AvoDriver {
                 bridge: Some(bridge),
                 vnet: None,
                 ipc: None,
-                view_child: None,
+                view_pid: 0,
                 started_at: Instant::now(),
                 paused: false,
                 preset: dev.preset.clone(),
@@ -762,23 +787,27 @@ impl AvoDriver {
     }
 
     pub fn send_to_afk(&self, device_id: &str) -> Result<(), String> {
-        let (ipc, mut old_view) = {
+        let (ipc, old_vpid, moves) = {
             let mut st = self.state.lock().unwrap();
             st.keep_running.insert(device_id.to_string(), true);
             let p = st
                 .procs
                 .get_mut(device_id)
                 .ok_or_else(|| format!("device {device_id} is not running"))?;
-            (p.ipc.take(), p.view_child.take())
+            let ipc = p.ipc.take();
+            let vpid = std::mem::take(&mut p.view_pid);
+            remove_view_state_locked(&mut st, device_id);
+            let moves = rearrange_open_views_locked(&mut st);
+            (ipc, vpid, moves)
         };
         if let Some(ipc) = ipc {
             ipc.send_json(json!({"cmd": "set-visible", "visible": false}));
             ipc.close();
         }
-        if let Some(ref mut ch) = old_view {
-            let _ = ch.kill();
-            let _ = ch.wait();
+        if old_vpid > 0 {
+            process::kill_tree(old_vpid as i32);
         }
+        send_view_frames(&moves, true);
         self.broadcast_fps();
         Ok(())
     }
@@ -921,38 +950,13 @@ impl AvoDriver {
     }
 
     pub fn arrange_windows(&self, layout: &str) -> usize {
-        let items: Vec<(String, Arc<ViewIpc>)> = {
-            let st = self.state.lock().unwrap();
-            st.procs
-                .iter()
-                .filter_map(|(id, p)| p.ipc.clone().map(|ipc| (id.clone(), ipc)))
-                .collect()
+        let moves = {
+            let mut st = self.state.lock().unwrap();
+            let area = cached_work_area_locked(&mut st);
+            arrange_open_views_with_layout_locked(&st, area, layout)
         };
-        let n = items.len();
-        if n == 0 {
-            return 0;
-        }
-        let cols = match layout {
-            "row" => n,
-            "grid" | "grid2x2" => 2,
-            _ => (n as f64).sqrt().ceil() as usize,
-        }
-        .max(1);
-        let rows = n.div_ceil(cols).max(1);
-        let (area_w, area_h) = desktop_work_area();
-        let cell_w = (area_w / cols as i32).max(240);
-        let cell_h = (area_h / rows as i32).max(220);
-        for (i, (_, ipc)) in items.iter().enumerate() {
-            let c = (i % cols) as i32;
-            let r = (i / cols) as i32;
-            ipc.send_json(json!({
-                "cmd": "set-frame",
-                "x": c * cell_w + 16,
-                "y": r * cell_h + 36,
-                "w": cell_w - 12,
-                "h": cell_h - 12,
-            }));
-        }
+        let n = moves.len();
+        send_view_frames(&moves, false);
         n
     }
 
@@ -1328,7 +1332,7 @@ impl AvoDriver {
             bridge: Some(bridge),
             vnet: Some(vnet),
             ipc: None,
-            view_child: None,
+            view_pid: 0,
             started_at: Instant::now(),
             paused: false,
             preset: dev.preset.clone(),
@@ -1365,20 +1369,24 @@ impl AvoDriver {
         let pid_reap = pid;
         tokio::spawn(async move {
             let _ = tokio::task::spawn_blocking(move || child.wait()).await;
-            let removed = {
+            let (removed, moves) = {
                 let mut st = this_reap.state.lock().unwrap();
                 match st.procs.get(&dev_id_reap) {
-                    Some(p) if p.pid == pid_reap => st.procs.remove(&dev_id_reap),
-                    _ => None,
+                    Some(p) if p.pid == pid_reap => {
+                        let rem = st.procs.remove(&dev_id_reap);
+                        remove_view_state_locked(&mut st, &dev_id_reap);
+                        let moves = rearrange_open_views_locked(&mut st);
+                        (rem, moves)
+                    }
+                    _ => (None, Vec::new()),
                 }
             };
             if let Some(mut p) = removed {
                 if let Some(ref ipc) = p.ipc {
                     ipc.close();
                 }
-                if let Some(mut vc) = p.view_child.take() {
-                    let _ = vc.kill();
-                    let _ = vc.wait();
+                if p.view_pid > 0 {
+                    process::kill_tree(p.view_pid as i32);
                 }
                 if let Some(b) = p.bridge.take() {
                     b.close();
@@ -1388,6 +1396,7 @@ impl AvoDriver {
                 }
                 let _ = fs::remove_dir_all(&p.rt_dir);
                 p.adb.disconnect().await;
+                send_view_frames(&moves, true);
                 this_reap.broadcast_fps();
                 if let Some(cb) = this_reap.on_exit.lock().unwrap().clone() {
                     cb(&dev_id_reap);
@@ -1398,9 +1407,10 @@ impl AvoDriver {
         self.broadcast_fps();
         self.ensure_balloon_governor();
 
-        // Post-boot optimization + proxy timezone/locale/GPS injection.
+        // Post-boot optimization, stale PackageInstaller recovery, AnyHome sync, and proxy locale/GPS injection.
         let adb_bg = adb.clone();
         let trim_afk = is_afk;
+        let is_apk_bg = is_apk;
         let tz_opt = opts.timezone;
         let locale_opt = opts.locale;
         let country_opt = opts.country;
@@ -1408,6 +1418,7 @@ impl AvoDriver {
         let lon_opt = opts.lon;
         tokio::spawn(async move {
             if adb_bg.wait_boot(Duration::from_secs(90)).await.is_ok() {
+                cleanup_stale_install_sessions(&adb_bg).await;
                 let mut script = String::from(
                     "for t in Scheduler AudioFlinger Finsky PhBaseOp AsyncOperation RILJ; do setprop log.tag.$t ERROR; done",
                 );
@@ -1431,6 +1442,9 @@ impl AvoDriver {
                     ));
                 }
                 let _ = adb_bg.shell(&script, Duration::from_secs(12)).await;
+                if !is_apk_bg {
+                    ensure_anyhome_installed(&adb_bg).await;
+                }
                 if let (Some(lat), Some(lon)) = (lat_opt, lon_opt) {
                     let _ = adb_bg
                         .shell(
@@ -1468,16 +1482,14 @@ impl AvoDriver {
         }
 
         // Focus existing viewport if still alive, otherwise cleanly terminate old viewer before respawning.
-        let (rt_dir, ctrl_sock, adb_port, old_ipc, mut old_view) = {
+        let (rt_dir, ctrl_sock, adb_port, old_ipc, old_vpid) = {
             let mut st = self.state.lock().unwrap();
             let p = st
                 .procs
                 .get_mut(&dev.id)
                 .ok_or_else(|| format!("device {} is not running", dev.id))?;
-            if let Some(ref mut vc) = p.view_child
-                && vc.try_wait().ok().flatten().is_none()
-            {
-                let vpid = vc.id() as i32;
+            if p.view_pid > 0 && process::alive(p.view_pid as i32) {
+                let vpid = p.view_pid as i32;
                 if let Some(ref ipc) = p.ipc {
                     ipc.send_json(json!({"cmd": "set-visible", "visible": true}));
                 }
@@ -1490,31 +1502,61 @@ impl AvoDriver {
                 p.ctrl_sock.clone(),
                 p.adb_port,
                 p.ipc.take(),
-                p.view_child.take(),
+                std::mem::take(&mut p.view_pid),
             )
         };
         if let Some(ipc) = old_ipc {
             ipc.close();
         }
-        if let Some(ref mut vc) = old_view {
-            let _ = vc.kill();
-            let _ = vc.wait();
+        if old_vpid > 0 {
+            process::kill_tree(old_vpid as i32);
         }
 
         let ipc_sock = rt_dir.join("view.sock");
         let bounds_file = self.dirs.mobile_device(&dev.id).join("window.json");
-        let saved: SavedWindow = fs::read(&bounds_file)
+        let saved_opt: Option<SavedWindow> = fs::read(&bounds_file)
             .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or(SavedWindow {
-                x: 80,
-                y: 80,
-                w: 420,
-                h: 760,
-                on_top: false,
-                muted: false,
-                landscape: dev.orientation == "landscape",
-            });
+            .and_then(|b| serde_json::from_slice(&b).ok());
+        let app_mode = !dev.apk_package.is_empty();
+        let rail_w = if app_mode { 0 } else { WINDOW_RAIL_W };
+        let (eff_w, eff_h) = {
+            let st = self.state.lock().unwrap();
+            let orient_mode = st.orient_modes.get(&dev.id).map(|s| s.as_str()).unwrap_or("");
+            effective_guest_dims(dev, saved_opt, orient_mode)
+        };
+
+        let (initial_rect, is_auto_tiled, sibling_moves) = {
+            let mut st = self.state.lock().unwrap();
+            let area = cached_work_area_locked(&mut st);
+            track_view_order_locked(&mut st.view_order, &dev.id);
+            st.view_dims.insert(dev.id.clone(), (eff_w, eff_h));
+            st.view_app_mode.insert(dev.id.clone(), app_mode);
+            if st.view_order.len() == 1 {
+                let rect = match saved_opt {
+                    Some(s) if saved_size_usable(s, eff_w, eff_h, area) => {
+                        clamp_single_window(s, eff_w, eff_h, rail_w, area)
+                    }
+                    _ => single_phone_window(area, eff_w, eff_h, rail_w),
+                };
+                (rect, false, Vec::new())
+            } else {
+                let slots = compute_expose_slots_locked(&st, area);
+                let mut my_rect = single_phone_window(area, eff_w, eff_h, rail_w);
+                let mut moves = Vec::new();
+                for (id, rect) in slots {
+                    if id == dev.id {
+                        my_rect = rect;
+                    } else if let Some(ipc) = st.procs.get(&id).and_then(|p| p.ipc.clone()) {
+                        moves.push((ipc, rect));
+                    }
+                }
+                (my_rect, true, moves)
+            }
+        };
+        send_view_frames(&sibling_moves, true);
+
+        let on_top = saved_opt.is_some_and(|s| s.on_top && !s.unpinned);
+        let muted = saved_opt.is_some_and(|s| s.muted);
 
         let this_conn = Arc::clone(self);
         let dev_id_conn = dev.id.clone();
@@ -1573,13 +1615,13 @@ impl AvoDriver {
             "--title".into(),
             title.to_string(),
             "--x".into(),
-            saved.x.to_string(),
+            initial_rect.x.to_string(),
             "--y".into(),
-            saved.y.to_string(),
+            initial_rect.y.to_string(),
             "--w".into(),
-            saved.w.max(240).to_string(),
+            initial_rect.w.max(200).to_string(),
             "--h".into(),
-            saved.h.max(220).to_string(),
+            initial_rect.h.max(180).to_string(),
             "--bounds-file".into(),
             bounds_file.to_string_lossy().into_owned(),
             "--adb-bin".into(),
@@ -1591,10 +1633,10 @@ impl AvoDriver {
             "--view-sock".into(),
             ipc_sock.to_string_lossy().into_owned(),
         ];
-        if saved.on_top {
+        if on_top {
             args.push("--on-top".into());
         }
-        if saved.muted {
+        if muted {
             args.push("--muted".into());
         }
         let keep = dev.preset == "afk"
@@ -1605,7 +1647,7 @@ impl AvoDriver {
                 .keep_running
                 .get(&dev.id)
                 .unwrap_or(&false);
-        if !dev.apk_package.is_empty() {
+        if app_mode {
             args.push("--app-mode".into());
             if !keep {
                 args.push("--stop-on-close".into());
@@ -1614,36 +1656,83 @@ impl AvoDriver {
         if keep {
             args.push("--keep-running".into());
         }
+        if is_auto_tiled {
+            args.push("--auto-tiled".into());
+        }
 
-        let child = Command::new(&rt.view_bin)
+        let mut child = match Command::new(&rt.view_bin)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("spawn anyprofile-view: {e}"))?;
+        {
+            Ok(c) => c,
+            Err(e) => {
+                ipc.close();
+                let moves = {
+                    let mut st = self.state.lock().unwrap();
+                    remove_view_state_locked(&mut st, &dev.id);
+                    rearrange_open_views_locked(&mut st)
+                };
+                send_view_frames(&moves, true);
+                return Err(format!("spawn anyprofile-view: {e}"));
+            }
+        };
+        let vpid = child.id();
 
         {
             let mut st = self.state.lock().unwrap();
             if let Some(p) = st.procs.get_mut(&dev.id) {
                 p.ipc = Some(ipc);
-                p.view_child = Some(child);
-                p.on_top = saved.on_top;
+                p.view_pid = vpid;
+                p.on_top = on_top;
             }
         }
+
+        let this_view = Arc::clone(self);
+        let dev_id_view = dev.id.clone();
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || child.wait()).await;
+            let moves = {
+                let mut st = this_view.state.lock().unwrap();
+                let is_cur = st
+                    .procs
+                    .get(&dev_id_view)
+                    .is_some_and(|p| p.view_pid == vpid);
+                if is_cur {
+                    if let Some(p) = st.procs.get_mut(&dev_id_view) {
+                        p.view_pid = 0;
+                        p.ipc = None;
+                    }
+                    remove_view_state_locked(&mut st, &dev_id_view);
+                    rearrange_open_views_locked(&mut st)
+                } else {
+                    Vec::new()
+                }
+            };
+            send_view_frames(&moves, true);
+            this_view.broadcast_fps();
+        });
+
         self.broadcast_fps();
         Ok(())
     }
 
     pub async fn stop(&self, device_id: &str) -> Result<(), String> {
-        let removed = self.state.lock().unwrap().procs.remove(device_id);
+        let (removed, moves) = {
+            let mut st = self.state.lock().unwrap();
+            let rem = st.procs.remove(device_id);
+            remove_view_state_locked(&mut st, device_id);
+            let moves = rearrange_open_views_locked(&mut st);
+            (rem, moves)
+        };
         if let Some(mut p) = removed {
             if let Some(ref ipc) = p.ipc {
                 ipc.close();
             }
-            if let Some(mut vc) = p.view_child.take() {
-                let _ = vc.kill();
-                let _ = vc.wait();
+            if p.view_pid > 0 {
+                process::kill_tree(p.view_pid as i32);
             }
             let _ = send_control(&p.ctrl_sock, "quit").await;
             if p.pid > 0 {
@@ -1666,6 +1755,7 @@ impl AvoDriver {
             let _ = fs::remove_dir_all(&p.rt_dir);
             p.adb.disconnect().await;
         }
+        send_view_frames(&moves, true);
         self.broadcast_fps();
         Ok(())
     }
@@ -1725,28 +1815,63 @@ impl AvoDriver {
                 self.apply_focus_audio(dev_id);
                 self.deflate_balloon_for_focus(dev_id);
             }
+            "work-area" => {
+                if ev.w >= 400 && ev.h >= 300 {
+                    self.state.lock().unwrap().work_area = Some(window::Rect {
+                        x: ev.x,
+                        y: ev.y,
+                        w: ev.w,
+                        h: ev.h,
+                    });
+                }
+            }
             "afk-background" => {
-                let old_child = {
+                let moves = {
                     let mut st = self.state.lock().unwrap();
                     st.keep_running.insert(dev_id.to_string(), true);
-                    st.procs.get_mut(dev_id).and_then(|p| p.view_child.take())
+                    if let Some(p) = st.procs.get_mut(dev_id) {
+                        p.view_pid = 0;
+                        p.ipc = None;
+                    }
+                    remove_view_state_locked(&mut st, dev_id);
+                    rearrange_open_views_locked(&mut st)
                 };
-                if let Some(mut c) = old_child {
-                    let _ = c.try_wait();
-                }
+                send_view_frames(&moves, true);
                 self.broadcast_fps();
                 if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
                     cb(dev_id, "afk-background", false);
                 }
             }
             "window-close" => {
-                self.state.lock().unwrap().keep_running.remove(dev_id);
+                let moves = {
+                    let mut st = self.state.lock().unwrap();
+                    st.keep_running.remove(dev_id);
+                    if let Some(p) = st.procs.get_mut(dev_id) {
+                        p.view_pid = 0;
+                        p.ipc = None;
+                    }
+                    remove_view_state_locked(&mut st, dev_id);
+                    rearrange_open_views_locked(&mut st)
+                };
+                send_view_frames(&moves, true);
                 if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
                     cb(dev_id, "window-close", false);
                 }
                 self.broadcast_fps();
             }
             "orientation" => {
+                let moves = {
+                    let mut st = self.state.lock().unwrap();
+                    if ev.w > 0 && ev.h > 0 {
+                        st.view_dims.insert(dev_id.to_string(), (ev.w, ev.h));
+                    }
+                    if st.view_order.len() >= 2 {
+                        rearrange_open_views_locked(&mut st)
+                    } else {
+                        Vec::new()
+                    }
+                };
+                send_view_frames(&moves, true);
                 if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
                     cb(dev_id, "orientation", ev.landscape);
                 }
@@ -1942,25 +2067,606 @@ fn allocated_file_bytes(path: &Path) -> i64 {
     }
 }
 
-fn desktop_work_area() -> (i32, i32) {
-    #[cfg(target_os = "macos")]
+const WINDOW_RAIL_W: i32 = 36;
+const TITLEBAR_H: i32 = 30;
+const EXPOSE_EDGE: i32 = 16;
+const EXPOSE_GAP_X: i32 = 14;
+const EXPOSE_GAP_Y: i32 = 14;
+
+fn cached_work_area_locked(st: &mut DriverState) -> window::Rect {
+    if let Some(area) = st.work_area {
+        return area;
+    }
+    let area = window::work_area().unwrap_or(window::Rect {
+        x: 0,
+        y: 30,
+        w: 1440,
+        h: 780,
+    });
+    st.work_area = Some(area);
+    area
+}
+
+fn track_view_order_locked(order: &mut Vec<String>, id: &str) {
+    if !order.iter().any(|x| x == id) {
+        order.push(id.to_string());
+    }
+}
+
+fn remove_view_state_locked(st: &mut DriverState, id: &str) {
+    st.view_order.retain(|x| x != id);
+    st.view_dims.remove(id);
+    st.view_app_mode.remove(id);
+}
+
+fn effective_guest_dims(dev: &Device, saved: Option<SavedWindow>, orient_mode: &str) -> (i32, i32) {
+    let mut w = if dev.screen_w > 0 { dev.screen_w } else { 780 };
+    let mut h = if dev.screen_h > 0 { dev.screen_h } else { 1688 };
+    let want_land = match orient_mode {
+        "landscape" => true,
+        "portrait" => false,
+        _ => match dev.orientation.as_str() {
+            "landscape" => true,
+            "portrait" => false,
+            _ => saved.is_some_and(|s| s.landscape),
+        },
+    };
+    if (want_land && w < h) || (!want_land && w > h) {
+        std::mem::swap(&mut w, &mut h);
+    }
+    (w, h)
+}
+
+fn single_phone_window(area: window::Rect, sw: i32, sh: i32, rail_w: i32) -> window::Rect {
+    let (sw, sh) = if sw > 0 && sh > 0 {
+        (sw, sh)
+    } else {
+        (780, 1688)
+    };
+    let avail_h = (area.h - TITLEBAR_H - 24).max(300);
+    let avail_w = (area.w - rail_w - 40).max(240);
+    let (w, h) = if sw > sh {
+        let max_w = avail_w.min(820);
+        let max_h = avail_h.min(480);
+        let mut w = max_w;
+        let mut h = (w as f64 * sh as f64 / sw as f64).round() as i32;
+        if h > max_h {
+            h = max_h;
+            w = (h as f64 * sw as f64 / sh as f64).round() as i32;
+        }
+        (w.max(320), h.max(200))
+    } else {
+        let max_h = avail_h.min(780);
+        let max_w = avail_w.min(440);
+        let mut h = max_h.max(460.min(avail_h));
+        let mut w = (h as f64 * sw as f64 / sh as f64).round() as i32;
+        if w > max_w {
+            w = max_w;
+            h = (w as f64 * sh as f64 / sw as f64).round() as i32;
+        }
+        (w.max(240), h.max(320))
+    };
+    let x = area.x + ((area.w - (w + rail_w)) / 2).max(12);
+    let y = area.y + TITLEBAR_H + ((area.h - TITLEBAR_H - h) / 2).max(8);
+    window::Rect { x, y, w, h }
+}
+
+fn saved_size_usable(saved: SavedWindow, sw: i32, sh: i32, area: window::Rect) -> bool {
+    if saved.w < 200 || saved.h < 180 {
+        return false;
+    }
+    // Reject shrunken multi-window leftovers so a single device always opens at real-phone size.
+    if saved.w.max(saved.h) < 560 {
+        return false;
+    }
+    if saved.x + saved.w < area.x + 40
+        || saved.x > area.x + area.w - 40
+        || saved.y + saved.h < area.y + 40
+        || saved.y > area.y + area.h - 40
     {
-        if let Ok(out) = Command::new("osascript")
-            .args(["-e", "tell application \"Finder\" to get bounds of window of desktop"])
-            .output()
-            && out.status.success()
+        return false;
+    }
+    let saved_ratio = saved.w as f64 / saved.h.max(1) as f64;
+    let guest_ratio = sw.max(1) as f64 / sh.max(1) as f64;
+    (saved_ratio - guest_ratio).abs() / guest_ratio <= 0.06
+}
+
+fn clamp_single_window(
+    saved: SavedWindow,
+    sw: i32,
+    sh: i32,
+    rail_w: i32,
+    area: window::Rect,
+) -> window::Rect {
+    let max_h = (area.h - TITLEBAR_H - 16).max(240);
+    let max_w = (area.w - rail_w - 24).max(220);
+    let (mut w, mut h) = if sw > sh {
+        let w = saved.w.clamp(360, max_w);
+        let h = (w as f64 * sh as f64 / sw as f64).round() as i32;
+        if h > max_h {
+            (
+                (max_h as f64 * sw as f64 / sh as f64).round() as i32,
+                max_h,
+            )
+        } else {
+            (w, h)
+        }
+    } else {
+        let h = saved.h.clamp(360, max_h);
+        let w = (h as f64 * sw as f64 / sh as f64).round() as i32;
+        if w > max_w {
+            (
+                max_w,
+                (max_w as f64 * sh as f64 / sw as f64).round() as i32,
+            )
+        } else {
+            (w, h)
+        }
+    };
+    w = w.max(200);
+    h = h.max(180);
+    let min_x = area.x + 8;
+    let max_x = (area.x + area.w - (w + rail_w) - 8).max(min_x);
+    let min_y = area.y + TITLEBAR_H + 4;
+    let max_y = (area.y + area.h - h - 8).max(min_y);
+    window::Rect {
+        x: saved.x.clamp(min_x, max_x),
+        y: saved.y.clamp(min_y, max_y),
+        w,
+        h,
+    }
+}
+
+fn fit_inside_cell(cell: window::Rect, sw: i32, sh: i32) -> window::Rect {
+    if sw <= 0 || sh <= 0 || cell.w <= 0 || cell.h <= 0 {
+        return cell;
+    }
+    let mut w = cell.w;
+    let mut h = (w as f64 * sh as f64 / sw as f64).round() as i32;
+    if h > cell.h {
+        h = cell.h;
+        w = (h as f64 * sw as f64 / sh as f64).round() as i32;
+    }
+    w = w.max(140);
+    h = h.max(140);
+    window::Rect {
+        x: cell.x + (cell.w - w) / 2,
+        y: cell.y + (cell.h - h) / 2,
+        w,
+        h,
+    }
+}
+
+fn grid_slots(
+    area: window::Rect,
+    cols: usize,
+    rows: usize,
+    count: usize,
+    sw: i32,
+    sh: i32,
+    rail_w: i32,
+) -> Vec<window::Rect> {
+    let cols = cols.max(1);
+    let rows = rows.max(1);
+    let phone = single_phone_window(area, sw, sh, rail_w);
+    let avail_w = (area.w
+        - 2 * EXPOSE_EDGE
+        - ((cols as i32 - 1) * EXPOSE_GAP_X)
+        - (cols as i32 * rail_w))
+        .max(200);
+    let avail_h = (area.h
+        - 2 * EXPOSE_EDGE
+        - (rows as i32 * TITLEBAR_H)
+        - ((rows as i32 - 1) * EXPOSE_GAP_Y))
+        .max(180);
+    let max_cw = (avail_w / cols as i32).min(phone.w).max(160);
+    let max_ch = (avail_h / rows as i32).min(phone.h).max(140);
+    let mut ch = max_ch.min((max_cw as f64 * sh as f64 / sw.max(1) as f64).round() as i32);
+    let mut cw = (ch as f64 * sw as f64 / sh.max(1) as f64).round() as i32;
+    if cw > max_cw {
+        cw = max_cw;
+        ch = (cw as f64 * sh as f64 / sw.max(1) as f64).round() as i32;
+    }
+    let win_w = cw + rail_w;
+    let total_w = cols as i32 * win_w + (cols as i32 - 1) * EXPOSE_GAP_X;
+    let total_h = rows as i32 * (ch + TITLEBAR_H) + (rows as i32 - 1) * EXPOSE_GAP_Y;
+    let start_x = area.x + ((area.w - total_w) / 2).max(EXPOSE_EDGE);
+    let start_top = area.y + ((area.h - total_h) / 2).max(EXPOSE_EDGE);
+    let per_page = cols * rows;
+    (0..count)
+        .map(|i| {
+            let slot = i % per_page;
+            let layer = (i / per_page) as i32;
+            let c = (slot % cols) as i32;
+            let r = (slot / cols) as i32;
+            let x = (start_x + c * (win_w + EXPOSE_GAP_X) + layer * 28)
+                .clamp(area.x + 8, (area.x + area.w - win_w - 8).max(area.x + 8));
+            let y = (start_top + r * (ch + TITLEBAR_H + EXPOSE_GAP_Y) + TITLEBAR_H + layer * 28)
+                .clamp(area.y + TITLEBAR_H + 4, (area.y + area.h - ch - 8).max(area.y + TITLEBAR_H + 4));
+            window::Rect { x, y, w: cw, h: ch }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct WindowSpec {
+    sw: i32,
+    sh: i32,
+    rail_w: i32,
+}
+
+// Packs mixed portrait and landscape phones into rows at their own natural aspect ratios.
+// Keeps full real-phone size when they fit, and scales down uniformly only when needed.
+fn pack_rows_expose(area: window::Rect, specs: &[WindowSpec]) -> Vec<window::Rect> {
+    let n = specs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let naturals: Vec<(f64, f64, f64)> = specs
+        .iter()
+        .map(|sp| {
+            let p = single_phone_window(area, sp.sw, sp.sh, sp.rail_w);
+            (p.w as f64, p.h as f64, sp.rail_w as f64)
+        })
+        .collect();
+    if n == 1 {
+        let p = single_phone_window(area, specs[0].sw, specs[0].sh, specs[0].rail_w);
+        return vec![p];
+    }
+
+    let usable_w = (area.w - 2 * EXPOSE_EDGE).max(240) as f64;
+    let usable_h = (area.h - 2 * EXPOSE_EDGE).max(200) as f64;
+    let mut best_rows = 1usize;
+    let mut best_scale = -1.0f64;
+
+    for rows in 1..=n {
+        let base = n / rows;
+        let rem = n % rows;
+        let short_rows = rows - rem;
+        let mut idx = 0usize;
+        let mut scale = 1.0f64;
+        let mut sum_row_h = 0.0f64;
+
+        for r in 0..rows {
+            let k = if r >= short_rows { base + 1 } else { base };
+            let mut sum_w = 0.0f64;
+            let mut sum_rail = 0.0f64;
+            let mut max_h = 0.0f64;
+            for &(nw, nh, rail) in &naturals[idx..idx + k] {
+                sum_w += nw;
+                sum_rail += rail;
+                if nh > max_h {
+                    max_h = nh;
+                }
+            }
+            let fixed_w = sum_rail + (k as f64 - 1.0) * EXPOSE_GAP_X as f64;
+            let avail_row_w = usable_w - fixed_w;
+            if avail_row_w < k as f64 * 120.0 {
+                scale = 0.0;
+                break;
+            }
+            scale = scale.min(avail_row_w / sum_w.max(1.0));
+            sum_row_h += max_h;
+            idx += k;
+        }
+        if scale <= 0.0 {
+            continue;
+        }
+        let fixed_h =
+            rows as f64 * TITLEBAR_H as f64 + (rows as f64 - 1.0) * EXPOSE_GAP_Y as f64;
+        let avail_col_h = usable_h - fixed_h;
+        if avail_col_h < rows as f64 * 110.0 {
+            continue;
+        }
+        scale = scale.min(avail_col_h / sum_row_h.max(1.0)).min(1.0);
+        if scale > best_scale {
+            best_scale = scale;
+            best_rows = rows;
+        }
+    }
+
+    let s = if best_scale > 0.0 { best_scale } else { 0.4 };
+    let base = n / best_rows;
+    let rem = n % best_rows;
+    let short_rows = best_rows - rem;
+
+    let mut row_slices: Vec<(usize, usize, i32, i32)> = Vec::with_capacity(best_rows);
+    let mut idx = 0usize;
+    let mut total_h = 0i32;
+    for r in 0..best_rows {
+        let k = if r >= short_rows { base + 1 } else { base };
+        let mut row_w = (k as i32 - 1) * EXPOSE_GAP_X;
+        let mut row_h = 0i32;
+        for &(nw, nh, rail) in &naturals[idx..idx + k] {
+            let w = (nw * s).round().max(160.0) as i32;
+            let h = (nh * s).round().max(140.0) as i32;
+            row_w += w + rail as i32;
+            row_h = row_h.max(h);
+        }
+        total_h += row_h + TITLEBAR_H;
+        if r > 0 {
+            total_h += EXPOSE_GAP_Y;
+        }
+        row_slices.push((idx, k, row_w, row_h));
+        idx += k;
+    }
+
+    let mut cur_top = area.y + ((area.h - total_h) / 2).max(EXPOSE_EDGE);
+    let mut out = Vec::with_capacity(n);
+    for (start, k, row_w, row_h) in row_slices {
+        let mut cur_x = area.x + ((area.w - row_w) / 2).max(EXPOSE_EDGE);
+        for &(nw, nh, rail) in &naturals[start..start + k] {
+            let w = (nw * s).round().max(160.0) as i32;
+            let h = (nh * s).round().max(140.0) as i32;
+            let win_w = w + rail as i32;
+            let x = cur_x.clamp(area.x + 8, (area.x + area.w - win_w - 8).max(area.x + 8));
+            let y_off = (row_h - h) / 2;
+            let y = (cur_top + TITLEBAR_H + y_off).clamp(
+                area.y + TITLEBAR_H + 4,
+                (area.y + area.h - h - 8).max(area.y + TITLEBAR_H + 4),
+            );
+            out.push(window::Rect { x, y, w, h });
+            cur_x += win_w + EXPOSE_GAP_X;
+        }
+        cur_top += row_h + TITLEBAR_H + EXPOSE_GAP_Y;
+    }
+    out
+}
+
+fn compute_expose_slots_locked(st: &DriverState, area: window::Rect) -> Vec<(String, window::Rect)> {
+    compute_layout_slots_locked(st, area, "expose")
+}
+
+fn compute_layout_slots_locked(
+    st: &DriverState,
+    area: window::Rect,
+    layout: &str,
+) -> Vec<(String, window::Rect)> {
+    let ids: Vec<String> = st.view_order.clone();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    let specs: Vec<WindowSpec> = ids
+        .iter()
+        .map(|id| {
+            let (sw, sh) = st.view_dims.get(id).copied().unwrap_or((780, 1688));
+            let rail_w = if *st.view_app_mode.get(id).unwrap_or(&false) {
+                0
+            } else {
+                WINDOW_RAIL_W
+            };
+            WindowSpec { sw, sh, rail_w }
+        })
+        .collect();
+    if ids.len() == 1 || (layout != "row" && layout != "grid" && layout != "grid2x2") {
+        let rects = pack_rows_expose(area, &specs);
+        return ids.into_iter().zip(rects).collect();
+    }
+
+    let n = ids.len();
+    let max_rail_w = specs.iter().map(|s| s.rail_w).max().unwrap_or(0);
+    let (base_w, base_h) = (specs[0].sw, specs[0].sh);
+    let slots = match layout {
+        "row" => grid_slots(area, n, 1, n, base_w, base_h, max_rail_w),
+        _ => {
+            let rows = if n <= 2 { 1 } else if n <= 8 { 2 } else { 3 };
+            let cols = n.div_ceil(rows);
+            grid_slots(area, cols, rows, n, base_w, base_h, max_rail_w)
+        }
+    };
+    ids.into_iter()
+        .zip(slots)
+        .enumerate()
+        .map(|(i, (id, cell))| (id, fit_inside_cell(cell, specs[i].sw, specs[i].sh)))
+        .collect()
+}
+
+fn arrange_open_views_with_layout_locked(
+    st: &DriverState,
+    area: window::Rect,
+    layout: &str,
+) -> Vec<(Arc<ViewIpc>, window::Rect)> {
+    compute_layout_slots_locked(st, area, layout)
+        .into_iter()
+        .filter_map(|(id, rect)| {
+            let ipc = st.procs.get(&id).and_then(|p| p.ipc.clone())?;
+            Some((ipc, rect))
+        })
+        .collect()
+}
+
+fn rearrange_open_views_locked(st: &mut DriverState) -> Vec<(Arc<ViewIpc>, window::Rect)> {
+    if st.view_order.is_empty() {
+        return Vec::new();
+    }
+    let area = cached_work_area_locked(st);
+    arrange_open_views_with_layout_locked(st, area, "expose")
+}
+
+fn send_view_frames(moves: &[(Arc<ViewIpc>, window::Rect)], auto: bool) {
+    for (ipc, rect) in moves {
+        ipc.send_json(json!({
+            "cmd": "set-frame",
+            "x": rect.x,
+            "y": rect.y,
+            "w": rect.w,
+            "h": rect.h,
+            "auto": auto,
+        }));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StaleInstallSession {
+    id: u64,
+    sealed: bool,
+    stage_dir: String,
+}
+
+fn parse_stale_install_sessions(dumpsys_text: &str) -> Vec<StaleInstallSession> {
+    let mut in_active = !dumpsys_text.contains("Active install sessions:");
+    let mut cur_id: Option<u64> = None;
+    let mut committed = false;
+    let mut destroyed = false;
+    let mut sealed = false;
+    let mut stage_dir = String::new();
+    let mut out = Vec::new();
+
+    let flush = |out: &mut Vec<StaleInstallSession>,
+                 id: &mut Option<u64>,
+                 committed: bool,
+                 destroyed: bool,
+                 sealed: bool,
+                 stage_dir: &mut String| {
+        if let Some(sid) = id.take() {
+            if !committed && !destroyed && (sealed || !stage_dir.is_empty()) {
+                out.push(StaleInstallSession {
+                    id: sid,
+                    sealed,
+                    stage_dir: std::mem::take(stage_dir),
+                });
+            } else {
+                stage_dir.clear();
+            }
+        }
+    };
+
+    for raw in dumpsys_text.lines() {
+        let line = raw.trim();
+        if line.starts_with("Active install sessions:") {
+            in_active = true;
+            continue;
+        }
+        if in_active
+            && (line.starts_with("Finalized install sessions:")
+                || line.starts_with("Historical install sessions:")
+                || line.starts_with("Legacy install sessions:"))
         {
-            let s = String::from_utf8_lossy(&out.stdout);
-            let nums: Vec<i32> = s
-                .split(',')
-                .filter_map(|p| p.trim().parse::<i32>().ok())
-                .collect();
-            if nums.len() == 4 && nums[2] > 400 && nums[3] > 300 {
-                return ((nums[2] - nums[0]).max(800), (nums[3] - nums[1] - 60).max(500));
+            flush(&mut out, &mut cur_id, committed, destroyed, sealed, &mut stage_dir);
+            break;
+        }
+        if !in_active {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("Session ")
+            && let Some(id_str) = rest.strip_suffix(':')
+            && let Ok(sid) = id_str.trim().parse::<u64>()
+        {
+            flush(&mut out, &mut cur_id, committed, destroyed, sealed, &mut stage_dir);
+            cur_id = Some(sid);
+            committed = false;
+            destroyed = false;
+            sealed = false;
+            stage_dir.clear();
+            continue;
+        }
+        if cur_id.is_none() {
+            continue;
+        }
+        for tok in line.split_whitespace() {
+            if tok == "mCommitted=true" {
+                committed = true;
+            } else if tok == "mDestroyed=true" {
+                destroyed = true;
+            } else if tok == "mSealed=true" {
+                sealed = true;
+            } else if let Some(dir) = tok.strip_prefix("stageDir=")
+                && dir != "null"
+                && dir.starts_with("/data/app/")
+                && dir
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+            {
+                stage_dir = dir.to_string();
             }
         }
     }
-    (1440, 840)
+    flush(&mut out, &mut cur_id, committed, destroyed, sealed, &mut stage_dir);
+    out
+}
+
+fn parse_package_version_code(dumpsys_pkg: &str) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    for tok in dumpsys_pkg.split_whitespace() {
+        if let Some(rest) = tok.strip_prefix("versionCode=") {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(v) = digits.parse::<u32>() {
+                best = Some(best.map_or(v, |prev| prev.max(v)));
+            }
+        }
+    }
+    best
+}
+
+async fn cleanup_stale_install_sessions(adb: &Adb) {
+    let Ok(out) = adb
+        .shell(
+            "dumpsys package | sed -n '/^Active install sessions:/,/^Finalized install sessions:/p'",
+            Duration::from_secs(8),
+        )
+        .await
+    else {
+        return;
+    };
+    let sessions = parse_stale_install_sessions(&out);
+    if sessions.is_empty() {
+        return;
+    }
+    let mut cmds = Vec::with_capacity(sessions.len());
+    for s in sessions {
+        if s.sealed {
+            cmds.push(format!("pm install-abandon {} >/dev/null 2>&1 || true", s.id));
+        } else if !s.stage_dir.is_empty() {
+            cmds.push(format!(
+                "[ ! -d '{}' ] && pm install-abandon {} >/dev/null 2>&1 || true",
+                s.stage_dir, s.id
+            ));
+        }
+    }
+    if cmds.is_empty() {
+        return;
+    }
+    let joined = cmds.join("; ");
+    let _ = adb
+        .shell(&format!("su 0 sh -c \"{joined}\""), Duration::from_secs(10))
+        .await;
+}
+
+async fn ensure_anyhome_installed(adb: &Adb) {
+    if ANYHOME_APK.is_empty() {
+        return;
+    }
+    let cur_ver = adb
+        .shell(
+            &format!("dumpsys package {ANYHOME_PKG} | grep -m1 'versionCode='"),
+            Duration::from_secs(6),
+        )
+        .await
+        .ok()
+        .and_then(|s| parse_package_version_code(&s));
+    if cur_ver.is_some_and(|v| v >= ANYHOME_VERSION_CODE) {
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!(
+        "anyhome-{}-{}.apk",
+        std::process::id(),
+        adb.serial.replace(':', "_")
+    ));
+    if fs::write(&tmp, ANYHOME_APK).is_err() {
+        return;
+    }
+    let install_ok = adb.install(&tmp).await.is_ok();
+    let _ = fs::remove_file(&tmp);
+    if install_ok && cur_ver.is_none() {
+        let set_home = format!(
+            "cmd role add-role-holder --user 0 android.app.role.HOME {ANYHOME_PKG} >/dev/null 2>&1 || true; \
+             cmd package set-home-activity {ANYHOME_PKG}/.MainActivity >/dev/null 2>&1 || true; \
+             input keyevent KEYCODE_HOME >/dev/null 2>&1 || true"
+        );
+        let _ = adb
+            .shell(&format!("su 0 sh -c '{set_home}'"), Duration::from_secs(10))
+            .await;
+    }
 }
 
 #[cfg(test)]
@@ -2008,6 +2714,10 @@ mod tests {
             balloon_gov_running: false,
             windows_hidden: false,
             hotkeys_enabled: true,
+            view_order: Vec::new(),
+            view_dims: HashMap::new(),
+            view_app_mode: HashMap::new(),
+            work_area: None,
         };
         assert_eq!(
             fps_limits_locked(&st, "none"),
@@ -2018,5 +2728,137 @@ mod tests {
                 afk: false
             }
         );
+    }
+
+    #[test]
+    fn single_phone_window_is_phone_sized_and_aspect_locked() {
+        let area = window::Rect {
+            x: 0,
+            y: 30,
+            w: 1440,
+            h: 780,
+        };
+        let port = single_phone_window(area, 480, 854, 0);
+        assert!(port.h >= 700, "portrait phone height should be phone-sized: {port:?}");
+        let port_ratio = port.w as f64 / port.h as f64;
+        assert!((port_ratio - 480.0 / 854.0).abs() < 0.01);
+
+        let land = single_phone_window(area, 854, 480, 0);
+        assert!(land.w >= 780, "landscape phone width should be phone-sized: {land:?}");
+        let land_ratio = land.w as f64 / land.h as f64;
+        assert!((land_ratio - 854.0 / 480.0).abs() < 0.01);
+
+        // Stale multi-window tiled 452x254 must not stay tiny when opened alone.
+        let stale = SavedWindow {
+            x: 100,
+            y: 100,
+            w: 452,
+            h: 254,
+            landscape: true,
+            ..Default::default()
+        };
+        assert!(!saved_size_usable(stale, 854, 480, area));
+    }
+
+    #[test]
+    fn multi_window_expose_scales_down_and_preserves_exact_aspect() {
+        let area = window::Rect {
+            x: 0,
+            y: 30,
+            w: 1440,
+            h: 780,
+        };
+        let single = single_phone_window(area, 854, 480, 0);
+        let five_specs = vec![
+            WindowSpec {
+                sw: 854,
+                sh: 480,
+                rail_w: 0,
+            };
+            5
+        ];
+        let five = pack_rows_expose(area, &five_specs);
+        assert_eq!(five.len(), 5);
+        assert!(five[0].w < single.w, "5 windows must scale smaller than single phone");
+        for r in &five {
+            let ratio = r.w as f64 / r.h as f64;
+            assert!((ratio - 854.0 / 480.0).abs() < 0.02, "exact 16:9 ratio: {r:?}");
+            assert!(r.x >= area.x && r.x + r.w <= area.x + area.w);
+            assert!(r.y >= area.y + TITLEBAR_H && r.y + r.h <= area.y + area.h);
+        }
+        // Mixed 1 landscape + 1 portrait must both stay near full phone size without cramming.
+        let mixed = pack_rows_expose(
+            area,
+            &[
+                WindowSpec {
+                    sw: 854,
+                    sh: 480,
+                    rail_w: 0,
+                },
+                WindowSpec {
+                    sw: 780,
+                    sh: 1688,
+                    rail_w: WINDOW_RAIL_W,
+                },
+            ],
+        );
+        assert!(mixed[0].w >= 760, "landscape stays phone-sized beside portrait: {:?}", mixed[0]);
+        assert!(mixed[1].h >= 680, "portrait stays phone-sized beside landscape: {:?}", mixed[1]);
+        assert!(mixed[0].x + mixed[0].w < mixed[1].x, "no horizontal overlap: {mixed:?}");
+    }
+
+    #[test]
+    fn parse_stale_install_sessions_detects_skip0rbuy_orphan_and_ignores_committed() {
+        let dump = "\
+Active install sessions:
+  Session 1383433911:
+    userId=0 mOriginalInstallerUid=10055 mOriginalInstallerPackageName=com.android.vending
+    committedMillis=0 stageDir=/data/app/vmdl1383433911.tmp stageCid=null
+    appPackageName=com.zhiliaoapp.musically
+    mCommitted=false mSealed=true mDestroyed=false
+  Session 1383433912:
+    stageDir=/data/app/vmdl1383433912.tmp
+    mCommitted=true mSealed=true mDestroyed=false
+  Session 1383433913:
+    stageDir=/data/app/vmdl1383433913.tmp
+    mCommitted=false mSealed=false mDestroyed=false
+  Session 1383433914:
+    stageDir=/data/app/vmdl1383433914.tmp
+    mCommitted=false mSealed=true mDestroyed=true
+Finalized install sessions:
+  Session 999999:
+    mCommitted=false mSealed=true mDestroyed=false
+";
+        let got = parse_stale_install_sessions(dump);
+        assert_eq!(
+            got,
+            vec![
+                StaleInstallSession {
+                    id: 1383433911,
+                    sealed: true,
+                    stage_dir: "/data/app/vmdl1383433911.tmp".into(),
+                },
+                StaleInstallSession {
+                    id: 1383433913,
+                    sealed: false,
+                    stage_dir: "/data/app/vmdl1383433913.tmp".into(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn anyhome_apk_embedded_and_version_code_parsed() {
+        assert!(ANYHOME_APK.len() > 4096);
+        assert_eq!(&ANYHOME_APK[0..4], b"PK\x03\x04");
+        assert_eq!(
+            parse_package_version_code("    versionCode=2 minSdk=31 targetSdk=31\n"),
+            Some(2)
+        );
+        assert_eq!(
+            parse_package_version_code("    versionCode=3 minSdk=31 targetSdk=31\n"),
+            Some(3)
+        );
+        assert_eq!(parse_package_version_code(""), None);
     }
 }

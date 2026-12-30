@@ -1291,6 +1291,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let pendingLock = NSLock()
     private var framePending = false
     private var aspectRatio: CGFloat
+    private var preferredLongEdge: CGFloat
+    private var isAutoTiled = false
     private var guestW: Int = 0
     private var guestH: Int = 0
     private var landscape = false
@@ -1299,7 +1301,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var orientPollTick: Int = 0
     private var orientPollBusy = false
 
-    init(controlPath: String, viewSockPath: String, title: String, rect: NSRect, onTop: Bool, muted: Bool, appMode: Bool, keepRunning: Bool, ownerPID: pid_t, noFocus: Bool, boundsFile: String, adbBin: String, adbSerial: String) {
+    init(controlPath: String, viewSockPath: String, title: String, rect: NSRect, onTop: Bool, muted: Bool, appMode: Bool, keepRunning: Bool, autoTiled: Bool, ownerPID: pid_t, noFocus: Bool, boundsFile: String, adbBin: String, adbSerial: String) {
         self.controlPath = controlPath
         self.viewSockPath = viewSockPath
         self.titleText = title
@@ -1308,12 +1310,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.muted = muted
         self.appMode = appMode
         self.keepRunning = keepRunning
+        self.isAutoTiled = autoTiled
         self.ownerPID = ownerPID
         self.noFocus = noFocus
         self.boundsFile = boundsFile
         self.adb = ADBHelper(bin: adbBin, serial: adbSerial)
         self.client = ControlClient(path: controlPath)
         self.aspectRatio = max(0.3, min(3.0, rect.width / max(rect.height, 1)))
+        self.preferredLongEdge = max(rect.width, rect.height)
         self.landscape = rect.width > rect.height
     }
 
@@ -1331,8 +1335,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.backgroundColor = NSColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
         window.appearance = NSAppearance(named: .darkAqua)
         window.minSize = landscape
-            ? NSSize(width: 360 + toolbarWidth, height: 220)
-            : NSSize(width: 240 + toolbarWidth, height: 320)
+            ? NSSize(width: 320 + toolbarWidth, height: 180)
+            : NSSize(width: 200 + toolbarWidth, height: 300)
         applyOnTop()
 
         let root = NSView(frame: window.contentLayoutRect)
@@ -1393,6 +1397,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             }
             self.viewIPC = ipc
             ipc.start()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.reportWorkArea()
+            }
         }
         client.sendBatch(["resume", "fps \(shouldFocus ? fgFPS : bgFPS)"])
         startFrameReader()
@@ -1443,10 +1450,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         holder.addArrangedSubview(pill)
 
         if appMode {
+            holder.spacing = 3
+            lbl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             let addTitleBtn = { (sym: String, tip: String, sel: Selector) -> RailButton in
                 let b = RailButton(symbol: sym, tooltip: tip, target: self, action: sel)
                 b.translatesAutoresizingMaskIntoConstraints = false
-                NSLayoutConstraint.activate([b.widthAnchor.constraint(equalToConstant: 22), b.heightAnchor.constraint(equalToConstant: 22)])
+                NSLayoutConstraint.activate([b.widthAnchor.constraint(equalToConstant: 20), b.heightAnchor.constraint(equalToConstant: 20)])
                 holder.addArrangedSubview(b)
                 return b
             }
@@ -1508,13 +1517,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                   let y = (obj["y"] as? NSNumber)?.doubleValue,
                   let w = (obj["w"] as? NSNumber)?.doubleValue,
                   let h = (obj["h"] as? NSNumber)?.doubleValue else { return }
+            let auto = (obj["auto"] as? Bool) ?? false
+            isAutoTiled = auto
+            if guestW == 0 {
+                aspectRatio = max(0.3, min(3.0, CGFloat(w) / max(CGFloat(h), 1)))
+                landscape = w > h
+            }
             let screenH = window.screen?.frame.height ?? NSScreen.main?.frame.height ?? 900
             let content = NSRect(x: x, y: max(0, screenH - y - h), width: w + toolbarWidth, height: h)
             let frameRect = window.frameRect(forContentRect: content)
             window.setFrame(frameRect, display: true, animate: false)
             layoutSubviews()
             scheduleRender(force: true)
-            saveBounds()
+            if !auto {
+                preferredLongEdge = max(CGFloat(w), CGFloat(h))
+                saveBounds()
+            }
         case "set-title":
             if let t = obj["title"] as? String, !t.isEmpty {
                 window.title = t
@@ -1723,10 +1741,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func layoutSubviews() {
         guard let root = window?.contentView else { return }
         let b = root.bounds
-        let vw = max(1, b.width - toolbarWidth)
-        viewport.frame = NSRect(x: 0, y: 0, width: vw, height: b.height)
-        rail.frame = NSRect(x: vw, y: 0, width: toolbarWidth, height: b.height)
+        let availW = max(1, b.width - toolbarWidth)
+        let availH = max(1, b.height)
+        // Always aspect-fit inside the content area so AppKit min-width constraints never stretch pixels.
+        let safeAspect = max(0.3, min(3.0, aspectRatio))
+        var fitW = availW
+        var fitH = (fitW / safeAspect).rounded()
+        if fitH > availH {
+            fitH = availH
+            fitW = (fitH * safeAspect).rounded()
+        }
+        let vx = ((availW - fitW) / 2).rounded()
+        let vy = ((availH - fitH) / 2).rounded()
+        viewport.frame = NSRect(x: vx, y: vy, width: max(1, fitW), height: max(1, fitH))
+        rail.frame = NSRect(x: availW, y: 0, width: toolbarWidth, height: availH)
         positionToast()
+    }
+
+    private func reportWorkArea() {
+        guard let screen = window?.screen ?? NSScreen.main else { return }
+        let vis = screen.visibleFrame
+        let fullH = screen.frame.height
+        let x = Int(vis.origin.x.rounded())
+        let y = Int(max(0, fullH - (vis.origin.y + vis.size.height)).rounded())
+        let w = Int(vis.size.width.rounded())
+        let h = Int(vis.size.height.rounded())
+        if w >= 400 && h >= 300 {
+            viewIPC?.sendEvent(["ev": "work-area", "x": x, "y": y, "w": w, "h": h])
+        }
     }
 
     private func positionToast() {
@@ -1772,7 +1814,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func startAutoRotateMonitor() {
         guard adb.available else { return }
         let t = DispatchSource.makeTimerSource(queue: .main)
-        t.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(800), leeway: .milliseconds(100))
+        t.schedule(deadline: .now(), repeating: .milliseconds(800), leeway: .milliseconds(100))
         t.setEventHandler { [weak self] in
             self?.pollAndroidOrientation()
         }
@@ -1895,8 +1937,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         scheduleRender(force: true)
     }
 
-    func windowDidMove(_ notification: Notification) { saveBounds() }
-    func windowDidEndLiveResize(_ notification: Notification) { saveBounds() }
+    func windowDidMove(_ notification: Notification) {
+        if !isAutoTiled { saveBounds() }
+    }
+    func windowDidChangeScreen(_ notification: Notification) {
+        reportWorkArea()
+    }
+    func windowDidEndLiveResize(_ notification: Notification) {
+        isAutoTiled = false
+        let curContent = window.contentRect(forFrameRect: window.frame)
+        let curViewW = max(200, curContent.width - toolbarWidth)
+        let curViewH = max(180, curContent.height)
+        preferredLongEdge = max(curViewW, curViewH)
+        saveBounds()
+    }
     func windowDidBecomeKey(_ notification: Notification) {
         if minimized {
             minimized = false
@@ -1952,15 +2006,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let isLandscape = w > h
         aspectRatio = CGFloat(w) / CGFloat(h)
         window.minSize = isLandscape
-            ? NSSize(width: 360 + toolbarWidth, height: 220)
-            : NSSize(width: 240 + toolbarWidth, height: 320)
+            ? NSSize(width: 320 + toolbarWidth, height: 180)
+            : NSSize(width: 200 + toolbarWidth, height: 300)
         let curContent = window.contentRect(forFrameRect: window.frame)
-        let curViewW = max(200, curContent.width - toolbarWidth)
-        let curViewH = max(200, curContent.height)
-        let targetH: CGFloat = animate ? curViewW : curViewH
-        let targetW: CGFloat = (targetH * aspectRatio).rounded()
+        let curViewW = max(180, curContent.width - toolbarWidth)
+        let curViewH = max(180, curContent.height)
+        let longEdge = isAutoTiled ? max(curViewW, curViewH) : max(preferredLongEdge, max(curViewW, curViewH))
+        let targetW: CGFloat
+        let targetH: CGFloat
+        if isLandscape {
+            targetW = longEdge
+            targetH = (targetW / aspectRatio).rounded()
+        } else {
+            targetH = longEdge
+            targetW = (targetH * aspectRatio).rounded()
+        }
         let vis = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let scale = min(1.0, min((vis.width - 40 - toolbarWidth) / max(targetW, 1), (vis.height - 60) / max(targetH, 1)))
+        let chrome = window.frameRect(forContentRect: .zero)
+        let maxW = max(240, vis.width - 32 - toolbarWidth - chrome.width)
+        let maxH = max(220, vis.height - 24 - chrome.height)
+        let scale = min(1.0, min(maxW / max(targetW, 1), maxH / max(targetH, 1)))
         let finalContentW = (targetW * scale).rounded() + toolbarWidth
         let finalContentH = (targetH * scale).rounded()
         let center = NSPoint(x: window.frame.midX, y: window.frame.midY)
@@ -1970,11 +2035,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.setFrame(newFrame, display: true, animate: animate)
         layoutSubviews()
         scheduleRender(force: true)
-        saveBounds()
+        if !isAutoTiled {
+            saveBounds()
+        }
     }
 
     private func saveBounds() {
-        guard !boundsFile.isEmpty, let win = window else { return }
+        guard !isAutoTiled, !boundsFile.isEmpty, let win = window else { return }
         let content = win.contentRect(forFrameRect: win.frame)
         let screenH = win.screen?.frame.height ?? NSScreen.main?.frame.height ?? 900
         let x = Int(content.origin.x.rounded())
@@ -2130,6 +2197,7 @@ var muted = false
 var appMode = false
 var stopOnClose = false
 var keepRunning = false
+var autoTiled = false
 var ownerPID: pid_t = 0
 var noFocus = false
 var boundsFile = ""
@@ -2156,6 +2224,7 @@ while i < args.count {
     case "--app-mode":     appMode = true
     case "--stop-on-close": stopOnClose = true
     case "--keep-running": keepRunning = true
+    case "--auto-tiled":   autoTiled = true
     case "--no-focus":     noFocus = true
     default: break
     }
@@ -2173,7 +2242,7 @@ app.setActivationPolicy(.accessory)
 let delegate = AppDelegate(controlPath: controlPath, viewSockPath: viewSockPath, title: title,
                            rect: NSRect(x: winX, y: winY, width: winW, height: winH),
                            onTop: onTop, muted: muted, appMode: appMode, keepRunning: keepRunning,
-                           ownerPID: ownerPID, noFocus: noFocus, boundsFile: boundsFile,
+                           autoTiled: autoTiled, ownerPID: ownerPID, noFocus: noFocus, boundsFile: boundsFile,
                            adbBin: adbBin, adbSerial: adbSerial)
 app.delegate = delegate
 app.run()

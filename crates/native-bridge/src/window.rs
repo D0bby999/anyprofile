@@ -41,11 +41,14 @@ mod imp {
             .filter_map(|p| p.trim().parse::<i32>().ok())
             .collect();
         if nums.len() == 4 && nums[2] > nums[0] && nums[3] > nums[1] {
+            // Finder desktop bounds include menu bar (~28pt) and Dock (~75pt).
+            let top = nums[1] + 28;
+            let h = (nums[3] - top - 75).max(400);
             Some(Rect {
                 x: nums[0],
-                y: nums[1] + 25,
+                y: top,
                 w: nums[2] - nums[0],
-                h: (nums[3] - nums[1] - 25).max(400),
+                h,
             })
         } else {
             None
@@ -69,7 +72,44 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+mod imp {
+    use super::Rect;
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETWORKAREA, SystemParametersInfoW};
+
+    pub fn activate(_pid: i32) -> bool {
+        false
+    }
+
+    pub fn work_area() -> Option<Rect> {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let ok = unsafe {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut r as *mut RECT).cast(), 0) != 0
+        };
+        if ok && r.right > r.left && r.bottom > r.top {
+            Some(Rect {
+                x: r.left,
+                y: r.top,
+                w: r.right - r.left,
+                h: r.bottom - r.top,
+            })
+        } else {
+            None
+        }
+    }
+
+    pub fn set_hidden(_pid: i32, _hide: bool) -> bool {
+        false
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 mod imp {
     use super::Rect;
 

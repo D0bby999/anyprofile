@@ -46,7 +46,7 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.rows[0].state, "stopped");
 
-        // Verify APK multi-account requires Pro at CoreService level, then creates 480x854 @ 180 dpi afk accounts.
+        // Verify APK multi-account requires Pro at CoreService level, then creates phone-sized 780x1688 @ 320 dpi afk accounts.
         let mut apk = storage_core::store::MobileAPK {
             package: "com.igg.android.lordsmobile".into(),
             label: "Lords Mobile".into(),
@@ -67,9 +67,9 @@ mod tests {
             .clone_apk_to_mobile("com.igg.android.lordsmobile", "LordsMobile", 2, true, "fresh", false)
             .unwrap();
         assert_eq!(cloned.len(), 2);
-        assert_eq!(cloned[0].screen_w, 480);
-        assert_eq!(cloned[0].screen_h, 854);
-        assert_eq!(cloned[0].density, 180);
+        assert_eq!(cloned[0].screen_w, 780);
+        assert_eq!(cloned[0].screen_h, 1688);
+        assert_eq!(cloned[0].density, 320);
         assert_eq!(cloned[0].preset, "afk");
 
         // Preserve legacy Go v2.0.x API token stored under account "app".

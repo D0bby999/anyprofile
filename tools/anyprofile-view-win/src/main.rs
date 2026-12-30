@@ -342,6 +342,10 @@ struct IpcCmd {
     count: u32,
     visible: bool,
     muted: bool,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
 }
 
 #[derive(Serialize)]
@@ -485,11 +489,16 @@ impl AppState {
     fn fit_window_aspect(&self) {
         let mut cr = RECT { left: 0, top: 0, right: 0, bottom: 0 };
         unsafe { GetClientRect(self.hwnd, &mut cr) };
-        let area = ((cr.right - cr.left).max(320) as f64) * ((cr.bottom - cr.top).max(320) as f64);
+        let cur_w = (cr.right - cr.left).max(200) as f64;
+        let cur_h = (cr.bottom - cr.top).max(200) as f64;
+        let long_edge = cur_w.max(cur_h);
         let ratio = self.frame_w as f64 / self.frame_h.max(1) as f64;
-        let cw = (area * ratio).sqrt().round() as i32;
-        let ch = (area / ratio).sqrt().round() as i32;
-        let mut wr = RECT { left: 0, top: 0, right: cw.max(240), bottom: ch.max(240) };
+        let (cw, ch) = if ratio >= 1.0 {
+            (long_edge.round() as i32, (long_edge / ratio).round() as i32)
+        } else {
+            ((long_edge * ratio).round() as i32, long_edge.round() as i32)
+        };
+        let mut wr = RECT { left: 0, top: 0, right: cw.max(200), bottom: ch.max(180) };
         unsafe {
             AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
             SetWindowPos(
@@ -541,6 +550,21 @@ impl AppState {
                         _ => String::new(),
                     };
                     self.refresh_title();
+                }
+                "set-frame" if c.w > 0 && c.h > 0 => {
+                    let mut wr = RECT { left: 0, top: 0, right: c.w.max(200), bottom: c.h.max(180) };
+                    unsafe {
+                        AdjustWindowRectEx(&mut wr, WS_OVERLAPPEDWINDOW, FALSE, 0);
+                        SetWindowPos(
+                            self.hwnd,
+                            null_mut(),
+                            c.x + wr.left,
+                            c.y + wr.top,
+                            wr.right - wr.left,
+                            wr.bottom - wr.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
                 }
                 "set-muted" => {
                     self.muted = c.muted;

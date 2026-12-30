@@ -34,10 +34,10 @@ use zeroize::Zeroize;
 
 use crate::dto::*;
 
-pub const APK_HOST_NOTES: &str = "__anyprofile_apk_runner__";
-pub const APK_ACCOUNT_SCREEN_W: i32 = 480;
-pub const APK_ACCOUNT_SCREEN_H: i32 = 854;
-pub const APK_ACCOUNT_DENSITY: i32 = 180;
+pub use mobile_engine::types::APK_HOST_NOTES;
+pub const APK_ACCOUNT_SCREEN_W: i32 = 780;
+pub const APK_ACCOUNT_SCREEN_H: i32 = 1688;
+pub const APK_ACCOUNT_DENSITY: i32 = 320;
 pub const APK_ACCOUNT_RAM_MB: i32 = 3072;
 pub const APK_ACCOUNT_CPUS: i32 = 2;
 
@@ -1406,13 +1406,28 @@ impl CoreService {
     }
 
     pub async fn start_mobile_device(&self, id: &str) -> Result<MobileStart, String> {
+        self.start_mobile_device_with_window(id, true).await
+    }
+
+    pub async fn start_mobile_device_headless(&self, id: &str) -> Result<MobileStart, String> {
+        self.start_mobile_device_with_window(id, false).await
+    }
+
+    async fn start_mobile_device_with_window(
+        &self,
+        id: &str,
+        open_window: bool,
+    ) -> Result<MobileStart, String> {
         self.require_pro()?;
         let dev_rec = self
             .store
             .get_mobile_device(id)
             .map_err(|e| e.to_string())?;
         let upstream = self.resolve_mobile_upstream(&dev_rec.proxy_id)?;
-        let mut opts = StartOptions::default();
+        let mut opts = StartOptions {
+            headless: !open_window,
+            ..Default::default()
+        };
         if !dev_rec.proxy_id.is_empty()
             && let Ok(px) = self.store.get_proxy(&dev_rec.proxy_id)
         {
