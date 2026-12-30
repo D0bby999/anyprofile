@@ -15,6 +15,7 @@ use crate::imgmark::{self, MarkBox};
 
 pub const MAX_TEXT: usize = 40_000;
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const FILE_CHOOSER_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1219,57 +1220,205 @@ impl Browser {
         selector: &str,
         files: &[String],
     ) -> Result<(), String> {
+        self.upload_file_with_timeout(tab_id, reference, selector, files, FILE_CHOOSER_TIMEOUT)
+            .await
+    }
+
+    async fn upload_file_with_timeout(
+        &self,
+        tab_id: &str,
+        reference: &str,
+        selector: &str,
+        files: &[String],
+        chooser_timeout: Duration,
+    ) -> Result<(), String> {
+        const IS_FILE_INPUT_FN: &str =
+            "function() { return this.tagName === 'INPUT' && this.type === 'file'; }";
+        const CHECK_SEL_JS: &str = r#"(function(sel) {
+  const el = document.querySelector(sel);
+  if (!el) return null;
+  return el.tagName === 'INPUT' && el.type === 'file';
+})"#;
+        if files.is_empty() {
+            return Err("at least one file is required".to_string());
+        }
         self.touch();
         let _fg = self.fg_lock.lock().await;
-        let sid = self.ensure_session(&self.resolve_tab_id(tab_id).await?).await?;
+        let tid = self.resolve_tab_id(tab_id).await?;
+        let sid = self.ensure_session(&tid).await?;
+        let _ = self
+            .conn
+            .call(
+                "",
+                "Target.activateTarget",
+                Some(json!({"targetId": tid})),
+                Duration::from_secs(5),
+            )
+            .await;
+
         if let Some(backend_id) = Self::parse_backend_node_id(reference) {
-            self.conn
-                .call(
-                    &sid,
-                    "DOM.setFileInputFiles",
-                    Some(json!({"backendNodeId": backend_id, "files": files})),
-                    CALL_TIMEOUT,
-                )
-                .await?;
-            return Ok(());
+            let obj_id = self.resolve_node_object_id(&sid, backend_id).await?;
+            let is_input = self
+                .call_fn_on(&sid, &obj_id, IS_FILE_INPUT_FN, json!([]))
+                .await?
+                .as_bool()
+                .unwrap_or(false);
+            if is_input {
+                self.conn
+                    .call(
+                        &sid,
+                        "DOM.setFileInputFiles",
+                        Some(json!({"backendNodeId": backend_id, "files": files})),
+                        CALL_TIMEOUT,
+                    )
+                    .await?;
+                return Ok(());
+            }
+            return self
+                .upload_via_file_chooser(&sid, reference, "", files, chooser_timeout)
+                .await;
         }
         if !selector.is_empty() {
-            let doc = self
-                .conn
-                .call(&sid, "DOM.getDocument", Some(json!({"depth": 0})), CALL_TIMEOUT)
+            let sel_js = Self::js_quote(selector)?;
+            let check = self
+                .eval_value(&sid, &format!("{CHECK_SEL_JS}({sel_js})"))
                 .await?;
-            let root_id = doc
-                .get("root")
-                .and_then(|r| r.get("nodeId"))
-                .and_then(Value::as_i64)
-                .ok_or("getDocument missing root nodeId")?;
-            let q = self
-                .conn
-                .call(
-                    &sid,
-                    "DOM.querySelector",
-                    Some(json!({"nodeId": root_id, "selector": selector})),
-                    CALL_TIMEOUT,
-                )
-                .await?;
-            let node_id = q.get("nodeId").and_then(Value::as_i64).unwrap_or(0);
-            if node_id <= 0 {
+            if check.is_null() {
                 return Err(format!("element not found for selector: {selector}"));
             }
-            self.conn
-                .call(
-                    &sid,
-                    "DOM.setFileInputFiles",
-                    Some(json!({"nodeId": node_id, "files": files})),
-                    CALL_TIMEOUT,
-                )
-                .await?;
-            return Ok(());
+            if check.as_bool().unwrap_or(false) {
+                let doc = self
+                    .conn
+                    .call(&sid, "DOM.getDocument", Some(json!({"depth": 0})), CALL_TIMEOUT)
+                    .await?;
+                let root_id = doc
+                    .get("root")
+                    .and_then(|r| r.get("nodeId"))
+                    .and_then(Value::as_i64)
+                    .ok_or("getDocument missing root nodeId")?;
+                let q = self
+                    .conn
+                    .call(
+                        &sid,
+                        "DOM.querySelector",
+                        Some(json!({"nodeId": root_id, "selector": selector})),
+                        CALL_TIMEOUT,
+                    )
+                    .await?;
+                let node_id = q.get("nodeId").and_then(Value::as_i64).unwrap_or(0);
+                if node_id <= 0 {
+                    return Err(format!("element not found for selector: {selector}"));
+                }
+                self.conn
+                    .call(
+                        &sid,
+                        "DOM.setFileInputFiles",
+                        Some(json!({"nodeId": node_id, "files": files})),
+                        CALL_TIMEOUT,
+                    )
+                    .await?;
+                return Ok(());
+            }
+            return self
+                .upload_via_file_chooser(&sid, "", selector, files, chooser_timeout)
+                .await;
         }
         if !reference.trim().is_empty() {
             return Err(format!("invalid element reference: {reference}"));
         }
         Err("reference or selector is required".to_string())
+    }
+
+    async fn upload_via_file_chooser(
+        &self,
+        sid: &str,
+        reference: &str,
+        selector: &str,
+        files: &[String],
+        timeout: Duration,
+    ) -> Result<(), String> {
+        // Subscribe before enabling/clicking so synchronous fileChooserOpened events are never missed.
+        let mut events = self.conn.subscribe();
+        self.conn
+            .call(
+                sid,
+                "Page.setInterceptFileChooserDialog",
+                Some(json!({"enabled": true})),
+                CALL_TIMEOUT,
+            )
+            .await?;
+
+        let result = async {
+            let (x, y, _) = self.resolve_element_center(sid, reference, selector).await?;
+            self.dispatch_click(sid, x, y, "left", 1).await?;
+
+            let target = if !reference.is_empty() {
+                reference
+            } else {
+                selector
+            };
+            let deadline = tokio::time::Instant::now() + timeout;
+            let chooser_backend_id = loop {
+                match tokio::time::timeout_at(deadline, events.recv()).await {
+                    Ok(Ok(ev)) => {
+                        if ev.method != "Page.fileChooserOpened" || ev.session_id != sid {
+                            continue;
+                        }
+                        let backend_id = ev
+                            .params
+                            .get("backendNodeId")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(0);
+                        if backend_id <= 0 {
+                            return Err(
+                                "the page opened a file chooser without a file input".to_string()
+                            );
+                        }
+                        let mode = ev
+                            .params
+                            .get("mode")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
+                        if mode == "selectSingle" && files.len() > 1 {
+                            return Err("this input takes one file".to_string());
+                        }
+                        break backend_id;
+                    }
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                        return Err("the browser closed".to_string());
+                    }
+                    Err(_) => {
+                        return Err(format!(
+                            "clicking {target} opened no file chooser; snapshot again and pick the upload button or the file input"
+                        ));
+                    }
+                }
+            };
+
+            self.conn
+                .call(
+                    sid,
+                    "DOM.setFileInputFiles",
+                    Some(json!({"backendNodeId": chooser_backend_id, "files": files})),
+                    CALL_TIMEOUT,
+                )
+                .await?;
+            Ok(())
+        }
+        .await;
+
+        let _ = self
+            .conn
+            .call(
+                sid,
+                "Page.setInterceptFileChooserDialog",
+                Some(json!({"enabled": false})),
+                Duration::from_secs(2),
+            )
+            .await;
+
+        result
     }
 
     pub async fn captcha_check(&self, tab_id: &str) -> Result<Value, String> {
@@ -1874,5 +2023,220 @@ mod tests {
         b.touch();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert!(hub.active().is_empty());
+    }
+
+    type CdpCallLog = Arc<Mutex<Vec<(String, Value)>>>;
+
+    fn spawn_mock_cdp<F>(mut handler: F) -> (Arc<Browser>, CdpCallLog)
+    where
+        F: FnMut(&str, &Value, &mut dyn FnMut(&str, &str, Value)) -> Value + Send + 'static,
+    {
+        use std::io::{BufRead, BufReader, Write};
+
+        let (conn, mut cdp_w, cdp_r) = open_pipe_conn();
+        let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let calls_bg = Arc::clone(&calls);
+
+        std::thread::spawn(move || {
+            let mut br = BufReader::new(cdp_r);
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match br.read_until(0u8, &mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if buf.last() == Some(&0) {
+                            buf.pop();
+                        }
+                        let msg: Value = serde_json::from_slice(&buf).unwrap();
+                        let id = msg["id"].as_u64().unwrap();
+                        let method = msg["method"].as_str().unwrap_or_default().to_string();
+                        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                        calls_bg.lock().unwrap().push((method.clone(), params.clone()));
+
+                        let mut emit = |ev_method: &str, sid: &str, ev_params: Value| {
+                            let ev = json!({
+                                "method": ev_method,
+                                "sessionId": sid,
+                                "params": ev_params,
+                            });
+                            let mut out = serde_json::to_vec(&ev).unwrap();
+                            out.push(0);
+                            let _ = cdp_w.write_all(&out);
+                            let _ = cdp_w.flush();
+                        };
+
+                        let result = handler(&method, &params, &mut emit);
+                        let resp = json!({"id": id, "result": result});
+                        let mut out = serde_json::to_vec(&resp).unwrap();
+                        out.push(0);
+                        let _ = cdp_w.write_all(&out);
+                        let _ = cdp_w.flush();
+                    }
+                }
+            }
+        });
+
+        let hub = Hub::new(Duration::from_secs(30));
+        let b = hub.for_profile("p1", conn);
+        {
+            let mut st = b.state.lock().unwrap();
+            st.current = "t1".into();
+            st.tabs.insert(
+                "t1".into(),
+                TabState {
+                    target_id: "t1".into(),
+                    session_id: "s1".into(),
+                    last_snapshot: String::new(),
+                    dialog: String::new(),
+                    network: Vec::new(),
+                    console: Vec::new(),
+                },
+            );
+        }
+        (b, calls)
+    }
+
+    #[tokio::test]
+    async fn upload_file_direct_input_ref_and_selector_skip_file_chooser() {
+        let (b, calls) = spawn_mock_cdp(|method, params, _emit| match method {
+            "DOM.resolveNode" => json!({"object": {"objectId": "obj-1"}}),
+            "Runtime.callFunctionOn" => json!({"result": {"value": true}}),
+            "Runtime.evaluate" => json!({"result": {"value": true}}),
+            "DOM.getDocument" => json!({"root": {"nodeId": 1}}),
+            "DOM.querySelector" => json!({"nodeId": 55}),
+            "DOM.setFileInputFiles" => {
+                assert!(params.get("files").is_some());
+                json!({})
+            }
+            _ => json!({}),
+        });
+
+        b.upload_file("", "e42", "", &["/tmp/a.mp4".into()])
+            .await
+            .unwrap();
+        b.upload_file("", "", "input[type=file]", &["/tmp/b.mp4".into()])
+            .await
+            .unwrap();
+
+        let log = calls.lock().unwrap();
+        assert!(!log.iter().any(|(m, _)| m == "Page.setInterceptFileChooserDialog"));
+        let set_calls: Vec<&Value> = log
+            .iter()
+            .filter(|(m, _)| m == "DOM.setFileInputFiles")
+            .map(|(_, p)| p)
+            .collect();
+        assert_eq!(set_calls.len(), 2);
+        assert_eq!(set_calls[0]["backendNodeId"], 42);
+        assert_eq!(set_calls[1]["nodeId"], 55);
+    }
+
+    #[tokio::test]
+    async fn upload_file_button_intercepts_dynamic_file_chooser_and_resets_intercept() {
+        let (b, calls) = spawn_mock_cdp(|method, params, emit| match method {
+            "DOM.resolveNode" => json!({"object": {"objectId": "obj-btn"}}),
+            "Runtime.callFunctionOn" => json!({"result": {"value": false}}),
+            "Runtime.evaluate" => {
+                let expr = params["expression"].as_str().unwrap_or_default();
+                if expr.contains("getBoundingClientRect") {
+                    json!({"result": {"value": {"x": 120.0, "y": 240.0}}})
+                } else {
+                    json!({"result": {"value": false}})
+                }
+            }
+            "DOM.getBoxModel" => json!({"model": {"content": [100, 200, 140, 200, 140, 240, 100, 240]}}),
+            "Input.dispatchMouseEvent" => {
+                if params["type"] == "mouseReleased" {
+                    // Simulate Meta Business Suite creating a detached in-memory <input type=file>.
+                    emit(
+                        "Page.fileChooserOpened",
+                        "s1",
+                        json!({"mode": "selectMultiple", "backendNodeId": 777}),
+                    );
+                }
+                json!({})
+            }
+            _ => json!({}),
+        });
+
+        let files = vec!["/tmp/ep1.mp4".to_string(), "/tmp/thumb.jpg".to_string()];
+        b.upload_file("", "e99", "", &files).await.unwrap();
+        b.upload_file("", "", "[aria-label='Add video']", &files)
+            .await
+            .unwrap();
+
+        let log = calls.lock().unwrap();
+        let intercept_states: Vec<bool> = log
+            .iter()
+            .filter(|(m, _)| m == "Page.setInterceptFileChooserDialog")
+            .map(|(_, p)| p["enabled"].as_bool().unwrap())
+            .collect();
+        assert_eq!(intercept_states, vec![true, false, true, false]);
+
+        let set_ids: Vec<i64> = log
+            .iter()
+            .filter(|(m, _)| m == "DOM.setFileInputFiles")
+            .map(|(_, p)| p["backendNodeId"].as_i64().unwrap())
+            .collect();
+        assert_eq!(set_ids, vec![777, 777]);
+    }
+
+    #[tokio::test]
+    async fn upload_file_chooser_errors_always_disable_intercept() {
+        let emit_single = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let emit_flag = Arc::clone(&emit_single);
+        let (b, calls) = spawn_mock_cdp(move |method, params, emit| match method {
+            "DOM.resolveNode" => json!({"object": {"objectId": "obj-btn"}}),
+            "Runtime.callFunctionOn" => json!({"result": {"value": false}}),
+            "DOM.getBoxModel" => json!({"model": {"content": [10, 10, 30, 10, 30, 30, 10, 30]}}),
+            "Input.dispatchMouseEvent" => {
+                if params["type"] == "mouseReleased" && emit_flag.load(Ordering::SeqCst) {
+                    emit(
+                        "Page.fileChooserOpened",
+                        "s1",
+                        json!({"mode": "selectSingle", "backendNodeId": 888}),
+                    );
+                }
+                json!({})
+            }
+            _ => json!({}),
+        });
+
+        let err = b
+            .upload_file_with_timeout(
+                "",
+                "e10",
+                "",
+                &["/tmp/a.mp4".into(), "/tmp/b.mp4".into()],
+                Duration::from_millis(200),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("takes one file"), "unexpected err: {err}");
+
+        emit_single.store(false, Ordering::SeqCst);
+        let err = b
+            .upload_file_with_timeout(
+                "",
+                "e10",
+                "",
+                &["/tmp/a.mp4".into()],
+                Duration::from_millis(80),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.contains("opened no file chooser"),
+            "unexpected timeout err: {err}"
+        );
+
+        let log = calls.lock().unwrap();
+        let intercept_states: Vec<bool> = log
+            .iter()
+            .filter(|(m, _)| m == "Page.setInterceptFileChooserDialog")
+            .map(|(_, p)| p["enabled"].as_bool().unwrap())
+            .collect();
+        assert_eq!(intercept_states, vec![true, false, true, false]);
+        assert!(!log.iter().any(|(m, _)| m == "DOM.setFileInputFiles"));
     }
 }
