@@ -34,7 +34,10 @@ use zeroize::Zeroize;
 use crate::CoreService;
 use crate::dto::*;
 use crate::pro::{self, PRO_ACCOUNT_CERT, PRO_ACCOUNT_DEVICE, PRO_ACCOUNT_LICENSE, PRO_VAULT};
-use crate::service::{APK_ACCOUNT_CPUS, APK_ACCOUNT_RAM_MB, APK_HOST_NOTES};
+use crate::service::{
+    APK_ACCOUNT_CPUS, APK_ACCOUNT_RAM_MB, APK_HOST_NOTES, DEFAULT_MOBILE_DENSITY,
+    DEFAULT_MOBILE_SCREEN_H, DEFAULT_MOBILE_SCREEN_W, normalize_legacy_apk_screen,
+};
 
 const BACKUP_MAGIC: &[u8] = b"APBACKUP1\n";
 const BACKUP_TIME: u32 = 3;
@@ -1263,6 +1266,11 @@ impl CoreService {
 
     fn ensure_apk_host(&self) -> Result<String, String> {
         if let Some(existing) = self.apk_host_device_id() {
+            if let Ok(mut host) = self.store.get_mobile_device(&existing)
+                && normalize_legacy_apk_screen(&mut host)
+            {
+                let _ = self.store.update_mobile_device(&host);
+            }
             return Ok(existing);
         }
         let cfg = self.apk_host_config();
@@ -1274,9 +1282,9 @@ impl CoreService {
             ram_mb: cfg.ram_mb,
             cpus: cfg.cpus,
             preset: "afk".into(),
-            screen_w: 780,
-            screen_h: 1688,
-            density: 320,
+            screen_w: DEFAULT_MOBILE_SCREEN_W,
+            screen_h: DEFAULT_MOBILE_SCREEN_H,
+            density: DEFAULT_MOBILE_DENSITY,
             with_gms: cfg.with_gms,
             notes: APK_HOST_NOTES.into(),
             apk_package: String::new(),
@@ -1347,7 +1355,7 @@ impl CoreService {
         }
 
         if !self.avo.is_running_or_starting(&target_id) {
-            self.start_mobile_device(&target_id).await?;
+            self.start_mobile_device_headless(&target_id).await?;
         }
         let dev_rec = self
             .store
@@ -1366,7 +1374,7 @@ impl CoreService {
                 .unwrap_or_default();
             if installed.trim().is_empty() {
                 if !apk_rec.file_path.is_empty() && Path::new(&apk_rec.file_path).exists() {
-                    adb.install(Path::new(&apk_rec.file_path)).await?;
+                    adb.install_package(Path::new(&apk_rec.file_path)).await?;
                 } else {
                     // Package came from store without a local APK file: open store detail inside VM.
                     let _ = adb
@@ -1534,7 +1542,7 @@ impl CoreService {
         if let Some(tid) = target_id
             && let Some(adb) = self.avo.adb_for(&tid)
         {
-            adb.install(Path::new(&local_path)).await?;
+            adb.install_package(Path::new(&local_path)).await?;
         }
         self.notify("apk");
         Ok(cur)
@@ -2840,5 +2848,92 @@ impl CoreService {
             used_cookies,
             used_proxy,
         })
+    }
+
+    pub async fn install_mobile_runtime<F>(&self, on_progress: F) -> Result<(), String>
+    where
+        F: Fn(&str, u64, u64) + Send + Sync,
+    {
+        self.require_pro()?;
+        let install_id = self.install_id();
+        let platform = pro::host_platform();
+        let runtimes =
+            pro::fetch_signed_runtimes(&self.secrets, &install_id, &self.version).await?;
+        let pkg = runtimes
+            .into_iter()
+            .find(|r| r.engine == "anymobile-avo" && r.platform == platform && !r.url.is_empty())
+            .map(|r| mobile_engine::avo::RuntimePackage {
+                version: r.version,
+                url: r.url,
+                sha256: r.sha256,
+            });
+        self.avo.install_runtime_and_image(pkg, on_progress).await?;
+        self.notify("mobile");
+        Ok(())
+    }
+
+    pub fn fury_personas(&self) -> Vec<Persona> {
+        let bin_name = if cfg!(windows) {
+            "fury-config.exe"
+        } else {
+            "fury-config"
+        };
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            candidates.push(dir.join(bin_name));
+            candidates.push(dir.join("../Resources").join(bin_name));
+            candidates.push(dir.join("resources").join(bin_name));
+        }
+        candidates.push(PathBuf::from("tools/fury-config/target/release").join(bin_name));
+        candidates.push(PathBuf::from("build").join(bin_name));
+        let Some(bin) = candidates.into_iter().find(|p| p.exists()) else {
+            return Vec::new();
+        };
+        let os_arg = if cfg!(target_os = "macos") {
+            "macos"
+        } else if cfg!(windows) {
+            "windows"
+        } else {
+            "linux"
+        };
+        let Ok(out) = std::process::Command::new(&bin)
+            .args(["personas", "--os", os_arg])
+            .output()
+        else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out.stdout) else {
+            return Vec::new();
+        };
+        arr.into_iter()
+            .filter_map(|v| {
+                let id = v.get("id")?.as_str()?.to_string();
+                let screen = v
+                    .get("screen")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let gpu = v
+                    .get("gpu")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let weight = v
+                    .get("weight")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                Some(Persona {
+                    id,
+                    screen,
+                    gpu,
+                    weight,
+                })
+            })
+            .collect()
     }
 }

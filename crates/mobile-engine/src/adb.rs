@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+use std::fs::{self, File};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use futures_util::StreamExt;
+use sha2::{Digest, Sha256};
 use tokio::process::Command;
+use zip::ZipArchive;
+
+pub const AURORA_PKG: &str = "com.aurora.store";
+pub const AURORA_FILE: &str = "aurora-store-4.8.4.apk";
+pub const AURORA_URL: &str = "https://f-droid.org/repo/com.aurora.store_76.apk";
+pub const AURORA_SHA256: &str =
+    "fd9c75d90d0f4a7c132b9b4a5a2cf1992a45e03b8d8ff988b7dcfbc0db2c4d11";
+const AURORA_GRANT_SCRIPT: &str = "appops set com.aurora.store REQUEST_INSTALL_PACKAGES allow; \
+     appops set com.aurora.store MANAGE_EXTERNAL_STORAGE allow; \
+     appops set com.aurora.store SYSTEM_ALERT_WINDOW allow; \
+     pm grant com.aurora.store android.permission.POST_NOTIFICATIONS";
 
 #[derive(Debug, Clone)]
 pub struct Adb {
@@ -102,6 +117,73 @@ impl Adb {
         Ok(())
     }
 
+    pub async fn install_multiple(&self, apks: &[PathBuf]) -> Result<(), String> {
+        if apks.is_empty() {
+            return Err("no .apk files to install".into());
+        }
+        let owned: Vec<String> = apks
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let mut args: Vec<&str> = Vec::with_capacity(owned.len() + 3);
+        args.push("install-multiple");
+        args.push("-r");
+        args.push("-g");
+        for s in &owned {
+            args.push(s.as_str());
+        }
+        self.run(&args, Duration::from_secs(240)).await?;
+        Ok(())
+    }
+
+    /// Installs either a standalone `.apk` or a split bundle (`.xapk`, `.apks`, `.apkm`) with optional OBBs.
+    pub async fn install_package(&self, path: &Path) -> Result<(), String> {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_bundle = matches!(ext.as_str(), "xapk" | "apks" | "apkm")
+            || crate::apk::inspect_file(path)
+                .map(|info| info.is_split_bundle)
+                .unwrap_or(false);
+        if !is_bundle {
+            return self.install(path).await;
+        }
+        let src = path.to_path_buf();
+        let extracted = tokio::task::spawn_blocking(move || extract_split_bundle(&src))
+            .await
+            .map_err(|e| format!("extract split bundle: {e}"))??;
+        let res = async {
+            self.install_multiple(&extracted.apks).await?;
+            for obb in &extracted.obbs {
+                let remote_dir = format!("/sdcard/Android/obb/{}", obb.package);
+                let remote_file = format!("{remote_dir}/{}", obb.file_name);
+                let _ = self
+                    .shell(&format!("mkdir -p '{remote_dir}'"), Duration::from_secs(10))
+                    .await;
+                self.push(&obb.local_path, &remote_file).await?;
+            }
+            Ok(())
+        }
+        .await;
+        let _ = fs::remove_dir_all(&extracted.tmp_dir);
+        res
+    }
+
+    pub async fn install_aurora(&self, cache_dir: &Path) -> Result<(), String> {
+        let apk = fetch_aurora_apk(cache_dir).await?;
+        self.install(&apk).await?;
+        let _ = self.shell(AURORA_GRANT_SCRIPT, Duration::from_secs(10)).await;
+        let _ = self
+            .shell(
+                &format!("monkey -p {AURORA_PKG} -c android.intent.category.LAUNCHER 1"),
+                Duration::from_secs(10),
+            )
+            .await;
+        Ok(())
+    }
+
     pub async fn uninstall(&self, pkg: &str) -> Result<(), String> {
         self.run(&["uninstall", pkg], Duration::from_secs(60))
             .await?;
@@ -150,5 +232,221 @@ impl Adb {
             }
         }
         Ok(serials)
+    }
+}
+
+#[derive(Debug)]
+struct ExtractedObb {
+    package: String,
+    file_name: String,
+    local_path: PathBuf,
+}
+
+#[derive(Debug)]
+struct ExtractedBundle {
+    tmp_dir: PathBuf,
+    apks: Vec<PathBuf>,
+    obbs: Vec<ExtractedObb>,
+}
+
+fn valid_android_pkg(pkg: &str) -> bool {
+    !pkg.is_empty()
+        && pkg.contains('.')
+        && pkg.len() <= 160
+        && pkg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+}
+
+fn parse_obb_entry(zip_name: &str) -> Option<(String, String)> {
+    let cleaned = zip_name.replace('\\', "/");
+    let cleaned = cleaned.trim_start_matches("./");
+    let parts: Vec<&str> = cleaned.split('/').filter(|p| !p.is_empty()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        if part.eq_ignore_ascii_case("obb") && i + 2 < parts.len() {
+            let pkg = parts[i + 1];
+            let file = parts[parts.len() - 1];
+            if valid_android_pkg(pkg)
+                && file.to_ascii_lowercase().ends_with(".obb")
+                && !file.starts_with('.')
+                && file
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            {
+                return Some((pkg.to_string(), file.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn extract_split_bundle(bundle: &Path) -> Result<ExtractedBundle, String> {
+    let file = File::open(bundle).map_err(|e| format!("open {}: {e}", bundle.display()))?;
+    let mut zr = ZipArchive::new(file).map_err(|e| format!("invalid split bundle: {e}"))?;
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "anyprofile-splits-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    fs::create_dir_all(&tmp_dir).map_err(|e| format!("create temp dir: {e}"))?;
+
+    let mut apks = Vec::new();
+    let mut obbs = Vec::new();
+    for i in 0..zr.len() {
+        let Ok(mut entry) = zr.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().replace('\\', "/");
+        if name.starts_with("__MACOSX/") || name.contains("..") {
+            continue;
+        }
+        let base = name.rsplit('/').next().unwrap_or("");
+        if base.is_empty() || base.starts_with('.') {
+            continue;
+        }
+        let lower = base.to_ascii_lowercase();
+        if lower.ends_with(".apk") {
+            if apks.len() >= 64 {
+                let _ = fs::remove_dir_all(&tmp_dir);
+                return Err("split bundle contains too many .apk files (> 64)".into());
+            }
+            let out_path = tmp_dir.join(format!("{:02}-{base}", apks.len()));
+            let mut out = File::create(&out_path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            apks.push(out_path);
+        } else if lower.ends_with(".obb")
+            && let Some((pkg, file_name)) = parse_obb_entry(&name)
+        {
+            let out_path = tmp_dir.join(format!("obb-{}-{file_name}", obbs.len()));
+            let mut out = File::create(&out_path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+            obbs.push(ExtractedObb {
+                package: pkg,
+                file_name,
+                local_path: out_path,
+            });
+        }
+    }
+    if apks.is_empty() {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(format!("no .apk files found inside {}", bundle.display()));
+    }
+    apks.sort();
+    Ok(ExtractedBundle {
+        tmp_dir,
+        apks,
+        obbs,
+    })
+}
+
+pub fn file_sha256_hex(path: &Path) -> Result<String, String> {
+    let mut f = File::open(path).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+pub async fn fetch_aurora_apk(cache_dir: &Path) -> Result<PathBuf, String> {
+    fs::create_dir_all(cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
+    let dst = cache_dir.join(AURORA_FILE);
+    if dst.exists()
+        && file_sha256_hex(&dst)
+            .map(|h| h.eq_ignore_ascii_case(AURORA_SHA256))
+            .unwrap_or(false)
+    {
+        return Ok(dst);
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let resp = client
+        .get(AURORA_URL)
+        .send()
+        .await
+        .map_err(|e| format!("download Aurora Store: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("download Aurora Store: HTTP {}", resp.status()));
+    }
+    let part = cache_dir.join(format!("{AURORA_FILE}.part"));
+    let mut out = File::create(&part).map_err(|e| format!("write {}: {e}", part.display()))?;
+    let mut hasher = Sha256::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("download Aurora Store: {e}"))?;
+        hasher.update(&bytes);
+        out.write_all(&bytes)
+            .map_err(|e| format!("write {}: {e}", part.display()))?;
+    }
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+
+    let mut hex = String::with_capacity(64);
+    for b in hasher.finalize() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    if !hex.eq_ignore_ascii_case(AURORA_SHA256) {
+        let _ = fs::remove_file(&part);
+        return Err(format!(
+            "Aurora Store checksum mismatch: expected {AURORA_SHA256}, got {hex}"
+        ));
+    }
+    fs::rename(&part, &dst).map_err(|e| format!("save Aurora Store APK: {e}"))?;
+    Ok(dst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn extract_split_bundle_handles_splits_obb_and_ignores_traversal() {
+        let td = tempfile::tempdir().unwrap();
+        let xapk = td.path().join("sample.xapk");
+        {
+            let f = File::create(&xapk).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opt = SimpleFileOptions::default();
+            zw.start_file("base.apk", opt).unwrap();
+            zw.write_all(b"PK\x03\x04base").unwrap();
+            zw.start_file("config.arm64_v8a.apk", opt).unwrap();
+            zw.write_all(b"PK\x03\x04arm64").unwrap();
+            zw.start_file("../evil.apk", opt).unwrap();
+            zw.write_all(b"bad").unwrap();
+            zw.start_file("__MACOSX/._base.apk", opt).unwrap();
+            zw.write_all(b"mac").unwrap();
+            zw.start_file("Android/obb/com.example.game/main.1.com.example.game.obb", opt)
+                .unwrap();
+            zw.write_all(b"obb-data").unwrap();
+            zw.finish().unwrap();
+        }
+        let ex = extract_split_bundle(&xapk).unwrap();
+        assert_eq!(ex.apks.len(), 2);
+        assert_eq!(ex.obbs.len(), 1);
+        assert_eq!(ex.obbs[0].package, "com.example.game");
+        assert_eq!(ex.obbs[0].file_name, "main.1.com.example.game.obb");
+        let _ = fs::remove_dir_all(&ex.tmp_dir);
     }
 }

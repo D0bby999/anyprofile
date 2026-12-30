@@ -604,6 +604,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "windows-sys 0.59.0",
  "xz2",
  "zeroize",
  "zip",
@@ -2718,6 +2719,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "uds_windows",
  "webpki-roots",
  "zip",
 ]

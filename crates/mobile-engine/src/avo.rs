@@ -16,15 +16,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use browser_engine::netproxy::Upstream;
+use futures_util::StreamExt;
 use futures_util::future::join_all;
 use native_bridge::{fs_cow, process, sys, window};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use storage_core::Dirs;
 #[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
 #[cfg(unix)]
-use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::watch;
 
 use crate::adb::Adb;
@@ -227,7 +230,7 @@ pub fn build_launch_spec(d: &Device, is_a12: bool) -> LaunchSpec {
     if is_a12 {
         set_prop("dalvik.vm.dex2oat64.enabled", "true");
     }
-    if d.preset == "afk" || d.preset == "automation" || !d.apk_package.is_empty() {
+    if d.preset == "afk" || d.preset == "automation" || d.is_apk() {
         set_prop("pm.dexopt.bg-dexopt", "skip");
         set_prop("persist.sys.sf.disable_blurs", "1");
     }
@@ -264,6 +267,7 @@ pub struct StartOptions {
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     pub badge: Option<ViewBadge>,
+    pub headless: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -326,9 +330,67 @@ impl AdbBridge {
         Ok(Self { port, stop_tx })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub async fn start(vsock_path: PathBuf) -> Result<Self, String> {
+        let ln = TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| format!("adb bridge bind: {e}"))?;
+        let port = ln.local_addr().map_err(|e| e.to_string())?.port();
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = stop_rx.changed() => break,
+                    res = ln.accept() => {
+                        let Ok((client, _)) = res else { break };
+                        let vs_path = vsock_path.clone();
+                        tokio::spawn(async move {
+                            let Ok(std_client) = client.into_std() else { return };
+                            let _ = std_client.set_nonblocking(false);
+                            let _ = tokio::task::spawn_blocking(move || {
+                                use std::io::{BufRead, BufReader as StdBufReader, Read, Write};
+                                let Ok(mut vs) = uds_windows::UnixStream::connect(&vs_path) else {
+                                    return;
+                                };
+                                if vs.write_all(b"CONNECT 5555\n").is_err() {
+                                    return;
+                                }
+                                let mut br = StdBufReader::new(vs);
+                                let mut reply = String::new();
+                                if br.read_line(&mut reply).is_err() || !reply.starts_with("OK ") {
+                                    return;
+                                }
+                                let Ok(mut vs_r) = br.into_inner().try_clone() else { return };
+                                let Ok(mut vs_w) = vs_r.try_clone() else { return };
+                                let Ok(mut c_r) = std_client.try_clone() else { return };
+                                let mut c_w = std_client;
+                                let t1 = std::thread::spawn(move || {
+                                    let _ = std::io::copy(&mut c_r, &mut vs_w);
+                                    let _ = vs_w.shutdown(std::net::Shutdown::Write);
+                                });
+                                let mut buf = [0u8; 16 * 1024];
+                                while let Ok(n) = vs_r.read(&mut buf) {
+                                    if n == 0 || c_w.write_all(&buf[..n]).is_err() {
+                                        break;
+                                    }
+                                }
+                                let _ = c_w.shutdown(std::net::Shutdown::Write);
+                                let _ = t1.join();
+                            })
+                            .await;
+                        });
+                    }
+                }
+            }
+        });
+
+        Ok(Self { port, stop_tx })
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub async fn start(_vsock_path: PathBuf) -> Result<Self, String> {
-        Err("AVO vsock ADB bridge is not yet supported on this platform".into())
+        Err("AVO vsock ADB bridge is not supported on this platform".into())
     }
 
     pub fn close(&self) {
@@ -369,9 +431,72 @@ pub async fn send_control(sock_path: &Path, cmd: &str) -> Result<String, String>
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub async fn send_control(sock_path: &Path, cmd: &str) -> Result<String, String> {
+    let path = sock_path.to_path_buf();
+    let cmd_owned = cmd.to_string();
+    tokio::time::timeout(
+        Duration::from_secs(6),
+        tokio::task::spawn_blocking(move || {
+            use std::io::{BufRead, BufReader as StdBufReader, Write};
+            let mut stream = uds_windows::UnixStream::connect(&path)
+                .map_err(|e| format!("control connect: {e}"))?;
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
+            let line_out = format!("{}\n", cmd_owned.trim());
+            stream
+                .write_all(line_out.as_bytes())
+                .map_err(|e| e.to_string())?;
+            let mut br = StdBufReader::new(stream);
+            let mut reply = String::new();
+            br.read_line(&mut reply).map_err(|e| e.to_string())?;
+            let trimmed = reply.trim().to_string();
+            if trimmed == "ok" || trimmed.starts_with("ok ") {
+                Ok(trimmed)
+            } else if let Some(msg) = trimmed.strip_prefix("error ") {
+                Err(msg.to_string())
+            } else {
+                Err(format!("control {cmd_owned:?}: {trimmed}"))
+            }
+        }),
+    )
+    .await
+    .map_err(|_| format!("control {cmd:?}: timeout"))?
+    .map_err(|e| format!("control task: {e}"))?
+}
+
+#[cfg(not(any(unix, windows)))]
 pub async fn send_control(_sock_path: &Path, _cmd: &str) -> Result<String, String> {
-    Err("AVO control socket is not yet supported on this platform".into())
+    Err("AVO control socket is not supported on this platform".into())
+}
+
+// anyprofile-view exits immediately if control.sock is not listening yet.
+async fn wait_control_socket(
+    sock_path: &Path,
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "anyprofile-vmm exited before control socket was ready ({status})"
+            ));
+        }
+        #[cfg(unix)]
+        let ready = sock_path.exists() && UnixStream::connect(sock_path).await.is_ok();
+        #[cfg(windows)]
+        let ready = sock_path.exists() && uds_windows::UnixStream::connect(sock_path).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        let ready = sock_path.exists();
+        if ready {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("timed out waiting for anyprofile-vmm control socket".into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -479,13 +604,100 @@ impl ViewIpc {
         Ok(ipc)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    fn start(
+        path: PathBuf,
+        on_connect: Arc<dyn Fn(&ViewIpc) + Send + Sync>,
+        on_event: Arc<dyn Fn(ViewEvent) + Send + Sync>,
+    ) -> Result<Arc<Self>, String> {
+        let _ = fs::remove_file(&path);
+        let ln = uds_windows::UnixListener::bind(&path)
+            .map_err(|e| format!("view ipc bind: {e}"))?;
+        let _ = ln.set_nonblocking(true);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let ipc = Arc::new(Self {
+            path,
+            tx,
+            stop_tx,
+        });
+        let ipc_weak = Arc::downgrade(&ipc);
+
+        std::thread::Builder::new()
+            .name("avo-view-ipc-win".into())
+            .spawn(move || {
+                use std::io::{BufRead, BufReader as StdBufReader, Write};
+                loop {
+                    if *stop_rx.borrow() {
+                        break;
+                    }
+                    match ln.accept() {
+                        Ok((stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            if let Some(strong) = ipc_weak.upgrade() {
+                                on_connect(&strong);
+                            }
+                            let Ok(mut writer) = stream.try_clone() else { continue };
+                            let on_ev = Arc::clone(&on_event);
+                            let reader_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                            let rd_flag = Arc::clone(&reader_done);
+                            let r_thread = std::thread::spawn(move || {
+                                let mut br = StdBufReader::new(stream);
+                                let mut line = String::new();
+                                loop {
+                                    line.clear();
+                                    match br.read_line(&mut line) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(_) => {
+                                            if let Ok(ev) = serde_json::from_str::<ViewEvent>(&line)
+                                                && !ev.ev.is_empty()
+                                            {
+                                                on_ev(ev);
+                                            }
+                                        }
+                                    }
+                                }
+                                rd_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                            });
+                            while !*stop_rx.borrow()
+                                && !reader_done.load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                match rx.try_recv() {
+                                    Ok(line) => {
+                                        if writer.write_all(line.as_bytes()).is_err() {
+                                            break;
+                                        }
+                                    }
+                                    Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                                        std::thread::sleep(Duration::from_millis(10));
+                                    }
+                                    Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                                        break;
+                                    }
+                                }
+                            }
+                            let _ = writer.shutdown(std::net::Shutdown::Both);
+                            let _ = r_thread.join();
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            })
+            .map_err(|e| format!("spawn view ipc thread: {e}"))?;
+
+        Ok(ipc)
+    }
+
+    #[cfg(not(any(unix, windows)))]
     fn start(
         _path: PathBuf,
         _on_connect: Arc<dyn Fn(&ViewIpc) + Send + Sync>,
         _on_event: Arc<dyn Fn(ViewEvent) + Send + Sync>,
     ) -> Result<Arc<Self>, String> {
-        Err("AVO view IPC socket is not yet supported on this platform".into())
+        Err("AVO view IPC socket is not supported on this platform".into())
     }
 
     fn send_json(&self, val: serde_json::Value) -> bool {
@@ -729,7 +941,7 @@ impl AvoDriver {
                 paused: false,
                 preset: dev.preset.clone(),
                 ram_mb: if dev.ram_mb > 0 { dev.ram_mb } else { 3072 },
-                is_apk: !dev.apk_package.is_empty(),
+                is_apk: dev.is_apk(),
                 balloon_mib: 0,
                 on_top: false,
             };
@@ -796,8 +1008,9 @@ impl AvoDriver {
                 .ok_or_else(|| format!("device {device_id} is not running"))?;
             let ipc = p.ipc.take();
             let vpid = std::mem::take(&mut p.view_pid);
-            remove_view_state_locked(&mut st, device_id);
-            let moves = rearrange_open_views_locked(&mut st);
+            let moves = remove_view_state_locked(&mut st, device_id)
+                .map(|app_mode| rearrange_open_views_locked(&mut st, app_mode))
+                .unwrap_or_default();
             (ipc, vpid, moves)
         };
         if let Some(ipc) = ipc {
@@ -950,10 +1163,14 @@ impl AvoDriver {
     }
 
     pub fn arrange_windows(&self, layout: &str) -> usize {
+        self.arrange_windows_group(layout, false)
+    }
+
+    pub fn arrange_windows_group(&self, layout: &str, app_mode: bool) -> usize {
         let moves = {
             let mut st = self.state.lock().unwrap();
             let area = cached_work_area_locked(&mut st);
-            arrange_open_views_with_layout_locked(&st, area, layout)
+            arrange_open_views_with_layout_locked(&st, area, layout, app_mode)
         };
         let n = moves.len();
         send_view_frames(&moves, false);
@@ -1108,10 +1325,10 @@ impl AvoDriver {
         opts: StartOptions,
     ) -> Result<MobileRun, String> {
         // Atomic TOCTOU guard preventing duplicate VMs on double-click.
-        {
+        let existing = {
             let mut st = self.state.lock().unwrap();
             if let Some(p) = st.procs.get(&dev.id) {
-                return Ok(MobileRun {
+                Some(MobileRun {
                     device_id: p.device_id.clone(),
                     pid: p.pid,
                     pid_start_time: p.pid_start_time.clone(),
@@ -1124,9 +1341,8 @@ impl AvoDriver {
                     },
                     phase: String::new(),
                     error: String::new(),
-                });
-            }
-            if !st.starting.insert(dev.id.clone()) {
+                })
+            } else if !st.starting.insert(dev.id.clone()) {
                 return Ok(MobileRun {
                     device_id: dev.id.clone(),
                     pid: 0,
@@ -1137,7 +1353,15 @@ impl AvoDriver {
                     phase: "boot".into(),
                     error: String::new(),
                 });
+            } else {
+                None
             }
+        };
+        if let Some(run) = existing {
+            if !opts.headless {
+                self.show_window(dev).await?;
+            }
+            return Ok(run);
         }
 
         let res = self.start_inner(dev, upstream, opts).await;
@@ -1192,7 +1416,7 @@ impl AvoDriver {
         let (w, h, dpi) = screen_of(dev);
         let ram_mb = if dev.ram_mb > 0 { dev.ram_mb } else { 3072 };
         let cpus = if dev.cpus > 0 { dev.cpus } else { 4 };
-        let is_apk = !dev.apk_package.is_empty();
+        let is_apk = dev.is_apk();
         let is_afk = dev.preset == "afk" || is_apk;
         let is_a12 = rt.image_version.starts_with("a12") || dev.image_version.starts_with("a12");
         let spec = build_launch_spec(dev, is_a12);
@@ -1315,9 +1539,18 @@ impl AvoDriver {
                 let _ = child.kill();
                 let _ = child.wait();
                 vnet.close();
+                let _ = fs::remove_dir_all(&rt_dir);
                 return Err(e);
             }
         };
+        if let Err(e) = wait_control_socket(&ctrl_sock, &mut child, Duration::from_secs(20)).await {
+            let _ = child.kill();
+            let _ = child.wait();
+            bridge.close();
+            vnet.close();
+            let _ = fs::remove_dir_all(&rt_dir);
+            return Err(e);
+        }
         let adb_port = bridge.port;
         let adb = Adb::for_port(&rt.adb_bin, adb_port);
 
@@ -1374,8 +1607,9 @@ impl AvoDriver {
                 match st.procs.get(&dev_id_reap) {
                     Some(p) if p.pid == pid_reap => {
                         let rem = st.procs.remove(&dev_id_reap);
-                        remove_view_state_locked(&mut st, &dev_id_reap);
-                        let moves = rearrange_open_views_locked(&mut st);
+                        let moves = remove_view_state_locked(&mut st, &dev_id_reap)
+                            .map(|app_mode| rearrange_open_views_locked(&mut st, app_mode))
+                            .unwrap_or_default();
                         (rem, moves)
                     }
                     _ => (None, Vec::new()),
@@ -1458,6 +1692,13 @@ impl AvoDriver {
             }
         });
 
+        if !opts.headless
+            && let Err(e) = self.show_window(dev).await
+        {
+            let _ = self.stop(&dev.id).await;
+            return Err(e);
+        }
+
         Ok(MobileRun {
             device_id: dev.id.clone(),
             pid,
@@ -1481,14 +1722,17 @@ impl AvoDriver {
             ));
         }
 
-        // Focus existing viewport if still alive, otherwise cleanly terminate old viewer before respawning.
+        let app_mode = dev.is_apk();
+
+        // Focus existing viewport if still alive in the same mode, otherwise cleanly respawn.
         let (rt_dir, ctrl_sock, adb_port, old_ipc, old_vpid) = {
             let mut st = self.state.lock().unwrap();
+            let mode_matches = st.view_app_mode.get(&dev.id).copied() == Some(app_mode);
             let p = st
                 .procs
                 .get_mut(&dev.id)
                 .ok_or_else(|| format!("device {} is not running", dev.id))?;
-            if p.view_pid > 0 && process::alive(p.view_pid as i32) {
+            if mode_matches && p.view_pid > 0 && process::alive(p.view_pid as i32) {
                 let vpid = p.view_pid as i32;
                 if let Some(ref ipc) = p.ipc {
                     ipc.send_json(json!({"cmd": "set-visible", "visible": true}));
@@ -1517,7 +1761,6 @@ impl AvoDriver {
         let saved_opt: Option<SavedWindow> = fs::read(&bounds_file)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
-        let app_mode = !dev.apk_package.is_empty();
         let rail_w = if app_mode { 0 } else { WINDOW_RAIL_W };
         let (eff_w, eff_h) = {
             let st = self.state.lock().unwrap();
@@ -1531,7 +1774,7 @@ impl AvoDriver {
             track_view_order_locked(&mut st.view_order, &dev.id);
             st.view_dims.insert(dev.id.clone(), (eff_w, eff_h));
             st.view_app_mode.insert(dev.id.clone(), app_mode);
-            if st.view_order.len() == 1 {
+            if view_ids_in_group_locked(&st, app_mode).len() == 1 {
                 let rect = match saved_opt {
                     Some(s) if saved_size_usable(s, eff_w, eff_h, area) => {
                         clamp_single_window(s, eff_w, eff_h, rail_w, area)
@@ -1540,7 +1783,7 @@ impl AvoDriver {
                 };
                 (rect, false, Vec::new())
             } else {
-                let slots = compute_expose_slots_locked(&st, area);
+                let slots = compute_expose_slots_locked(&st, area, app_mode);
                 let mut my_rect = single_phone_window(area, eff_w, eff_h, rail_w);
                 let mut moves = Vec::new();
                 for (id, rect) in slots {
@@ -1672,8 +1915,9 @@ impl AvoDriver {
                 ipc.close();
                 let moves = {
                     let mut st = self.state.lock().unwrap();
-                    remove_view_state_locked(&mut st, &dev.id);
-                    rearrange_open_views_locked(&mut st)
+                    remove_view_state_locked(&mut st, &dev.id)
+                        .map(|mode| rearrange_open_views_locked(&mut st, mode))
+                        .unwrap_or_default()
                 };
                 send_view_frames(&moves, true);
                 return Err(format!("spawn anyprofile-view: {e}"));
@@ -1705,8 +1949,9 @@ impl AvoDriver {
                         p.view_pid = 0;
                         p.ipc = None;
                     }
-                    remove_view_state_locked(&mut st, &dev_id_view);
-                    rearrange_open_views_locked(&mut st)
+                    remove_view_state_locked(&mut st, &dev_id_view)
+                        .map(|mode| rearrange_open_views_locked(&mut st, mode))
+                        .unwrap_or_default()
                 } else {
                     Vec::new()
                 }
@@ -1723,8 +1968,9 @@ impl AvoDriver {
         let (removed, moves) = {
             let mut st = self.state.lock().unwrap();
             let rem = st.procs.remove(device_id);
-            remove_view_state_locked(&mut st, device_id);
-            let moves = rearrange_open_views_locked(&mut st);
+            let moves = remove_view_state_locked(&mut st, device_id)
+                .map(|mode| rearrange_open_views_locked(&mut st, mode))
+                .unwrap_or_default();
             (rem, moves)
         };
         if let Some(mut p) = removed {
@@ -1833,8 +2079,9 @@ impl AvoDriver {
                         p.view_pid = 0;
                         p.ipc = None;
                     }
-                    remove_view_state_locked(&mut st, dev_id);
-                    rearrange_open_views_locked(&mut st)
+                    remove_view_state_locked(&mut st, dev_id)
+                        .map(|mode| rearrange_open_views_locked(&mut st, mode))
+                        .unwrap_or_default()
                 };
                 send_view_frames(&moves, true);
                 self.broadcast_fps();
@@ -1850,8 +2097,9 @@ impl AvoDriver {
                         p.view_pid = 0;
                         p.ipc = None;
                     }
-                    remove_view_state_locked(&mut st, dev_id);
-                    rearrange_open_views_locked(&mut st)
+                    remove_view_state_locked(&mut st, dev_id)
+                        .map(|mode| rearrange_open_views_locked(&mut st, mode))
+                        .unwrap_or_default()
                 };
                 send_view_frames(&moves, true);
                 if let Some(cb) = self.on_view_state.lock().unwrap().clone() {
@@ -1865,8 +2113,10 @@ impl AvoDriver {
                     if ev.w > 0 && ev.h > 0 {
                         st.view_dims.insert(dev_id.to_string(), (ev.w, ev.h));
                     }
-                    if st.view_order.len() >= 2 {
-                        rearrange_open_views_locked(&mut st)
+                    if let Some(mode) = st.view_app_mode.get(dev_id).copied()
+                        && view_ids_in_group_locked(&st, mode).len() >= 2
+                    {
+                        rearrange_open_views_locked(&mut st, mode)
                     } else {
                         Vec::new()
                     }
@@ -2093,10 +2343,18 @@ fn track_view_order_locked(order: &mut Vec<String>, id: &str) {
     }
 }
 
-fn remove_view_state_locked(st: &mut DriverState, id: &str) {
+fn view_ids_in_group_locked(st: &DriverState, app_mode: bool) -> Vec<String> {
+    st.view_order
+        .iter()
+        .filter(|id| st.view_app_mode.get(*id).copied().unwrap_or(false) == app_mode)
+        .cloned()
+        .collect()
+}
+
+fn remove_view_state_locked(st: &mut DriverState, id: &str) -> Option<bool> {
     st.view_order.retain(|x| x != id);
     st.view_dims.remove(id);
-    st.view_app_mode.remove(id);
+    st.view_app_mode.remove(id)
 }
 
 fn effective_guest_dims(dev: &Device, saved: Option<SavedWindow>, orient_mode: &str) -> (i32, i32) {
@@ -2413,16 +2671,21 @@ fn pack_rows_expose(area: window::Rect, specs: &[WindowSpec]) -> Vec<window::Rec
     out
 }
 
-fn compute_expose_slots_locked(st: &DriverState, area: window::Rect) -> Vec<(String, window::Rect)> {
-    compute_layout_slots_locked(st, area, "expose")
+fn compute_expose_slots_locked(
+    st: &DriverState,
+    area: window::Rect,
+    app_mode: bool,
+) -> Vec<(String, window::Rect)> {
+    compute_layout_slots_locked(st, area, "expose", app_mode)
 }
 
 fn compute_layout_slots_locked(
     st: &DriverState,
     area: window::Rect,
     layout: &str,
+    app_mode: bool,
 ) -> Vec<(String, window::Rect)> {
-    let ids: Vec<String> = st.view_order.clone();
+    let ids = view_ids_in_group_locked(st, app_mode);
     if ids.is_empty() {
         return Vec::new();
     }
@@ -2430,11 +2693,7 @@ fn compute_layout_slots_locked(
         .iter()
         .map(|id| {
             let (sw, sh) = st.view_dims.get(id).copied().unwrap_or((780, 1688));
-            let rail_w = if *st.view_app_mode.get(id).unwrap_or(&false) {
-                0
-            } else {
-                WINDOW_RAIL_W
-            };
+            let rail_w = if app_mode { 0 } else { WINDOW_RAIL_W };
             WindowSpec { sw, sh, rail_w }
         })
         .collect();
@@ -2465,8 +2724,9 @@ fn arrange_open_views_with_layout_locked(
     st: &DriverState,
     area: window::Rect,
     layout: &str,
+    app_mode: bool,
 ) -> Vec<(Arc<ViewIpc>, window::Rect)> {
-    compute_layout_slots_locked(st, area, layout)
+    compute_layout_slots_locked(st, area, layout, app_mode)
         .into_iter()
         .filter_map(|(id, rect)| {
             let ipc = st.procs.get(&id).and_then(|p| p.ipc.clone())?;
@@ -2475,12 +2735,15 @@ fn arrange_open_views_with_layout_locked(
         .collect()
 }
 
-fn rearrange_open_views_locked(st: &mut DriverState) -> Vec<(Arc<ViewIpc>, window::Rect)> {
-    if st.view_order.is_empty() {
+fn rearrange_open_views_locked(
+    st: &mut DriverState,
+    app_mode: bool,
+) -> Vec<(Arc<ViewIpc>, window::Rect)> {
+    if view_ids_in_group_locked(st, app_mode).is_empty() {
         return Vec::new();
     }
     let area = cached_work_area_locked(st);
-    arrange_open_views_with_layout_locked(st, area, "expose")
+    arrange_open_views_with_layout_locked(st, area, "expose", app_mode)
 }
 
 fn send_view_frames(moves: &[(Arc<ViewIpc>, window::Rect)], auto: bool) {
@@ -2493,6 +2756,242 @@ fn send_view_frames(moves: &[(Arc<ViewIpc>, window::Rect)], auto: bool) {
             "h": rect.h,
             "auto": auto,
         }));
+    }
+}
+
+pub const CUTTLEFISH_BUILD: &str = "a12-20261222";
+const CUTTLEFISH_ARM64_URL: &str = "https://github.com/D0bby999/anyprofile/releases/download/engine-anyandroid-a12-20261222/aosp_cf_arm64_only_phone-img-a12-20261222.zip";
+const CUTTLEFISH_ARM64_SHA256: &str =
+    "04c17b31ae8980d9f0e1e19cd2f3cad278c582091e7cde97d03d2b548e0edffa";
+const CUTTLEFISH_AMD64_URL: &str = "https://github.com/D0bby999/anyprofile/releases/download/engine-anyandroid-a12-20261222/aosp_cf_x86_64_phone-img-a12-20261222.zip";
+const CUTTLEFISH_AMD64_SHA256: &str =
+    "63153f8f2a0ab0b189f392f42a56fa6f8a69351c78736aa263069f226a53ecff";
+const IMAGE_MIN_FREE_BYTES: i64 = 4 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct RuntimePackage {
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+}
+
+impl AvoDriver {
+    /// Downloads, SHA-256 verifies, and installs the AVO engine runtime and Cuttlefish Android image.
+    pub async fn install_runtime_and_image<F>(
+        &self,
+        runtime: Option<RuntimePackage>,
+        progress: F,
+    ) -> Result<(), String>
+    where
+        F: Fn(&str, u64, u64) + Send + Sync,
+    {
+        if !self.running_devices().is_empty() {
+            return Err("stop all running mobile devices before installing the runtime".into());
+        }
+        let root = std::env::var("ANYPROFILE_AVO_DIR")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.dirs.mobile().join("avo"));
+        fs::create_dir_all(&root).map_err(|e| format!("create avo dir: {e}"))?;
+
+        let cur = self.runtime();
+        let need_engine = match (&cur, &runtime) {
+            (None, _) => true,
+            (Some(rt), Some(pkg)) => !pkg.version.is_empty() && rt.engine_version != pkg.version,
+            (Some(_), None) => false,
+        };
+        if need_engine {
+            let pkg = runtime.ok_or_else(|| {
+                "the Mobile runtime is not published for this computer yet".to_string()
+            })?;
+            let eng_dir = root.join("engine");
+            let staging = root.join(format!(".staging-engine-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&staging);
+            fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+            let archive = staging.join("engine.zip");
+            let res = async {
+                download_verified_zip(&pkg.url, &pkg.sha256, &archive, |d, t| {
+                    progress("anymobile-avo", d, t);
+                })
+                .await?;
+                let tree = staging.join("tree");
+                let a = archive.clone();
+                let tr = tree.clone();
+                tokio::task::spawn_blocking(move || extract_zip_safe(&a, &tr))
+                    .await
+                    .map_err(|e| format!("extract runtime: {e}"))??;
+                let _ = fs::remove_file(&archive);
+                fs::write(tree.join("VERSION"), format!("{}\n", pkg.version))
+                    .map_err(|e| e.to_string())?;
+                mark_bins_executable(&tree);
+                let backup = root.join(format!(".engine-old-{}", std::process::id()));
+                let _ = fs::remove_dir_all(&backup);
+                if eng_dir.exists() {
+                    fs::rename(&eng_dir, &backup).map_err(|e| format!("backup old engine: {e}"))?;
+                }
+                if let Err(e) = fs::rename(&tree, &eng_dir) {
+                    if backup.exists() {
+                        let _ = fs::rename(&backup, &eng_dir);
+                    }
+                    return Err(format!("activate new engine: {e}"));
+                }
+                let _ = fs::remove_dir_all(&backup);
+                Ok(())
+            }
+            .await;
+            let _ = fs::remove_dir_all(&staging);
+            res?;
+        }
+
+        let image_root = root.join("image");
+        let dst = image_root.join(CUTTLEFISH_BUILD);
+        let cur_ptr = image_root.join("current");
+        let has_image = dst.join("super.img").exists() || dst.join("super-gms.img").exists();
+        if !has_image {
+            fs::create_dir_all(&image_root).map_err(|e| e.to_string())?;
+            if let Ok(free) = sys::free_bytes(&image_root)
+                && free < IMAGE_MIN_FREE_BYTES
+            {
+                return Err("free at least 4 GB of disk space to download Android".into());
+            }
+            let (img_url, img_sha) = match std::env::consts::ARCH {
+                "aarch64" => (CUTTLEFISH_ARM64_URL, CUTTLEFISH_ARM64_SHA256),
+                "x86_64" => (CUTTLEFISH_AMD64_URL, CUTTLEFISH_AMD64_SHA256),
+                other => return Err(format!("unsupported AnyMobile architecture: {other}")),
+            };
+            let staging = image_root.join(format!(".staging-img-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&staging);
+            fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
+            let archive = staging.join("image.zip");
+            let res: Result<(), String> = async {
+                download_verified_zip(img_url, img_sha, &archive, |d, t| {
+                    progress("anymobile-avo-image", d, t);
+                })
+                .await?;
+                let tree = staging.join("tree");
+                let a = archive.clone();
+                let tr = tree.clone();
+                tokio::task::spawn_blocking(move || extract_zip_safe(&a, &tr))
+                    .await
+                    .map_err(|e| format!("extract Android image: {e}"))??;
+                let _ = fs::remove_file(&archive);
+                if !tree.join("super.img").exists() && !tree.join("super-gms.img").exists() {
+                    return Err("extracted Android image is missing super.img".into());
+                }
+                let _ = fs::remove_dir_all(&dst);
+                fs::rename(&tree, &dst).map_err(|e| format!("activate Android image: {e}"))?;
+                let tmp_ptr = staging.join("current");
+                fs::write(&tmp_ptr, format!("{CUTTLEFISH_BUILD}\n"))
+                    .map_err(|e| e.to_string())?;
+                fs::rename(&tmp_ptr, &cur_ptr).map_err(|e| e.to_string())?;
+                Ok(())
+            }
+            .await;
+            let _ = fs::remove_dir_all(&staging);
+            res?;
+        }
+        Ok(())
+    }
+}
+
+async fn download_verified_zip<F>(
+    url: &str,
+    expected_sha256: &str,
+    dst: &Path,
+    on_progress: F,
+) -> Result<(), String>
+where
+    F: Fn(u64, u64),
+{
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(1800))
+        .build()
+        .map_err(|e| format!("http client: {e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("download {url}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("download {url}: HTTP {}", resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut out = fs::File::create(dst).map_err(|e| format!("create {}: {e}", dst.display()))?;
+    let mut hasher = Sha256::new();
+    let mut done: u64 = 0;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("download stream error: {e}"))?;
+        use std::io::Write as _;
+        out.write_all(&bytes).map_err(|e| e.to_string())?;
+        hasher.update(&bytes);
+        done += bytes.len() as u64;
+        on_progress(done, total);
+    }
+    use std::io::Write as _;
+    out.flush().map_err(|e| e.to_string())?;
+    drop(out);
+
+    let mut got = String::with_capacity(64);
+    for b in hasher.finalize() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut got, "{b:02x}");
+    }
+    if !expected_sha256.is_empty() && !got.eq_ignore_ascii_case(expected_sha256) {
+        let _ = fs::remove_file(dst);
+        return Err(format!(
+            "SHA-256 mismatch: expected {expected_sha256}, got {got}"
+        ));
+    }
+    Ok(())
+}
+
+fn extract_zip_safe(archive: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+    let f = fs::File::open(archive).map_err(|e| e.to_string())?;
+    let mut zr = zip::ZipArchive::new(f).map_err(|e| format!("invalid zip: {e}"))?;
+    for i in 0..zr.len() {
+        let mut entry = zr.by_index(i).map_err(|e| e.to_string())?;
+        let Some(rel) = entry.enclosed_name() else {
+            return Err(format!("unsafe zip path: {}", entry.name()));
+        };
+        let out_path = dst.join(rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path).map_err(|e| e.to_string())?;
+            continue;
+        }
+        if let Some(parent) = out_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let mut out = fs::File::create(&out_path).map_err(|e| e.to_string())?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        if let Some(mode) = entry.unix_mode() {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&out_path, fs::Permissions::from_mode(mode & 0o777));
+        }
+    }
+    Ok(())
+}
+
+fn mark_bins_executable(tree: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(rd) = fs::read_dir(tree.join("bin")) {
+            for ent in rd.flatten() {
+                let p = ent.path();
+                if p.is_file() {
+                    let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o755));
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tree;
     }
 }
 
@@ -2748,6 +3247,11 @@ mod tests {
         let land_ratio = land.w as f64 / land.h as f64;
         assert!((land_ratio - 854.0 / 480.0).abs() < 0.01);
 
+        // Default APK (rail_w = 0) and default Mobile (rail_w = WINDOW_RAIL_W) open at identical viewport size.
+        let def_mob = single_phone_window(area, 780, 1688, WINDOW_RAIL_W);
+        let def_apk = single_phone_window(area, 780, 1688, 0);
+        assert_eq!((def_apk.w, def_apk.h), (def_mob.w, def_mob.h));
+
         // Stale multi-window tiled 452x254 must not stay tiny when opened alone.
         let stale = SavedWindow {
             x: 100,
@@ -2860,5 +3364,149 @@ Finalized install sessions:
             Some(3)
         );
         assert_eq!(parse_package_version_code(""), None);
+    }
+
+    #[test]
+    fn mobile_and_apk_windows_are_arranged_separately() {
+        let area = window::Rect {
+            x: 0,
+            y: 30,
+            w: 1440,
+            h: 780,
+        };
+        let mut st = DriverState {
+            procs: HashMap::new(),
+            starting: HashSet::new(),
+            metrics: HashMap::new(),
+            perf_mode: "normal".into(),
+            focus_audio: false,
+            focused_id: String::new(),
+            keep_running: HashMap::new(),
+            user_muted: HashMap::new(),
+            badges: HashMap::new(),
+            orient_modes: HashMap::new(),
+            sync_roles: HashMap::new(),
+            balloon_gov_running: false,
+            windows_hidden: false,
+            hotkeys_enabled: true,
+            view_order: vec![
+                "mob-1".into(),
+                "apk-1".into(),
+                "mob-2".into(),
+                "apk-2".into(),
+            ],
+            view_dims: HashMap::from([
+                ("mob-1".into(), (780, 1688)),
+                ("mob-2".into(), (780, 1688)),
+                ("apk-1".into(), (854, 480)),
+                ("apk-2".into(), (854, 480)),
+            ]),
+            view_app_mode: HashMap::from([
+                ("mob-1".into(), false),
+                ("mob-2".into(), false),
+                ("apk-1".into(), true),
+                ("apk-2".into(), true),
+            ]),
+            work_area: Some(area),
+        };
+
+        let mobile_row = compute_layout_slots_locked(&st, area, "row", false);
+        let mobile_ids: Vec<&str> = mobile_row.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(mobile_ids, vec!["mob-1", "mob-2"]);
+
+        let apk_expose = compute_expose_slots_locked(&st, area, true);
+        let apk_ids: Vec<&str> = apk_expose.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(apk_ids, vec!["apk-1", "apk-2"]);
+
+        // Removing an APK view returns its group (true) and leaves both mobile views intact.
+        assert_eq!(remove_view_state_locked(&mut st, "apk-1"), Some(true));
+        assert_eq!(remove_view_state_locked(&mut st, "missing"), None);
+        assert_eq!(view_ids_in_group_locked(&st, false), vec!["mob-1", "mob-2"]);
+        assert_eq!(view_ids_in_group_locked(&st, true), vec!["apk-2"]);
+
+        // A single remaining APK window uses full single-phone size even with 2 mobile windows open.
+        let single_apk = compute_expose_slots_locked(&st, area, true);
+        assert_eq!(single_apk.len(), 1);
+        assert_eq!(single_apk[0].1, single_phone_window(area, 854, 480, 0));
+    }
+
+    #[test]
+    fn device_is_apk_distinguishes_mobile_accounts_and_apk_host() {
+        let mobile = storage_core::store::MobileDevice {
+            id: "m1".into(),
+            ..Default::default()
+        };
+        assert!(!Device::from(&mobile).is_apk());
+
+        let apk_acc = storage_core::store::MobileDevice {
+            id: "a1".into(),
+            apk_package: "com.example.game".into(),
+            ..Default::default()
+        };
+        assert!(Device::from(&apk_acc).is_apk());
+
+        let apk_host = storage_core::store::MobileDevice {
+            id: "h1".into(),
+            notes: crate::types::APK_HOST_NOTES.into(),
+            ..Default::default()
+        };
+        assert!(Device::from(&apk_host).is_apk());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn wait_control_socket_waits_for_listener_and_detects_early_exit() {
+        let tmp = std::env::temp_dir().join(format!("ap-ctrl-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let sock = tmp.join("control.sock");
+
+        let mut exited_child = Command::new("sh").args(["-c", "exit 1"]).spawn().unwrap();
+        let err = wait_control_socket(&sock, &mut exited_child, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(err.contains("exited"), "unexpected err: {err}");
+
+        let sock_bg = sock.clone();
+        let bind_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            UnixListener::bind(&sock_bg).unwrap()
+        });
+        let mut sleeper = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
+        let res = wait_control_socket(&sock, &mut sleeper, Duration::from_secs(2)).await;
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        let _listener = bind_task.await.unwrap();
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(res.is_ok(), "expected control socket ready, got {res:?}");
+    }
+
+    #[test]
+    fn extract_zip_safe_blocks_zip_slip_and_extracts_valid_entries() {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+
+        let td = tempfile::tempdir().unwrap();
+        let good_zip = td.path().join("good.zip");
+        {
+            let mut zw = zip::ZipWriter::new(fs::File::create(&good_zip).unwrap());
+            zw.start_file("bin/anyprofile-vmm", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(b"vmm").unwrap();
+            zw.finish().unwrap();
+        }
+        let out = td.path().join("out");
+        extract_zip_safe(&good_zip, &out).unwrap();
+        assert_eq!(fs::read(out.join("bin/anyprofile-vmm")).unwrap(), b"vmm");
+
+        let bad_zip = td.path().join("bad.zip");
+        {
+            let mut zw = zip::ZipWriter::new(fs::File::create(&bad_zip).unwrap());
+            zw.start_file("../escape.txt", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(b"nope").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(extract_zip_safe(&bad_zip, &td.path().join("out2")).is_err());
     }
 }

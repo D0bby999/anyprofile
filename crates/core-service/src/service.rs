@@ -35,11 +35,34 @@ use zeroize::Zeroize;
 use crate::dto::*;
 
 pub use mobile_engine::types::APK_HOST_NOTES;
-pub const APK_ACCOUNT_SCREEN_W: i32 = 780;
-pub const APK_ACCOUNT_SCREEN_H: i32 = 1688;
-pub const APK_ACCOUNT_DENSITY: i32 = 320;
+pub const DEFAULT_MOBILE_SCREEN_W: i32 = 780;
+pub const DEFAULT_MOBILE_SCREEN_H: i32 = 1688;
+pub const DEFAULT_MOBILE_DENSITY: i32 = 320;
+pub const APK_ACCOUNT_SCREEN_W: i32 = DEFAULT_MOBILE_SCREEN_W;
+pub const APK_ACCOUNT_SCREEN_H: i32 = DEFAULT_MOBILE_SCREEN_H;
+pub const APK_ACCOUNT_DENSITY: i32 = DEFAULT_MOBILE_DENSITY;
 pub const APK_ACCOUNT_RAM_MB: i32 = 3072;
 pub const APK_ACCOUNT_CPUS: i32 = 2;
+
+pub(crate) fn normalize_legacy_apk_screen(dev: &mut MobileDevice) -> bool {
+    let is_apk = dev.notes == APK_HOST_NOTES || !dev.apk_package.is_empty();
+    if !is_apk {
+        return false;
+    }
+    let is_legacy = dev.screen_w <= 0
+        || dev.screen_h <= 0
+        || matches!(
+            (dev.screen_w, dev.screen_h),
+            (480, 854) | (540, 1170) | (720, 1280) | (720, 1600)
+        );
+    if !is_legacy {
+        return false;
+    }
+    dev.screen_w = DEFAULT_MOBILE_SCREEN_W;
+    dev.screen_h = DEFAULT_MOBILE_SCREEN_H;
+    dev.density = DEFAULT_MOBILE_DENSITY;
+    true
+}
 
 pub type DataChangedCb = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -1257,9 +1280,21 @@ impl CoreService {
             ram_mb: if input.ram_mb > 0 { input.ram_mb } else { 3072 },
             cpus: if input.cpus > 0 { input.cpus } else { 2 },
             preset,
-            screen_w: if input.screen_w > 0 { input.screen_w } else { 780 },
-            screen_h: if input.screen_h > 0 { input.screen_h } else { 1688 },
-            density: if input.density > 0 { input.density } else { 320 },
+            screen_w: if input.screen_w > 0 {
+                input.screen_w
+            } else {
+                DEFAULT_MOBILE_SCREEN_W
+            },
+            screen_h: if input.screen_h > 0 {
+                input.screen_h
+            } else {
+                DEFAULT_MOBILE_SCREEN_H
+            },
+            density: if input.density > 0 {
+                input.density
+            } else {
+                DEFAULT_MOBILE_DENSITY
+            },
             with_gms,
             identity_json,
             notes: input.notes.clone(),
@@ -1419,10 +1454,13 @@ impl CoreService {
         open_window: bool,
     ) -> Result<MobileStart, String> {
         self.require_pro()?;
-        let dev_rec = self
+        let mut dev_rec = self
             .store
             .get_mobile_device(id)
             .map_err(|e| e.to_string())?;
+        if normalize_legacy_apk_screen(&mut dev_rec) {
+            let _ = self.store.update_mobile_device(&dev_rec);
+        }
         let upstream = self.resolve_mobile_upstream(&dev_rec.proxy_id)?;
         let mut opts = StartOptions {
             headless: !open_window,

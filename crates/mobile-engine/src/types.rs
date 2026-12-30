@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub const APK_HOST_NOTES: &str = "__anyprofile_apk_runner__";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
@@ -21,9 +23,17 @@ pub struct Device {
     pub with_gms: bool,
     pub identity_json: String,
     pub apk_package: String,
+    #[serde(default)]
+    pub is_apk_host: bool,
     pub image_version: String,
     pub android_id: String,
     pub orientation: String,
+}
+
+impl Device {
+    pub fn is_apk(&self) -> bool {
+        !self.apk_package.is_empty() || self.is_apk_host
+    }
 }
 
 impl From<&storage_core::store::MobileDevice> for Device {
@@ -44,6 +54,7 @@ impl From<&storage_core::store::MobileDevice> for Device {
             with_gms: d.with_gms,
             identity_json: d.identity_json.clone(),
             apk_package: d.apk_package.clone(),
+            is_apk_host: d.notes == APK_HOST_NOTES,
             image_version: d.image_version.clone(),
             android_id: String::new(),
             orientation: String::new(),

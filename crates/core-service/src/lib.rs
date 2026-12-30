@@ -67,8 +67,35 @@ mod tests {
             .clone_apk_to_mobile("com.igg.android.lordsmobile", "LordsMobile", 2, true, "fresh", false)
             .unwrap();
         assert_eq!(cloned.len(), 2);
-        assert_eq!(cloned[0].screen_w, 780);
-        assert_eq!(cloned[0].screen_h, 1688);
+        assert_eq!(cloned[0].screen_w, crate::service::DEFAULT_MOBILE_SCREEN_W);
+        assert_eq!(cloned[0].screen_h, crate::service::DEFAULT_MOBILE_SCREEN_H);
+        assert_eq!(cloned[0].density, crate::service::DEFAULT_MOBILE_DENSITY);
+
+        // Legacy APK accounts/host (480x854, 540x1170, 720x1280) normalize to default mobile screen size,
+        // while a regular mobile device with a user-chosen size is untouched.
+        let mut legacy_apk = storage_core::store::MobileDevice {
+            id: "legacy-apk".into(),
+            apk_package: "com.example.game".into(),
+            screen_w: 480,
+            screen_h: 854,
+            density: 180,
+            ..Default::default()
+        };
+        assert!(crate::service::normalize_legacy_apk_screen(&mut legacy_apk));
+        assert_eq!(legacy_apk.screen_w, crate::service::DEFAULT_MOBILE_SCREEN_W);
+        assert_eq!(legacy_apk.screen_h, crate::service::DEFAULT_MOBILE_SCREEN_H);
+        assert_eq!(legacy_apk.density, crate::service::DEFAULT_MOBILE_DENSITY);
+
+        let mut custom_mobile = storage_core::store::MobileDevice {
+            id: "custom-mob".into(),
+            screen_w: 540,
+            screen_h: 1170,
+            density: 220,
+            ..Default::default()
+        };
+        assert!(!crate::service::normalize_legacy_apk_screen(&mut custom_mobile));
+        assert_eq!(custom_mobile.screen_w, 540);
+        assert_eq!(custom_mobile.screen_h, 1170);
         assert_eq!(cloned[0].density, 320);
         assert_eq!(cloned[0].preset, "afk");
 

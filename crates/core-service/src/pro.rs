@@ -24,7 +24,135 @@ pub const PRO_ACCOUNT_EMAIL: &str = "account-email";
 const LEGACY_ACCOUNT_TOKENS: &str = "account-tokens";
 
 const LICENSE_PUBKEY_B64: &str = "uyAErxBEjJ2r0FvaLLs60Zo4qXYSsKeGCdPGlT8pUVA=";
+const RUNTIME_PUBKEY_B64: &str = "lmdkGy4IWL7pDEG7AoHf9tEYDRdgGnPILkC6MJGxWvI=";
 const CLOCK_SKEW_SECS: i64 = 300;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SignedRuntime {
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size: i64,
+    #[serde(default)]
+    pub sig: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub source_url: String,
+}
+
+pub fn host_platform() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "darwin-arm64",
+        ("macos", "x86_64") => "darwin-amd64",
+        ("windows", "x86_64") => "windows-amd64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("linux", "aarch64") => "linux-arm64",
+        _ => "linux-amd64",
+    }
+}
+
+pub fn verify_runtime_with_key(r: &SignedRuntime, pubkey_bytes: &[u8]) -> bool {
+    if pubkey_bytes.len() != 32
+        || r.sha256.len() != 64
+        || !r.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || r.version.is_empty()
+        || r.version.contains("..")
+        || r.version.contains('/')
+        || r.version.contains('\\')
+    {
+        return false;
+    }
+    let Ok(sig) = B64_STD.decode(r.sig.trim()) else {
+        return false;
+    };
+    let msg = format!(
+        "anyprofile-runtime\n{}\n{}\n{}\n{}",
+        r.engine, r.platform, r.version, r.sha256
+    );
+    UnparsedPublicKey::new(&ED25519, pubkey_bytes)
+        .verify(msg.as_bytes(), &sig)
+        .is_ok()
+}
+
+pub fn verify_runtime(r: &SignedRuntime) -> bool {
+    let Ok(pub_bytes) = B64_STD.decode(RUNTIME_PUBKEY_B64) else {
+        return false;
+    };
+    verify_runtime_with_key(r, &pub_bytes)
+}
+
+pub async fn fetch_signed_runtimes(
+    secrets: &Arc<dyn SecretStore>,
+    install_id: &str,
+    app_version: &str,
+) -> Result<Vec<SignedRuntime>, String> {
+    let client = http_client()?;
+    let platform = host_platform();
+    let payload = if let Ok(raw_key) = secrets.get(PRO_VAULT, PRO_ACCOUNT_LICENSE)
+        && let Ok(key) = String::from_utf8(raw_key)
+        && !key.trim().is_empty()
+    {
+        json!({
+            "key": key.trim(),
+            "install_id": install_id,
+            "have": "",
+            "app": app_version,
+            "platform": platform,
+        })
+    } else if let Ok(raw_cert) = secrets.get(PRO_VAULT, PRO_ACCOUNT_CERT)
+        && let Ok(cert_s) = String::from_utf8(raw_cert)
+        && let Ok(cert) = verify_certificate_for_device(cert_s.trim(), None)
+        && let Ok(seed) = ensure_device_seed(secrets)
+        && let Ok(kp) = Ed25519KeyPair::from_seed_unchecked(&seed)
+    {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let dev_pub = B64_STD.encode(kp.public_key().as_ref());
+        let msg = format!("anyprofile-pack\n{}\n{dev_pub}\n{ts}", cert.license_id);
+        let sig = B64_STD.encode(kp.sign(msg.as_bytes()).as_ref());
+        json!({
+            "license_id": cert.license_id,
+            "device_pubkey": dev_pub,
+            "ts": ts,
+            "sig": sig,
+            "have": "",
+            "app": app_version,
+            "platform": platform,
+        })
+    } else {
+        return Err("Pro license is required to fetch Mobile runtime".into());
+    };
+
+    let url = format!("{}/v1/pack", pro_base_url());
+    let resp = client
+        .post(&url)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| format!("cannot reach AnyProfile Pro server: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Pro runtime catalog failed (HTTP {})", resp.status()));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("invalid Pro runtime response: {e}"))?;
+    let rts: Vec<SignedRuntime> = body
+        .get("runtimes")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    Ok(rts.into_iter().filter(verify_runtime).collect())
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CertDevice {
@@ -829,4 +957,36 @@ where
         .set(PRO_VAULT, PRO_ACCOUNT_ACCESS, &raw)
         .map_err(|e| e.to_string())?;
     Ok(account_status(secrets).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_runtime_accepts_valid_ed25519_and_rejects_tamper() {
+        let seed = [7u8; 32];
+        let kp = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+        let sha = "a".repeat(64);
+        let msg = format!("anyprofile-runtime\nanymobile-avo\ndarwin-arm64\n2.0.1\n{sha}");
+        let sig = B64_STD.encode(kp.sign(msg.as_bytes()).as_ref());
+        let good = SignedRuntime {
+            engine: "anymobile-avo".into(),
+            version: "2.0.1".into(),
+            platform: "darwin-arm64".into(),
+            sha256: sha,
+            sig,
+            url: "https://example.invalid/avo.zip".into(),
+            ..Default::default()
+        };
+        assert!(verify_runtime_with_key(&good, kp.public_key().as_ref()));
+
+        let mut bad = good.clone();
+        bad.version = "2.0.2".into();
+        assert!(!verify_runtime_with_key(&bad, kp.public_key().as_ref()));
+
+        let mut traversal = good.clone();
+        traversal.version = "../evil".into();
+        assert!(!verify_runtime_with_key(&traversal, kp.public_key().as_ref()));
+    }
 }

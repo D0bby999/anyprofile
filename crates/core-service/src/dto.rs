@@ -930,7 +930,7 @@ pub struct Persona {
     pub id: String,
     pub screen: String,
     pub gpu: String,
-    pub weight: i32,
+    pub weight: f64,
 }
 
 #[allow(dead_code)]

@@ -1038,7 +1038,7 @@ pub async fn rpc(
             svc.remove_engine_version(&str_arg(&args, 0), &str_arg(&args, 1))?;
             Ok(Value::Null)
         }
-        "Personas" => to_val(Vec::<Persona>::new()),
+        "Personas" => to_val(svc.fury_personas()),
 
         // --- Mobile & APK ---
         "MobileAvailability" => to_val(svc.mobile_availability()),
@@ -1080,9 +1080,14 @@ pub async fn rpc(
             Ok(Value::Null)
         }
         "InstallMobileRuntime" => {
-            app.opener()
-                .open_url(format!("{}/downloads", pro_base_url()), None::<&str>)
-                .map_err(|e| e.to_string())?;
+            let app_cb = app.clone();
+            svc.install_mobile_runtime(move |engine, done, total| {
+                let _ = app_cb.emit(
+                    "engine:progress",
+                    json!({"engine": engine, "done": done, "total": total}),
+                );
+            })
+            .await?;
             Ok(Value::Null)
         }
         "OpenMobileRuntimeSource" => {
@@ -1461,7 +1466,7 @@ pub async fn rpc(
             let mut installed = 0usize;
             let mut last_err = None;
             for apk_path in picked {
-                match adb.install(&apk_path).await {
+                match adb.install_package(&apk_path).await {
                     Ok(()) => installed += 1,
                     Err(e) => last_err = Some(e),
                 }
@@ -1493,7 +1498,7 @@ pub async fn rpc(
             let mut res = BulkMobileResult::default();
             for id in ids {
                 if let Some(adb) = svc.avo.adb_for(&id) {
-                    match adb.install(&apk_path).await {
+                    match adb.install_package(&apk_path).await {
                         Ok(()) => res.ok += 1,
                         Err(e) => {
                             res.failed += 1;
@@ -1513,11 +1518,8 @@ pub async fn rpc(
                 .avo
                 .adb_for(&id)
                 .ok_or_else(|| format!("device {id} not running"))?;
-            let apk_path = svc.dirs.mobile().join("avo").join("aurora.apk");
-            if !apk_path.exists() {
-                return Err("Aurora Store APK not cached yet; use Install APK to sideload".into());
-            }
-            adb.install(&apk_path).await?;
+            let cache_dir = svc.dirs.mobile().join("avo");
+            adb.install_aurora(&cache_dir).await?;
             Ok(Value::Null)
         }
         "MobilePlayProtectInfo" => {

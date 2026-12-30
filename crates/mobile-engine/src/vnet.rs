@@ -130,9 +130,38 @@ impl Vnet {
         })
     }
 
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn start(cfg: VnetConfig) -> Result<Self, String> {
+        let _ = std::fs::remove_file(&cfg.socket_path);
+        let ln = uds_windows::UnixListener::bind(&cfg.socket_path)
+            .map_err(|e| format!("bind vnet {}: {e}", cfg.socket_path.display()))?;
+        let _ = ln.set_nonblocking(true);
+
+        let dialer = Arc::new(RwLock::new(cfg.dialer));
+        let (dialer_epoch, epoch_rx) = watch::channel(0u64);
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let d_clone = Arc::clone(&dialer);
+        let guest_mac = cfg.mac;
+        let handle = tokio::runtime::Handle::current();
+
+        std::thread::Builder::new()
+            .name("avo-vnet-win".into())
+            .spawn(move || {
+                run_vnet_server_win(handle, ln, guest_mac, d_clone, epoch_rx, stop_rx);
+            })
+            .map_err(|e| format!("spawn vnet thread: {e}"))?;
+
+        Ok(Self {
+            dialer,
+            dialer_epoch,
+            socket_path: cfg.socket_path,
+            stop_tx,
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
     pub fn start(_cfg: VnetConfig) -> Result<Self, String> {
-        Err("AF_UNIX vnet transport is not yet supported on this platform".into())
+        Err("AF_UNIX vnet transport is not supported on this platform".into())
     }
 
     pub fn set_dialer(&self, dialer: VnetDialer) {
@@ -255,16 +284,84 @@ impl ActiveFlow {
     }
 }
 
+#[cfg(windows)]
+fn run_vnet_server_win(
+    rt: tokio::runtime::Handle,
+    ln: uds_windows::UnixListener,
+    guest_mac: [u8; 6],
+    dialer: Arc<RwLock<VnetDialer>>,
+    epoch_rx: watch::Receiver<u64>,
+    stop_rx: watch::Receiver<bool>,
+) {
+    use std::io::{Read, Write};
+    loop {
+        if *stop_rx.borrow() {
+            break;
+        }
+        match ln.accept() {
+            Ok((mut r_stream, _)) => {
+                let _ = r_stream.set_nonblocking(false);
+                let Ok(mut w_stream) = r_stream.try_clone() else { continue };
+                let (frame_in_tx, frame_in_rx) = mpsc::channel::<Vec<u8>>(512);
+                let (frame_out_tx, mut frame_out_rx) = mpsc::channel::<Vec<u8>>(512);
+
+                let rt_read = std::thread::spawn(move || {
+                    let mut len_buf = [0u8; 4];
+                    loop {
+                        if r_stream.read_exact(&mut len_buf).is_err() {
+                            break;
+                        }
+                        let n = u32::from_be_bytes(len_buf) as usize;
+                        if n == 0 || n > 65536 {
+                            break;
+                        }
+                        let mut frame = vec![0u8; n];
+                        if r_stream.read_exact(&mut frame).is_err() {
+                            break;
+                        }
+                        if frame_in_tx.blocking_send(frame).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let rt_write = std::thread::spawn(move || {
+                    while let Some(frame) = frame_out_rx.blocking_recv() {
+                        let hdr = (frame.len() as u32).to_be_bytes();
+                        if w_stream.write_all(&hdr).is_err() || w_stream.write_all(&frame).is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                rt.block_on(run_guest_frames(
+                    frame_in_rx,
+                    frame_out_tx,
+                    guest_mac,
+                    Arc::clone(&dialer),
+                    epoch_rx.clone(),
+                    stop_rx.clone(),
+                ));
+                let _ = rt_read.join();
+                let _ = rt_write.join();
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 #[cfg(unix)]
 async fn run_guest_link(
     stream: UnixStream,
     guest_mac: [u8; 6],
     dialer: Arc<RwLock<VnetDialer>>,
-    mut epoch_rx: watch::Receiver<u64>,
-    mut stop_rx: watch::Receiver<bool>,
+    epoch_rx: watch::Receiver<u64>,
+    stop_rx: watch::Receiver<bool>,
 ) {
     let (mut u_read, mut u_write) = stream.into_split();
-    let (frame_in_tx, mut frame_in_rx) = mpsc::channel::<Vec<u8>>(512);
+    let (frame_in_tx, frame_in_rx) = mpsc::channel::<Vec<u8>>(512);
     let (frame_out_tx, mut frame_out_rx) = mpsc::channel::<Vec<u8>>(512);
 
     tokio::spawn(async move {
@@ -295,6 +392,18 @@ async fn run_guest_link(
             }
         }
     });
+
+    run_guest_frames(frame_in_rx, frame_out_tx, guest_mac, dialer, epoch_rx, stop_rx).await;
+}
+
+async fn run_guest_frames(
+    mut frame_in_rx: mpsc::Receiver<Vec<u8>>,
+    frame_out_tx: mpsc::Sender<Vec<u8>>,
+    guest_mac: [u8; 6],
+    dialer: Arc<RwLock<VnetDialer>>,
+    mut epoch_rx: watch::Receiver<u64>,
+    mut stop_rx: watch::Receiver<bool>,
+) {
 
     let epoch = Instant::now();
     let now_smol = |e: Instant| SmolInstant::from_micros(e.elapsed().as_micros() as i64);
