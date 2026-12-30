@@ -32,5 +32,12 @@ xz2 = { workspace = true }
 zeroize = { workspace = true }
 zip = { workspace = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_Pipes",
+] }
+
 [dev-dependencies]
 tempfile = { workspace = true }

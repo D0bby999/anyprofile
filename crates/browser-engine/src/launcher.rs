@@ -775,8 +775,17 @@ fn spawn_browser(
     let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
 
     let mut cmd = Command::new(&spec.binary);
-    cmd.args(&spec.args)
-        .stdin(Stdio::null())
+    #[cfg(windows)]
+    let filtered_args: Vec<&String> = spec
+        .args
+        .iter()
+        .filter(|a| !spec.cdp_pipe || a.as_str() != "--remote-debugging-pipe")
+        .collect();
+    #[cfg(windows)]
+    cmd.args(filtered_args);
+    #[cfg(not(windows))]
+    cmd.args(&spec.args);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::from(log_file))
         .stderr(Stdio::from(log_err));
     for k in &spec.env_unset {
@@ -847,9 +856,67 @@ fn spawn_browser(
         let cdp_conn = parent_cdp.map(|(w, r)| cdppipe::Conn::new(w, r));
         Ok((child, cdp_conn))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        // shortcut: Windows pipe inheritance for --remote-debugging-pipe requires CreateProcess PROC_THREAD_ATTRIBUTE_HANDLE_LIST, upgrade when building Windows release
+        use std::os::windows::io::{FromRawHandle, RawHandle};
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::Foundation::{
+            HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        };
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+        use windows_sys::Win32::System::Pipes::CreatePipe;
+
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
+
+        let mut parent_cdp: Option<(File, File)> = None;
+        let mut child_ends: Vec<File> = Vec::new();
+        if spec.cdp_pipe {
+            let make_pipe = || -> Result<(HANDLE, HANDLE), String> {
+                let mut r: HANDLE = std::ptr::null_mut();
+                let mut w: HANDLE = std::ptr::null_mut();
+                let sa = SECURITY_ATTRIBUTES {
+                    nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+                    lpSecurityDescriptor: std::ptr::null_mut(),
+                    bInheritHandle: 1,
+                };
+                if unsafe { CreatePipe(&mut r, &mut w, &sa, 0) } == 0 {
+                    return Err(format!(
+                        "CreatePipe failed: {}",
+                        std::io::Error::last_os_error()
+                    ));
+                }
+                Ok((r, w))
+            };
+            let (in_r, in_w) = make_pipe()?;
+            let (out_r, out_w) = make_pipe()?;
+            unsafe {
+                SetHandleInformation(in_w, HANDLE_FLAG_INHERIT, 0);
+                SetHandleInformation(out_r, HANDLE_FLAG_INHERIT, 0);
+            }
+            cmd.arg(format!(
+                "--remote-debugging-io-pipes={},{}",
+                in_r as usize, out_w as usize
+            ));
+            child_ends.push(unsafe { File::from_raw_handle(in_r as RawHandle) });
+            child_ends.push(unsafe { File::from_raw_handle(out_w as RawHandle) });
+            parent_cdp = Some(unsafe {
+                (
+                    File::from_raw_handle(in_w as RawHandle),
+                    File::from_raw_handle(out_r as RawHandle),
+                )
+            });
+        }
+
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("spawn {}: {e}", spec.binary.display()))?;
+        drop(child_ends);
+        let cdp_conn = parent_cdp.map(|(w, r)| cdppipe::Conn::new(w, r));
+        Ok((child, cdp_conn))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
         let child = cmd
             .spawn()
             .map_err(|e| format!("spawn {}: {e}", spec.binary.display()))?;
@@ -858,7 +925,7 @@ fn spawn_browser(
 }
 
 fn should_restart_for_missing_pipe(require_cdp: bool, capture: bool, has_pipe: bool) -> bool {
-    cfg!(unix) && require_cdp && capture && !has_pipe
+    (cfg!(unix) || cfg!(windows)) && require_cdp && capture && !has_pipe
 }
 
 #[cfg(unix)]
