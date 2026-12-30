@@ -39,7 +39,7 @@ use crate::vnet::{Vnet, VnetConfig, VnetDialer};
 
 pub const BALLOON_TICK: Duration = Duration::from_secs(15);
 pub const BALLOON_WARMUP: Duration = Duration::from_secs(45);
-pub const BALLOON_GUEST_FLOOR_MIB: i32 = 1536;
+pub const BALLOON_GUEST_FLOOR_MIB: i32 = 2048;
 pub const BALLOON_MAX_RECLAIM_MIB: i32 = 1024;
 pub const BALLOON_STEP_MIB: i32 = 256;
 pub const BALLOON_HOST_LOW_AVAIL_MIB: i64 = 4096;
@@ -3305,7 +3305,13 @@ mod tests {
         assert_eq!(desired_balloon_mib(3072, 0, 5, 3000, false, true), 256);
         assert_eq!(desired_balloon_mib(3072, 768, 5, 3000, false, true), 1024);
         assert_eq!(desired_balloon_mib(3072, 1024, 5, 3000, false, true), 1024);
-        assert_eq!(desired_balloon_mib(2048, 256, 5, 1500, false, true), 512);
+    }
+
+    #[test]
+    fn balloon_preserves_two_gib_for_android_app_launches() {
+        assert_eq!(desired_balloon_mib(2048, 0, 5, 2500, false, true), 0);
+        assert_eq!(desired_balloon_mib(2048, 256, 5, 1500, false, true), 0);
+        assert_eq!(desired_balloon_mib(2304, 256, 5, 1500, false, true), 256);
     }
 
     #[test]

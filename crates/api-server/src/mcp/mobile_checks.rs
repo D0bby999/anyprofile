@@ -166,15 +166,28 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
         }
         println!("QA snapshot_ms={}", tick.elapsed().as_millis());
         let tick = Instant::now();
+        let budget = Duration::from_secs(30);
         let launches = join_all(ids.iter().map(|id| async move {
             let adb = svc.avo.adb_for(id).ok_or("no adb")?;
             let status = adb
-                .shell("am start -W -a android.settings.SETTINGS", Duration::from_secs(30))
-                .await?;
+                .shell("am start -W -a android.settings.SETTINGS", budget)
+                .await
+                .map_err(|err| format!("Settings on {id}: {err}"))?;
             if !status.lines().any(|line| line.trim() == "Status: ok") {
                 return Err(format!("Settings launch failed on {id}"));
             }
-            Ok(tick.elapsed().as_millis())
+            let control = mobile_engine::control::Control::new(&adb);
+            let focused = tokio::time::timeout(
+                budget.saturating_sub(tick.elapsed()),
+                control.is_foreground("com.android.settings"),
+            )
+            .await
+            .map_err(|_| format!("Settings focus timed out on {id}"))??;
+            let elapsed = tick.elapsed();
+            if !focused || elapsed > budget {
+                return Err(format!("Settings not in foreground within 30s on {id}"));
+            }
+            Ok(elapsed.as_millis())
         }))
         .await
         .into_iter()
