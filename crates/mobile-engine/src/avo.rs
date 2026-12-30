@@ -471,6 +471,8 @@ pub async fn send_control(_sock_path: &Path, _cmd: &str) -> Result<String, Strin
 }
 
 // anyprofile-view exits immediately if control.sock is not listening yet.
+const CONTROL_SOCKET_TIMEOUT: Duration = Duration::from_secs(if cfg!(windows) { 120 } else { 20 });
+
 async fn wait_control_socket(
     sock_path: &Path,
     child: &mut std::process::Child,
@@ -493,7 +495,10 @@ async fn wait_control_socket(
             return Ok(());
         }
         if Instant::now() >= deadline {
-            return Err("timed out waiting for anyprofile-vmm control socket".into());
+            return Err(format!(
+                "timed out waiting for anyprofile-vmm control socket after {timeout:?} (socket exists: {})",
+                sock_path.exists()
+            ));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1426,7 +1431,8 @@ impl AvoDriver {
             _ = cancelled.changed() => return Err("Mobile start cancelled".into()),
             result = crate::boot_gate::acquire(dev.ram_mb) => result?,
         };
-        self.start_inner(dev, upstream, opts, permit).await
+        self.start_inner(dev, upstream, opts, permit, cancelled)
+            .await
     }
 
     async fn start_inner(
@@ -1435,6 +1441,7 @@ impl AvoDriver {
         upstream: Option<Upstream>,
         opts: StartOptions,
         permit: crate::boot_gate::BootPermit,
+        mut cancelled: watch::Receiver<bool>,
     ) -> Result<MobileRun, String> {
         let t0 = Instant::now();
         let rt = self
@@ -1609,7 +1616,11 @@ impl AvoDriver {
                 return Err(e);
             }
         };
-        if let Err(e) = wait_control_socket(&ctrl_sock, &mut child, Duration::from_secs(20)).await {
+        let control = tokio::select! {
+            _ = cancelled.changed() => Err("Mobile start cancelled".into()),
+            ready = wait_control_socket(&ctrl_sock, &mut child, CONTROL_SOCKET_TIMEOUT) => ready,
+        };
+        if let Err(e) = control {
             let _ = child.kill();
             let _ = child.wait();
             bridge.close();
@@ -3630,11 +3641,13 @@ Finalized install sessions:
             UnixListener::bind(&sock_bg).unwrap()
         });
         let mut sleeper = Command::new("sh").args(["-c", "sleep 5"]).spawn().unwrap();
+        let timeout = wait_control_socket(&sock, &mut sleeper, Duration::ZERO).await;
         let res = wait_control_socket(&sock, &mut sleeper, Duration::from_secs(2)).await;
         let _ = sleeper.kill();
         let _ = sleeper.wait();
         let _listener = bind_task.await.unwrap();
         let _ = fs::remove_dir_all(&tmp);
+        assert!(timeout.unwrap_err().contains("socket exists: false"));
         assert!(res.is_ok(), "expected control socket ready, got {res:?}");
     }
 
