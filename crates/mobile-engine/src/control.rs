@@ -366,7 +366,11 @@ impl<'a> Control<'a> {
         }) {
             return Err(format!("Android rejected launch of {pkg}"));
         }
-        tokio::time::timeout(Duration::from_secs(45), async {
+        self.wait_for_foreground(pkg, Duration::from_secs(45)).await
+    }
+
+    pub async fn wait_for_foreground(&self, pkg: &str, budget: Duration) -> Result<(), String> {
+        tokio::time::timeout(budget, async {
             let mut focused = false;
             loop {
                 let current = self.is_foreground(pkg).await?;

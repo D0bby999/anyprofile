@@ -275,14 +275,12 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
                 return Err(format!("Settings launch failed on {id}"));
             }
             let control = mobile_engine::control::Control::new(&adb);
-            let focused = tokio::time::timeout(
-                budget.saturating_sub(tick.elapsed()),
-                control.is_foreground("com.android.settings"),
-            )
-            .await
-            .map_err(|_| format!("Settings focus timed out on {id}"))??;
+            control
+                .wait_for_foreground("com.android.settings", budget.saturating_sub(tick.elapsed()))
+                .await
+                .map_err(|err| format!("Settings focus on {id}: {err}"))?;
             let elapsed = tick.elapsed();
-            if !focused || elapsed > budget {
+            if elapsed > budget {
                 return Err(format!("Settings not in foreground within 30s on {id}"));
             }
             Ok(elapsed.as_millis())
