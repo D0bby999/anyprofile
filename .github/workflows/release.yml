@@ -34,6 +34,8 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Test notarization and installer selection
+        run: python3 -m unittest discover -s scripts -p test_release.py
       - id: v
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -147,10 +149,10 @@ jobs:
       - name: Notarize and staple the app
         if: env.MACOS_SIGN_ID != '' && env.APPLE_API_KEY != ''
         run: |
+          trap 'rm -f "$RUNNER_TEMP/api-key.p8"' EXIT
           printf '%s' "$APPLE_API_KEY" | base64 --decode > "$RUNNER_TEMP/api-key.p8"
-          xcrun notarytool submit AnyProfile-macos-arm64.zip --key "$RUNNER_TEMP/api-key.p8" \
-            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --timeout 30m
-          rm "$RUNNER_TEMP/api-key.p8"
+          python3 scripts/notarize.py AnyProfile-macos-arm64.zip --key "$RUNNER_TEMP/api-key.p8" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
           xcrun stapler staple build/bin/AnyProfile.app
           xcrun stapler validate build/bin/AnyProfile.app
           spctl -a -vv -t exec build/bin/AnyProfile.app
@@ -161,10 +163,10 @@ jobs:
       - name: Notarize the disk image
         if: env.MACOS_SIGN_ID != '' && env.APPLE_API_KEY != ''
         run: |
+          trap 'rm -f "$RUNNER_TEMP/api-key.p8"' EXIT
           printf '%s' "$APPLE_API_KEY" | base64 --decode > "$RUNNER_TEMP/api-key.p8"
-          xcrun notarytool submit AnyProfile-macos-arm64.dmg --key "$RUNNER_TEMP/api-key.p8" \
-            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER" --wait --timeout 30m
-          rm "$RUNNER_TEMP/api-key.p8"
+          python3 scripts/notarize.py AnyProfile-macos-arm64.dmg --key "$RUNNER_TEMP/api-key.p8" \
+            --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER"
           xcrun stapler staple AnyProfile-macos-arm64.dmg
           spctl -a -vv -t open --context context:primary-signature AnyProfile-macos-arm64.dmg
       - uses: actions/upload-artifact@v4
@@ -263,8 +265,15 @@ jobs:
             (cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --config tauri.windows.conf.json)
           fi
           # Verify Tauri NSIS script actually bundles both Windows sidecars.
-          nsis_nsi=$(ls "$root_dir/x86_64-pc-windows-msvc/release/nsis/x64/installer.nsi" 2>/dev/null || find "$root_dir/x86_64-pc-windows-msvc/release/nsis" -name 'installer.nsi' | head -n 1)
-          test -n "$nsis_nsi" && grep -q 'fury-config.exe' "$nsis_nsi" && grep -q 'anyprofile-view.exe' "$nsis_nsi" || { echo "NSIS bundle missing Windows sidecars" >&2; exit 1; }
+          release="$root_dir/x86_64-pc-windows-msvc/release"
+          nsis_nsi="$release/nsis/x64/installer.nsi"
+          if [ ! -f "$nsis_nsi" ]; then
+            nsis_nsi=$(find "$release/nsis" -name installer.nsi -print -quit)
+          fi
+          if ! grep -Fq 'fury-config.exe' "$nsis_nsi" || ! grep -Fq 'anyprofile-view.exe' "$nsis_nsi"; then
+            echo "NSIS bundle missing Windows sidecars" >&2
+            exit 1
+          fi
           mkdir -p build/bin
           if [ -f "$root_dir/x86_64-pc-windows-msvc/release/AnyProfile.exe" ]; then
             cp "$root_dir/x86_64-pc-windows-msvc/release/AnyProfile.exe" build/bin/AnyProfile.exe
@@ -273,9 +282,7 @@ jobs:
           fi
           cp apps/desktop/src-tauri/resources/fury-config.exe build/bin/
           cp apps/desktop/src-tauri/resources/anyprofile-view.exe build/bin/
-          installer=$(ls "$root_dir/x86_64-pc-windows-msvc/release/bundle/nsis/"*-setup.exe | head -n 1)
-          test -n "$installer" || { echo "NSIS installer not found" >&2; exit 1; }
-          cp "$installer" build/bin/AnyProfile-amd64-installer.exe
+          bash scripts/stage-nsis.sh "$release"
       - name: Clean up Windows signing credentials
         if: always()
         run: rm -f "$RUNNER_TEMP/win-cert.pfx" "$RUNNER_TEMP/sign.json"
