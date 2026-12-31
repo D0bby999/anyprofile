@@ -34,6 +34,28 @@ class NotaryTest(unittest.TestCase):
             notarize.submit(Path('unique.zip'), [])
         self.assertEqual(sum(c.args[0][2] == 'submit' for c in run.call_args_list), 1)
 
+    def test_ambiguous_receipt_stops_before_polling(self, run, sleep):
+        run.side_effect = [TIMEOUT, reply(history=[{'name': 'same.zip', 'id': ID},
+                                                   {'name': 'same.zip', 'id': 'other'}])]
+        with self.assertRaises(SystemExit):
+            notarize.submit(Path('same.zip'), [])
+        self.assertEqual([c.args[0][2] for c in run.call_args_list], ['submit', 'history'])
+
+    def test_unique_upload_keeps_original_even_on_failure(self, run, sleep):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp) / 'app.dmg'
+            artifact.write_bytes(b'signed')
+            run.side_effect = [reply(id=ID), reply(id=ID, status='Accepted'), TIMEOUT,
+                               reply(history=[]), reply(history=[]), reply(history=[])]
+            notarize.main(artifact, [])
+            with self.assertRaises(SystemExit):
+                notarize.main(artifact, [])
+            uploads = [Path(c.args[0][3]) for c in run.call_args_list if c.args[0][2] == 'submit']
+            self.assertEqual(len(set(uploads)), 2)
+            self.assertTrue(all(p != artifact and p.suffix == '.dmg' for p in uploads))
+            self.assertEqual(list(artifact.parent.iterdir()), [artifact])
+            self.assertEqual(artifact.read_bytes(), b'signed')
+
     def test_fail_closed(self, run, sleep):
         for result in [reply(id=ID, status='Invalid'), reply(status='Accepted'),
                        reply(id='different', status='Accepted'), subprocess.CompletedProcess([], 1, '', 'HTTP 401')]:
