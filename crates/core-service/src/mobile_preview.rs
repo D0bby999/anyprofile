@@ -100,6 +100,45 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "manual CPU benchmark, synthetic image only"]
+    fn benchmark_studio_thumbnail() {
+        let image = image::RgbImage::from_fn(780, 1688, |x, y| {
+            image::Rgb([(x / 3) as u8, (y / 7) as u8, ((x ^ y) / 4) as u8])
+        });
+        let mut data = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut data, ImageFormat::Png).unwrap();
+        let png = data.into_inner();
+        let (hash, url) = thumbnail(&png, "").unwrap();
+        let jpeg = STANDARD
+            .decode(url.strip_prefix("data:image/jpeg;base64,").unwrap())
+            .unwrap();
+        let frame = image::load_from_memory(&jpeg).unwrap();
+        assert_eq!(frame.height(), 448);
+        assert!(frame.width() <= 320);
+        for (mode, previous, expected) in [("new", "", url.as_str()), ("repeat", hash.as_str(), "")]
+        {
+            assert_eq!(thumbnail(&png, previous).unwrap().1, expected);
+            let mut samples = [0; 11];
+            for elapsed in &mut samples {
+                let start = std::time::Instant::now();
+                let result = thumbnail(&png, previous).unwrap();
+                *elapsed = start.elapsed().as_micros();
+                assert_eq!(result.0, hash);
+                assert_eq!(result.1, expected);
+            }
+            samples.sort_unstable();
+            println!(
+                "studio {mode} png={} url={} n=11 us min={} median={} max={}",
+                png.len(),
+                expected.len(),
+                samples[0],
+                samples[5],
+                samples[10]
+            );
+        }
+    }
+
+    #[test]
     fn raw_thumbnail_scales_and_skips_unchanged_frames() {
         let frame = RgbFrame {
             width: 640,
