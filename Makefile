@@ -14,7 +14,8 @@ ANYPROFILE_VIEW := build/anyprofile-view
 SIGN_ID         ?= $(shell security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1 | grep . || (security find-identity -v -p codesigning 2>/dev/null | grep -q '"AnyProfile Dev"' && echo 'AnyProfile Dev' || echo -))
 SIGN_FLAGS      ?=
 
-.PHONY: dev build build-windows frontend fury-config anyprofile-view prop-seal cli dmg test lint smoke qa
+MAC_BIN         := build/bin
+.PHONY: dev build build-windows frontend fury-config anyprofile-view prop-seal cli dmg test lint smoke qa local-build local-smoke local-qa
 
 frontend:
 	npm --prefix frontend run typecheck && npm --prefix frontend run build
@@ -36,7 +37,7 @@ prop-seal:
 	gzip -9 -n -c $(CARGO_TARGET)/x86_64-unknown-linux-musl/release/ap-prop-seal > crates/mobile-engine/embed/ap-prop-seal-amd64.gz
 
 cli:
-	cargo build --release --target $(ARCH) -p anyprofile-cli
+	cargo build --locked --release --target $(ARCH) -p anyprofile-cli
 	@mkdir -p build
 	cp $(CARGO_TARGET)/$(ARCH)/release/anyprofile-cli build/anyprofile-cli
 	@bad=$$(otool -L build/anyprofile-cli | tail -n +2 | awk '{print $$1}' | grep -vE '^(/System/Library/|/usr/lib/|@executable_path/|@loader_path/)' || true); \
@@ -63,10 +64,31 @@ build: frontend fury-config anyprofile-view
 	codesign --force $(SIGN_FLAGS) --entitlements tools/anyprofile-view/entitlements.plist --sign "$(SIGN_ID)" "$(APP)/Contents/Resources/anyprofile-view"
 	codesign --force $(SIGN_FLAGS) --entitlements build/darwin/entitlements.plist --sign "$(SIGN_ID)" "$(APP)"
 	codesign --verify --deep --strict "$(APP)"
-	@mkdir -p build/bin
-	rm -rf build/bin/$(APP_NAME).app
-	ditto "$(APP)" build/bin/$(APP_NAME).app
-	codesign --verify --deep --strict build/bin/$(APP_NAME).app
+	@mkdir -p "$(MAC_BIN)"
+	rm -rf "$(MAC_BIN)/$(APP_NAME).app"
+	ditto "$(APP)" "$(MAC_BIN)/$(APP_NAME).app"
+	codesign --verify --deep --strict "$(MAC_BIN)/$(APP_NAME).app"
+
+local-build:
+	@test "$$(uname -s)" = Darwin || { echo 'Use make build-windows on Windows'; exit 1; }
+	$(MAKE) build cli MAC_BIN=build/bin/local-qa SIGN_ID=- SIGN_FLAGS=
+	@set -eu; cd build/bin/local-qa; tmp=$$(mktemp -d ./pack.XXXXXX); trap 'rm -rf "$$tmp"' EXIT; \
+	ditto -c -k --norsrc --noextattr --keepParent AnyProfile.app "$$tmp/AnyProfile-local.zip"; \
+	unzip -tq "$$tmp/AnyProfile-local.zip"; mv "$$tmp/AnyProfile-local.zip" .; \
+	shasum -a 256 AnyProfile-local.zip
+
+local-smoke:
+	@set -eu; app=build/bin/local-qa/AnyProfile.app; \
+	codesign --verify --deep --strict "$$app"; \
+	if ioreg -n Root -d1 | grep -q '"CGSSessionScreenIsLocked"=Yes'; then \
+		echo 'Unlock the Mac and run make local-smoke. GUI smoke did not run.' >&2; exit 1; \
+	fi; \
+	exe=$$(plutil -extract CFBundleExecutable raw "$$app/Contents/Info.plist"); \
+	data=$$(mktemp -d); trap 'rm -rf "$$data"' EXIT; \
+	ANYPROFILE_DATA_DIR="$$data" "$$app/Contents/MacOS/$$exe" --smoke-test --smoke-page mobile
+
+local-qa: local-build
+	$(MAKE) local-smoke
 
 dmg: build
 	scripts/make-dmg.sh "$(APP)" build/bin/AnyProfile-macos-arm64.dmg

@@ -58,3 +58,5 @@ examples/*/.venv
 __pycache__/
 *.pyc
 /target/
+
+build
