@@ -1,5 +1,7 @@
 # Release checklist
 
+**Windows QA on AWS:** Use `--profile cassau-aws` for all AWS CLI commands, including cleanup. Do not use `anyprofile-aws` or the default profile. Check the existing session with `aws sts get-caller-identity --profile cassau-aws` before requesting login. If expired, ask before running `aws login --profile cassau-aws`.
+
 A version tag triggers [publication](../.github/workflows/release.yml). Do not use a tag to test the release. Record the candidate SHA, version, platforms, test results and CI run links before tagging. A new commit requires a fresh run. Failed, skipped, cancelled, pending or unverified checks block release.
 
 1. Integrate the intended session branches, resolve conflicts and verify the version in a clean checkout. Run `git diff --check` and scan the release changes for secrets. Do not include local builds or user data.

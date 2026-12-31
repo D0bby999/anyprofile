@@ -4,6 +4,8 @@
 
 - Before creating or pushing a release tag, publishing binaries or deploying an update, follow [the release checklist](docs/release-checklist.md) on the exact integrated commit. Stop on any failure, skip, missing evidence or pending job. Never reuse results from another commit or bypass checks. Report the blocker instead.
 
+- For Windows QA on AWS, use only `--profile cassau-aws`. Check the existing session first as described in the release checklist.
+
 ## Architecture
 
 - Stack: Rust 2024 Workspace (`crates/storage-core`, `crates/native-bridge`, `crates/browser-engine`, `crates/browser-agent`, `crates/mobile-engine`, `crates/core-service`, `crates/api-server`, `crates/cli`, `crates/prop-seal`, `apps/desktop/src-tauri`) + Tauri v2 + React 19 / Vite 7 (`frontend/`).
