@@ -100,6 +100,7 @@ build-windows: frontend
 	cp "$(FURY_TARGET)/release/fury-config.exe" apps/desktop/src-tauri/resources/fury-config.exe
 	cp "$(VIEW_WIN_TARGET)/release/anyprofile-view-win.exe" apps/desktop/src-tauri/resources/anyprofile-view.exe
 	cd apps/desktop/src-tauri && cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --config tauri.windows.conf.json
+	bash scripts/stage-nsis.sh "$(CARGO_TARGET)/x86_64-pc-windows-msvc/release"
 
 test:
 	cargo test --workspace
