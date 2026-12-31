@@ -348,6 +348,23 @@ pub fn run() -> i32 {
                 *g = Some(handle.clone());
             }
 
+            // Forward mobile realtime events (agent presence, takeover, ghost cursor, evidence) to webview.
+            {
+                let h_rt = handle.clone();
+                let mut rx = svc_setup.realtime.subscribe();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        match rx.recv().await {
+                            Ok(ev) => {
+                                let _ = h_rt.emit("mobile:realtime", ev);
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
+            }
+
             if !smoke_mode {
                 let _ = tray::setup_tray(&handle);
                 spawn_single_instance_listener(&dirs_for_ipc, handle.clone(), Arc::clone(&svc_setup));

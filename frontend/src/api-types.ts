@@ -101,6 +101,7 @@ export namespace macro {
 	export class PlayOptions {
 	    loops: number;
 	    speed: number;
+	    parallelism?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new PlayOptions(source);
@@ -110,7 +111,17 @@ export namespace macro {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.loops = source["loops"];
 	        this.speed = source["speed"];
+	        this.parallelism = source["parallelism"];
 	    }
+	}
+	export interface TargetSelector {
+	    ref?: string;
+	    id?: string;
+	    text?: string;
+	    role?: string;
+	    index?: number;
+	    exact?: boolean;
+	    ifTag?: string;
 	}
 	export class Step {
 	    kind: string;
@@ -121,6 +132,7 @@ export namespace macro {
 	    ry2?: number;
 	    durationMs?: number;
 	    key?: string;
+	    selector?: TargetSelector;
 	
 	    static createFrom(source: any = {}) {
 	        return new Step(source);
@@ -136,6 +148,7 @@ export namespace macro {
 	        this.ry2 = source["ry2"];
 	        this.durationMs = source["durationMs"];
 	        this.key = source["key"];
+	        this.selector = source["selector"];
 	    }
 	}
 	export class Script {
@@ -1961,6 +1974,19 @@ export namespace service {
 	        this.version = source["version"];
 	        this.notes = source["notes"];
 	    }
+	}
+
+	export interface FeedbackInput {
+	    kind: string;
+	    rating: number;
+	    message: string;
+	    email: string;
+	    includeDiagnostics: boolean;
+	    page: string;
+	}
+
+	export interface FeedbackReceipt {
+	    id: string;
 	}
 
 }

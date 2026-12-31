@@ -73,6 +73,7 @@ pub struct ServerState {
     sessions: Mutex<HashMap<String, SessionLease>>,
     traces: Mutex<Vec<Value>>,
     on_handoff: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) mobile_scheduler: mcp::scheduler::MobileScheduler,
 }
 
 fn now_secs() -> i64 {
@@ -267,6 +268,7 @@ impl ApiServer {
             sessions: Mutex::new(HashMap::new()),
             traces: Mutex::new(Vec::new()),
             on_handoff: on_handoff.unwrap_or_else(|| Arc::new(|| {})),
+            mobile_scheduler: mcp::scheduler::MobileScheduler::new(),
         });
 
         let app = Router::new()
@@ -871,17 +873,57 @@ async fn mobile_stream_ws(
     if !st.verify_auth(&headers) {
         return unauthorized();
     }
-    ws.on_upgrade(move |socket| handle_mobile_ws(socket, st, id))
+    let rx = st.svc.realtime.subscribe();
+    ws.on_upgrade(move |socket| handle_mobile_ws(socket, st, headers, id, rx))
 }
 
-async fn handle_mobile_ws(mut socket: WebSocket, st: Arc<ServerState>, device_id: String) {
-    let mut rx = st.svc.realtime.subscribe();
-    while let Ok(ev) = rx.recv().await {
-        if ev.device_id != device_id {
-            continue;
-        }
-        if let Ok(txt) = serde_json::to_string(&ev)
-            && socket.send(WsMessage::Text(txt.into())).await.is_err()
+async fn handle_mobile_ws(
+    mut socket: WebSocket,
+    st: Arc<ServerState>,
+    headers: HeaderMap,
+    device_id: String,
+    mut rx: tokio::sync::broadcast::Receiver<mobile_engine::realtime::RealtimeEvent>,
+) {
+    use tokio::sync::broadcast::error::RecvError;
+    use tokio::time::{Duration, MissedTickBehavior, interval, timeout};
+
+    let mut heartbeat = interval(Duration::from_secs(20));
+    heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    heartbeat.tick().await;
+    let mut awaiting_pong = false;
+    let mut gap = false;
+    loop {
+        let msg = tokio::select! {
+            incoming = socket.recv() => match incoming {
+                Some(Ok(WsMessage::Pong(_))) => { awaiting_pong = false; continue; }
+                Some(Ok(WsMessage::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(_)) => continue,
+            },
+            _ = heartbeat.tick() => {
+                if awaiting_pong { break; }
+                awaiting_pong = true;
+                WsMessage::Ping(Default::default())
+            }
+            event = rx.recv() => match event {
+                Err(RecvError::Closed) => break,
+                Err(RecvError::Lagged(_)) => { gap = true; continue; }
+                Ok(ev) if ev.device_id != device_id => continue,
+                Ok(ev) => {
+                    let txt = if gap {
+                        let mut value = json!(ev);
+                        value["resyncRequired"] = json!(true);
+                        gap = false;
+                        value.to_string()
+                    } else {
+                        let Ok(text) = serde_json::to_string(&ev) else { break };
+                        text
+                    };
+                    WsMessage::Text(txt.into())
+                }
+            },
+        };
+        if !st.verify_auth(&headers)
+            || !matches!(timeout(Duration::from_secs(5), socket.send(msg)).await, Ok(Ok(())))
         {
             break;
         }
@@ -898,6 +940,42 @@ mod tests {
     use tempfile::tempdir;
 
     use crate::{ApiServer, StartBody, is_allowed_local_host, resolve_start_headless};
+
+    #[tokio::test]
+    async fn mobile_stream_survives_lag_and_isolates_devices() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+        let tmp = tempdir().unwrap();
+        let dirs = Dirs::new(tmp.path());
+        dirs.ensure().unwrap();
+        let store = Arc::new(Store::open(dirs.db(), dirs.backups()).unwrap());
+        let svc = CoreService::new(store, Arc::new(MemorySecretStore::new()), dirs, "test", None, None);
+        let srv = ApiServer::start(svc.clone(), 0, "test-only", None).await.unwrap();
+        let mut req = format!("ws://127.0.0.1:{}/v1/mobile/demo/stream", srv.port)
+            .into_client_request().unwrap();
+        req.headers_mut().insert("authorization", "Bearer test-only".parse().unwrap());
+        let tcp = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, srv.port)).await.unwrap();
+        let (mut ws, _) = tokio_tungstenite::client_async(req, tcp).await.unwrap();
+        for _ in 0..600 {
+            svc.realtime.emit("other", "skip", json!({}));
+        }
+        svc.realtime.emit("demo", "first", json!({}));
+        svc.realtime.emit("demo", "next", json!({}));
+        for kind in ["first", "next"] {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(3), ws.next())
+                .await.unwrap().unwrap().unwrap();
+            let event: serde_json::Value = serde_json::from_str(frame.to_text().unwrap()).unwrap();
+            assert_eq!(event["deviceId"], "demo");
+            assert_eq!(event["kind"], kind);
+            assert_eq!(event.get("resyncRequired").is_some(), kind == "first");
+        }
+        srv.state.update_token("rotated-test");
+        svc.realtime.emit("demo", "after-rotation", json!({}));
+        let end = tokio::time::timeout(std::time::Duration::from_secs(3), ws.next()).await.unwrap();
+        assert!(!matches!(end, Some(Ok(frame)) if frame.is_text()));
+        srv.shutdown().await;
+    }
 
     #[tokio::test]
     async fn rest_and_mcp_streamable_http_roundtrip() {
@@ -1005,6 +1083,25 @@ mod tests {
                 .unwrap()
                 .contains("Demo")
         );
+        let streamed = client
+            .post(format!("{base}/mcp"))
+            .bearer_auth("rotated-token")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Mcp-Session-Id", "stream-test")
+            .json(&json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+                "name":"list_profiles","arguments":{},"_meta":{"progressToken":17}
+            }}))
+            .send().await.unwrap();
+        assert_eq!(streamed.headers()["mcp-session-id"], "stream-test");
+        assert_eq!(streamed.headers()["content-type"], "text/event-stream");
+        let events: Vec<serde_json::Value> = streamed.text().await.unwrap().lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(|data| serde_json::from_str(data).unwrap()).collect();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["method"], "notifications/progress");
+        assert_eq!(events[0]["params"]["progressToken"], 17);
+        assert_eq!(events[1]["id"], 4);
+        assert_eq!(events[1]["result"], body["result"]);
         let bad_origin = client
             .get(format!("{base}/v1/profiles"))
             .bearer_auth("rotated-token")
@@ -1048,6 +1145,7 @@ mod tests {
             sessions: std::sync::Mutex::new(std::collections::HashMap::new()),
             traces: std::sync::Mutex::new(Vec::new()),
             on_handoff: Arc::new(|| {}),
+            mobile_scheduler: crate::mcp::scheduler::MobileScheduler::new(),
         };
 
         // Repeated request_human while Call 1 already focused to normal preserves return_to_agent=true.

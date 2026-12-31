@@ -721,6 +721,8 @@ pub struct PlayOptions {
     pub loops: i32,
     #[serde(default)]
     pub speed: f64,
+    #[serde(default)]
+    pub parallelism: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -741,6 +743,18 @@ pub struct MacroStep {
     pub duration_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<mobile_engine::snapshot::TargetSelector>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchInstallItem {
+    pub device_id: String,
+    pub device_name: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -933,6 +947,29 @@ pub struct Persona {
     pub screen: String,
     pub gpu: String,
     pub weight: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackInput {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub rating: u8,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub include_diagnostics: bool,
+    #[serde(default)]
+    pub page: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedbackReceipt {
+    pub id: String,
 }
 
 #[allow(dead_code)]

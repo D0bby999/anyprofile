@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -36,6 +37,8 @@ pub struct Adb {
     pub serial: String,
     boot_probe: Arc<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
     pub(crate) reader: Arc<tokio::sync::Mutex<crate::ui_reader::Reader>>,
+    /// 0 = unprobed, 1 = direct shell v2 enabled, 2 = disabled (use CLI).
+    direct_state: Arc<AtomicU8>,
 }
 
 fn adb_cmd(bin: &Path) -> Command {
@@ -49,6 +52,12 @@ fn adb_cmd(bin: &Path) -> Command {
     cmd
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallOutcome {
+    Installed,
+    Unchanged,
+}
+
 impl Adb {
     pub fn new(bin: impl Into<PathBuf>, serial: impl Into<String>) -> Self {
         Self {
@@ -56,6 +65,7 @@ impl Adb {
             serial: serial.into(),
             boot_probe: Default::default(),
             reader: Default::default(),
+            direct_state: Arc::new(AtomicU8::new(0)),
         }
     }
 
@@ -115,7 +125,63 @@ impl Adb {
         let _ = tokio::time::timeout(Duration::from_secs(5), cmd.status()).await;
     }
 
+    async fn try_direct_port(&self) -> Option<u16> {
+        let port = crate::adb_proto::local_adb_port()?;
+        if !crate::adb_proto::valid_direct_serial(&self.serial) {
+            return None;
+        }
+        // Only enable direct socket for real adb binaries, never fake/mock scripts in unit tests.
+        let bin_name = self
+            .bin
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if bin_name != "adb" && bin_name != "adb.exe" {
+            return None;
+        }
+        // Also skip when serial doesn't look like a local/TCP or emulator device on port 5037.
+        match self.direct_state.load(Ordering::Acquire) {
+            1 => return Some(port),
+            2 => return None,
+            _ => {}
+        }
+        // One read-only probe confirms the local ADB daemon supports shell,v2,raw for this serial.
+        match crate::adb_proto::run_shell_v2(port, &self.serial, "true", Duration::from_secs(2))
+            .await
+        {
+            crate::adb_proto::DirectOutcome::Completed(Ok(_)) => {
+                self.direct_state.store(1, Ordering::Release);
+                Some(port)
+            }
+            _ => {
+                self.direct_state.store(2, Ordering::Release);
+                None
+            }
+        }
+    }
+
     pub async fn shell(&self, cmd: &str, timeout: Duration) -> Result<String, String> {
+        if let Some(port) = self.try_direct_port().await {
+            let start = tokio::time::Instant::now();
+            match crate::adb_proto::run_shell_v2(port, &self.serial, cmd, timeout).await {
+                crate::adb_proto::DirectOutcome::Completed(Ok(bytes)) => {
+                    return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                }
+                crate::adb_proto::DirectOutcome::Completed(Err(e)) => {
+                    // Never replay an ambiguous or already-sent command via CLI.
+                    return Err(e);
+                }
+                crate::adb_proto::DirectOutcome::ConnectFailed => {
+                    let rem = timeout.saturating_sub(start.elapsed());
+                    if rem.is_zero() {
+                        return Err("adb shell: timeout".into());
+                    }
+                    let bytes = self.run(&["shell", cmd], rem).await?;
+                    return Ok(String::from_utf8_lossy(&bytes).into_owned());
+                }
+            }
+        }
         let bytes = self.run(&["shell", cmd], timeout).await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -195,6 +261,46 @@ impl Adb {
         res
     }
 
+    pub async fn install_package_dedup(
+        &self,
+        path: &Path,
+        package_hint: Option<&str>,
+    ) -> Result<InstallOutcome, String> {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let pkg = package_hint
+            .filter(|p| valid_android_pkg(p))
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                crate::apk::inspect_file(path)
+                    .ok()
+                    .filter(|info| !info.is_split_bundle && valid_android_pkg(&info.package))
+                    .map(|info| info.package)
+            });
+        // Single-APK SHA-256 skip: avoids redundant push + pm install when identical.
+        if ext == "apk"
+            && let Some(pkg_name) = pkg
+            && let Ok(local_sha) = file_sha256_hex(path)
+        {
+            let check = format!(
+                "p=$(pm path '{pkg_name}' | head -n 1) && test -n \"$p\" && sha256sum \"${{p#package:}}\""
+            );
+            if let Ok(out) = self.shell(&check, Duration::from_secs(6)).await
+                && out
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|h| h.eq_ignore_ascii_case(&local_sha))
+            {
+                return Ok(InstallOutcome::Unchanged);
+            }
+        }
+        self.install_package(path).await?;
+        Ok(InstallOutcome::Installed)
+    }
+
     pub async fn install_aurora(&self, cache_dir: &Path) -> Result<(), String> {
         let apk = fetch_aurora_apk(cache_dir).await?;
         self.install(&apk).await?;
@@ -216,6 +322,25 @@ impl Adb {
 
     pub async fn screencap_png(&self) -> Result<Vec<u8>, String> {
         self.run(&["exec-out", "screencap", "-p"], Duration::from_secs(15))
+            .await
+    }
+
+    pub async fn screencap_raw(&self) -> Result<crate::capture::RgbFrame, String> {
+        let raw = self
+            .run(&["exec-out", "screencap"], Duration::from_secs(15))
+            .await?;
+        crate::capture::parse_raw_screencap(&raw)
+    }
+
+    pub async fn reader_preview(
+        &self,
+        max_width: i32,
+        prev_hash: Option<u64>,
+    ) -> Option<crate::ui_reader::ReaderPreview> {
+        self.reader
+            .lock()
+            .await
+            .try_preview(self, max_width, prev_hash)
             .await
     }
 

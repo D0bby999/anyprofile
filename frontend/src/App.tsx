@@ -20,6 +20,7 @@ import { MobilePage } from './pages/mobile-page'
 import { ApkPage } from './pages/apk-page'
 import { TrashPage } from './pages/trash-page'
 import { ToolsDialog } from './components/tools-dialog'
+import { FeedbackModal } from './components/feedback-modal'
 import { SettingsPage } from './pages/settings-page'
 import { scrollSettingsTo } from './lib/scroll'
 import { WelcomePage } from './pages/welcome-page'
@@ -44,6 +45,7 @@ export default function App() {
   const [palette, setPalette] = useState(false)
   const [sheet, setSheet] = useState(false)
   const [toolsOpen, setToolsOpen] = useState(false)
+  const [feedbackOpen, setFeedbackOpen] = useState(false)
   const [whatsNew, setWhatsNew] = useState<service.WhatsNew | null>(null)
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false)
   const [checkUpdate, setCheckUpdate] = useState(0)
@@ -244,7 +246,7 @@ export default function App() {
         update={update}
         engineReady={engineReady}
         engineLabel={defaultEngine ? (engineReady ? t.engines.ready(engineName, defaultEngine.version) : t.engines.missing(engineName)) : ''}
-        onNavigate={navigate} onNewProfile={createForCurrentTab} onOpenUpdate={() => setUpdateDialogOpen(true)} />
+        onNavigate={navigate} onNewProfile={createForCurrentTab} onOpenUpdate={() => setUpdateDialogOpen(true)} onOpenFeedback={() => setFeedbackOpen(true)} />
       <main className="main">
         <HandoffBanner handoffs={handoffs} onChanged={refreshHandoffs} onError={(e) => toast.error(errorText(e))} />
         {page === 'profiles' && (
@@ -266,6 +268,7 @@ export default function App() {
       </main>
       {toolsOpen && <ToolsDialog onClose={() => setToolsOpen(false)}
         onOpenPro={pro && !pro.active ? () => { setToolsOpen(false); openSettings('settings-pro') } : undefined} />}
+      {feedbackOpen && <FeedbackModal page={page} onClose={() => setFeedbackOpen(false)} />}
       {updateDialogOpen && update?.available && (
         <UpdateDialog mode="available" status={update}
           openProfiles={profiles.rows.filter((r) => r.state === 'running').length}

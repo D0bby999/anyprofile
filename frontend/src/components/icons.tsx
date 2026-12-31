@@ -50,6 +50,7 @@ const paths = {
   volume: 'M11 5L6 9H3v6h3l5 4V5zM15.5 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12',
   volumeX: 'M11 5L6 9H3v6h3l5 4V5zM22 9l-6 6M16 9l6 6',
   apk: 'M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zM8.5 14.5L12 8.5l3.5 6M9.8 12.6h4.4',
+  feedback: 'M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7A2.5 2.5 0 0 1 17.5 16H9l-5 4v-4.5V6.5zM8.5 9h7M8.5 12h4.5',
 }
 
 export type IconName = keyof typeof paths

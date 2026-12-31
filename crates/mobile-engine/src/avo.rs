@@ -1231,6 +1231,18 @@ impl AvoDriver {
         n
     }
 
+    pub fn notify_agent_input(&self, device_id: &str) {
+        #[cfg(target_os = "macos")]
+        {
+            let ipc = self.state.lock().unwrap().procs.get(device_id).and_then(|p| p.ipc.clone());
+            if let Some(ipc) = ipc {
+                ipc.send_json(json!({"cmd": "agent-input"}));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = device_id;
+    }
+
     pub fn set_badge(&self, device_id: &str, badge: ViewBadge) {
         let ipc = {
             let mut st = self.state.lock().unwrap();

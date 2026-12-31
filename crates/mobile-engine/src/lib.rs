@@ -3,14 +3,17 @@
 //! Android VM drivers (AVO, VNet smoltcp, Physical, Legacy connectors), ADB, APK inspection, portal control, and realtime streaming.
 
 pub mod adb;
+mod adb_proto;
 pub mod apk;
 pub mod avo;
 mod boot_gate;
-mod ui_reader;
+pub mod capture;
 pub mod control;
 pub mod drivers;
 pub mod realtime;
+pub mod snapshot;
 pub mod types;
+pub mod ui_reader;
 pub mod vnet;
 
 #[cfg(test)]

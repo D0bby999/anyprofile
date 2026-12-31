@@ -1253,6 +1253,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var fgFPS: Int = 0
     private var bgFPS: Int = 15
     private var hiddenFPS: Int = 1
+    private var renderSuspended = false
+    private var boosts: [String: (fps: Int, expiry: DispatchTime)] = [:]
+    private var boostTimer: DispatchWorkItem?
     private var afkMode: Bool = false
     private var keepRunning: Bool = false
     private var closingForAFK: Bool = false
@@ -1401,6 +1404,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self?.reportWorkArea()
             }
         }
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(recordingChanged(_:)),
+            name: Notification.Name("world.anytools.AnyScreen.capture.v1"),
+            object: "\(getpid()):\(window.windowNumber)", suspensionBehavior: .deliverImmediately
+        )
         client.sendBatch(["resume", "fps \(shouldFocus ? fgFPS : bgFPS)"])
         startFrameReader()
         startAutoRotateMonitor()
@@ -1481,16 +1489,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.addTitlebarAccessoryViewController(acc)
     }
 
-    private func applyEffectiveFPS() {
-        if minimized || isOccluded || isBossHidden {
-            client.send("fps \(hiddenFPS)")
-            return
+    @objc private func recordingChanged(_ note: Notification) {
+        guard let id = note.userInfo?["id"] as? String, UUID(uuidString: id) != nil,
+              let fps = note.userInfo?["fps"] as? Int, fps == 0 || (15...60).contains(fps) else { return }
+        updateBoost(id, fps: fps)
+    }
+
+    private func updateBoost(_ id: String, fps: Int) {
+        let old = boosts.values.map(\.fps).max()
+        boosts[id] = fps == 0 ? nil : (fps, .now() + .seconds(5))
+        refreshBoosts(previous: old)
+    }
+
+    private func refreshBoosts(previous: Int?) {
+        boostTimer?.cancel()
+        let now = DispatchTime.now()
+        boosts = boosts.filter { $0.value.expiry > now }
+        let current = boosts.values.map(\.fps).max()
+        if let expiry = boosts.values.map(\.expiry).min() {
+            let work = DispatchWorkItem { [weak self] in self?.refreshBoosts(previous: current) }
+            boostTimer = work
+            DispatchQueue.main.asyncAfter(deadline: expiry, execute: work)
         }
-        if window?.isKeyWindow == true {
+        if current != previous { applyEffectiveFPS() }
+    }
+
+    private func applyEffectiveFPS() {
+        let boost = boosts.values.map(\.fps).max()
+        let suspended = minimized || isBossHidden || (isOccluded && boost == nil)
+        pendingLock.lock()
+        let waking = renderSuspended && !suspended
+        renderSuspended = suspended
+        pendingLock.unlock()
+        if suspended {
+            client.send("fps \(hiddenFPS)")
+        } else if !isOccluded && window?.isKeyWindow == true {
             client.sendBatch(["resume", "fps \(fgFPS)"])
+        } else if let boost {
+            let target = max(bgFPS, boost)
+            client.sendBatch(["resume", "fps \(fgFPS == 0 ? target : min(fgFPS, target))"])
         } else {
             client.send("fps \(bgFPS)")
         }
+        if waking { scheduleRender(force: true) }
     }
 
     private func syncTintButtons() {
@@ -1557,6 +1598,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 window.orderOut(nil)
             }
             applyEffectiveFPS()
+        case "agent-input":
+            updateBoost("agent", fps: 30)
         case "set-fps":
             if let fg = (obj["fg"] as? NSNumber)?.intValue { fgFPS = max(0, fg) }
             if let bg = (obj["bg"] as? NSNumber)?.intValue { bgFPS = max(1, bg) }
@@ -2056,6 +2099,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        DistributedNotificationCenter.default().removeObserver(self, name: Notification.Name("world.anytools.AnyScreen.capture.v1"), object: nil)
+        boostTimer?.cancel()
         orientTimer?.cancel()
         orientTimer = nil
         minimized = false
@@ -2091,10 +2136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var forceNextFrame = false
 
     private func scheduleRender(force: Bool = false) {
-        if !force && (isOccluded || isBossHidden) {
+        pendingLock.lock()
+        if !force && renderSuspended {
+            pendingLock.unlock()
             return
         }
-        pendingLock.lock()
         if force { forceNextFrame = true }
         if framePending {
             pendingLock.unlock()

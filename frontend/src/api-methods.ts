@@ -13,6 +13,65 @@ import {sync} from './api-types';
 import {fury} from './api-types';
 import {pro} from './api-types';
 
+export interface AgentPresenceInfo {
+  actor: string;
+  tool: string;
+  updatedAtMs: number;
+}
+
+export interface MobilePresenceSnapshot {
+  manualHeld: string[];
+  agents: Record<string, AgentPresenceInfo>;
+}
+
+export interface CompactUiNode {
+  ref: string;
+  role: string;
+  label?: string;
+  id?: string;
+  value?: string;
+  bounds: [number, number, number, number];
+  actionable: boolean;
+  enabled: boolean;
+  checked?: boolean;
+  focused?: boolean;
+  secure?: boolean;
+  clipped?: boolean;
+}
+
+export interface MobileUiSnapshotDoc {
+  tag: string;
+  screenWidth: number;
+  screenHeight: number;
+  nodes: CompactUiNode[];
+}
+
+export interface BatchInstallItem {
+  deviceId: string;
+  deviceName: string;
+  status: 'installed' | 'unchanged' | 'failed' | string;
+  error?: string;
+}
+
+export interface EvidenceItem {
+  deviceId: string;
+  deviceName: string;
+  status: string;
+  errorCode?: string;
+  error?: string;
+  screenshot?: string;
+  logcat?: string;
+  stepsRun: number;
+  elapsedMs: number;
+}
+
+export interface EvidenceRun {
+  id: string;
+  name: string;
+  startedAtMs: number;
+  items: EvidenceItem[];
+}
+
 export interface ApiMethods {
   APIStatus():Promise<main.APIStatus>;
   APKHostConfig():Promise<service.APKHostConfig>;
@@ -53,6 +112,7 @@ export interface ApiMethods {
   CopyAPIToken():Promise<void>;
   CopyAccountPassword(arg1:string,arg2:string):Promise<void>;
   CopyDiagnostics():Promise<void>;
+  SubmitFeedback(arg1:service.FeedbackInput):Promise<service.FeedbackReceipt>;
   CopyMCPSetup(arg1:string):Promise<void>;
   CreateAPKShortcut(arg1:string):Promise<string>;
   CreateFolder(arg1:string,arg2:string):Promise<store.Folder>;
@@ -128,7 +188,13 @@ export interface ApiMethods {
   MobileMetrics(arg1:string):Promise<mobile.Metrics>;
   MobilePlayProtectInfo(arg1:string):Promise<vm.PlayProtectInfo>;
   MobilePreviewFrame(arg1:string):Promise<string>;
+  MobilePresenceState():Promise<MobilePresenceSnapshot>;
   MobileThumbnail(id:string,previous:string):Promise<[string,string]>;
+  SetMobileManualControl(id:string,held:boolean):Promise<MobilePresenceSnapshot>;
+  InspectMobileUI(id:string):Promise<MobileUiSnapshotDoc>;
+  InstallAPKBatch(ids:Array<string>,filePath?:string):Promise<Array<BatchInstallItem>>;
+  ListMobileEvidence():Promise<Array<EvidenceRun>>;
+  AppendMobileMacroStep(target:string,step:Record<string,unknown>):Promise<macro.Script>;
   MobileSyncStatus():Promise<sync.Status>;
   MobileWindowMuted(arg1:string):Promise<boolean>;
   MobileWindowOnTop(arg1:string):Promise<boolean>;

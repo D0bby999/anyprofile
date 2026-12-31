@@ -31,6 +31,7 @@ fn sandbox(root: &std::path::Path) -> Arc<ServerState> {
         sessions: Default::default(),
         traces: Default::default(),
         on_handoff: Arc::new(|| {}),
+        mobile_scheduler: Default::default(),
     })
 }
 
@@ -74,6 +75,87 @@ async fn check_matrix(st: &Arc<ServerState>, ids: &[String]) -> Result<(), Strin
         ids.len()
     );
     Ok(())
+}
+
+#[tokio::test]
+async fn close_apk_account_never_falls_back_to_shared_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = sandbox(tmp.path());
+    let pkg = "com.example.game";
+    st.svc.store.upsert_mobile_apk(&mut storage_core::store::MobileAPK {
+        package: pkg.into(),
+        label: "Game".into(),
+        ..Default::default()
+    }).unwrap();
+    let mut account = MobileDevice {
+        id: uuid::Uuid::new_v4().to_string(),
+        name: "Test account".into(),
+        driver: "avo".into(),
+        platform: "android".into(),
+        apk_package: pkg.into(),
+        ..Default::default()
+    };
+    st.svc.store.create_mobile_device(&mut account).unwrap();
+    for (args, expected) in [
+        (json!({"package":pkg}), "device is required"),
+        (json!({"package":"com.example.other", "device":account.id}), "does not match"),
+        (json!({"package":pkg, "device":account.id}), "APK account is not running"),
+    ] {
+        let err = dispatch_tool(&st, "close_apk_account", &args).await.unwrap_err();
+        assert!(err.contains(expected), "{err}");
+    }
+    let tools = super::tool_definitions();
+    let close = tools.iter().find(|t| t["name"] == "close_apk_account").unwrap();
+    assert!(close["inputSchema"]["required"].as_array().unwrap().contains(&json!("device")));
+    let shared = dispatch_tool(&st, "close_apk", &json!({"package":pkg})).await.unwrap_err();
+    assert!(shared.contains("APK host is not running"));
+}
+
+#[tokio::test]
+#[ignore = "requires ANYPROFILE_AVO_DIR and two disposable VMs"]
+async fn close_apk_account_only_stops_selected_vm() -> Result<(), String> {
+    assert!(std::env::var_os("ANYPROFILE_AVO_DIR").is_some());
+    let tmp = tempfile::tempdir().unwrap();
+    let st = sandbox(tmp.path());
+    let pkg = "com.android.settings";
+    st.svc.store.upsert_mobile_apk(&mut storage_core::store::MobileAPK {
+        package: pkg.into(),
+        label: "Settings".into(),
+        ..Default::default()
+    }).map_err(|e| e.to_string())?;
+    let ids = [uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string()];
+    let result = async {
+        for id in &ids {
+            let mut row = MobileDevice {
+                id: id.clone(), name: format!("QA {id}"), driver: "avo".into(),
+                platform: "android".into(), apk_package: pkg.into(), ram_mb: 2048, cpus: 2,
+                ..Default::default()
+            };
+            st.svc.store.create_mobile_device(&mut row).map_err(|e| e.to_string())?;
+            st.svc.avo.start_with_options(&Device::from(&row), None, StartOptions {
+                headless: true, ..Default::default()
+            }).await?;
+            let adb = st.svc.avo.adb_for(id).ok_or("no adb")?;
+            adb.wait_boot(mobile_engine::adb::BOOT_TIMEOUT).await?;
+            adb.shell("am start -W -a android.settings.SETTINGS", Duration::from_secs(30)).await?;
+            if !mobile_engine::control::Control::new(&adb).is_foreground(pkg).await? {
+                return Err("Settings not focused before close".into());
+            }
+        }
+        dispatch_tool(&st, "close_apk_account", &json!({
+            "device":ids[0], "package":pkg, "stop_host":true
+        })).await?;
+        if st.svc.avo.is_running_or_starting(&ids[0]) {
+            return Err("selected VM still running".into());
+        }
+        let other = st.svc.avo.adb_for(&ids[1]).ok_or("other VM was stopped")?;
+        if !mobile_engine::control::Control::new(&other).is_foreground(pkg).await? {
+            return Err("other app lost focus".into());
+        }
+        Ok(())
+    }.await;
+    st.svc.avo.stop_all().await;
+    result
 }
 
 #[tokio::test]
@@ -156,8 +238,24 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
         }
         println!("QA grid_ms={}", tick.elapsed().as_millis());
         check_matrix(&st, &ids).await?;
+        let args = json!({"device":ids[0],"steps":[{"op":"wait","ms":150},{"op":"wait","ms":10}]});
+        let (chunk, ()) = tokio::join!(biased;
+            dispatch_tool(&st, "vm_execute_chunk", &args),
+            async {
+                svc.realtime.set_manual_control(&ids[0], true);
+                svc.realtime.set_manual_control(&ids[0], false);
+            }
+        );
+        let outcome: Value = serde_json::from_str(chunk?[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(outcome["cancelled"], true);
+        assert_eq!(outcome["executed"], 1);
         let tick = Instant::now();
-        let snap = dispatch_tool(&st, "device_snapshot", &json!({"device":ids[0]})).await?;
+        let snap = dispatch_tool(
+            &st,
+            "device_snapshot",
+            &json!({"device":ids[0], "format":"xml"}),
+        )
+        .await?;
         if !snap[0]["text"]
             .as_str()
             .is_some_and(|xml| xml.contains("<hierarchy"))

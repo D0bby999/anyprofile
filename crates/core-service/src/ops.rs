@@ -17,7 +17,6 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use browser_engine::{cookies, netproxy, snapshot};
 use futures_util::StreamExt;
-use futures_util::future::join_all;
 use mobile_engine::apk;
 use mobile_engine::drivers::SyncJitter;
 use mobile_engine::types::{Device, ViewInputEvent};
@@ -1063,6 +1062,22 @@ impl CoreService {
         pro::portal_url(&self.secrets, &self.install_id()).await
     }
 
+    pub async fn submit_feedback(&self, input: FeedbackInput) -> Result<FeedbackReceipt, String> {
+        let diag = if input.include_diagnostics {
+            Some(self.diagnostics())
+        } else {
+            None
+        };
+        pro::submit_feedback(
+            &self.secrets,
+            &self.install_id(),
+            &self.version,
+            &input,
+            diag.as_deref(),
+        )
+        .await
+    }
+
     pub fn install_id(&self) -> String {
         if let Ok(id) = self.store.get_setting("pro_install_id")
             && !id.is_empty()
@@ -1644,6 +1659,22 @@ impl CoreService {
         }
         self.notify("apk");
         Ok(cur)
+    }
+
+    pub async fn close_apk_account(&self, pkg: &str, id: &str, stop_host: bool) -> Result<(), String> {
+        Self::validate_package_name(pkg)?;
+        let _launch = self.lock_mobile_launch(id).await;
+        let device = self.store.get_mobile_device(id).map_err(|e| e.to_string())?;
+        if device.notes == APK_HOST_NOTES || device.apk_package != pkg {
+            return Err("APK account does not match package".into());
+        }
+        let adb = self.avo.adb_for(id).ok_or("APK account is not running")?;
+        mobile_engine::control::Control::new(&adb).stop_app(pkg).await?;
+        if stop_host {
+            self.stop_mobile_device(id).await?;
+        }
+        self.notify("apk");
+        Ok(())
     }
 
     pub async fn close_apk(&self, pkg: &str, stop_host: bool) -> Result<(), String> {
@@ -2438,6 +2469,7 @@ impl CoreService {
                                     ry2: Some(ev.ry),
                                     duration_ms: Some(dur.clamp(50, 3000)),
                                     key: None,
+                                    selector: None,
                                 });
                             } else {
                                 rec.steps.push(MacroStep {
@@ -2449,6 +2481,7 @@ impl CoreService {
                                     ry2: None,
                                     duration_ms: None,
                                     key: None,
+                                    selector: None,
                                 });
                             }
                         }
@@ -2472,6 +2505,7 @@ impl CoreService {
                         ry2: None,
                         duration_ms: None,
                         key: Some(key_label),
+                        selector: None,
                     });
                 }
                 _ => {}
@@ -2520,12 +2554,133 @@ impl CoreService {
             .unwrap_or_default()
     }
 
+    pub fn append_macro_step(
+        &self,
+        macro_id_or_name: &str,
+        step: MacroStep,
+    ) -> Result<MacroScript, String> {
+        let mut list = self.list_mobile_macros();
+        let target = macro_id_or_name.trim();
+        let mut script = if let Some(found) = list
+            .drain(..)
+            .find(|m| m.id == target || (!target.is_empty() && m.name == target))
+        {
+            found
+        } else {
+            MacroScript {
+                id: Self::random_id(),
+                name: if target.is_empty() {
+                    "Inspector Macro".into()
+                } else {
+                    target.to_string()
+                },
+                created_at: chrono::Utc::now().to_rfc3339(),
+                steps: Vec::new(),
+            }
+        };
+        script.steps.push(step);
+        self.save_mobile_macro(&script)?;
+        Ok(script)
+    }
+
+    pub async fn inspect_mobile_ui(
+        &self,
+        device_id: &str,
+    ) -> Result<mobile_engine::snapshot::SnapshotDoc, String> {
+        let adb = self
+            .avo
+            .adb_for(device_id)
+            .ok_or_else(|| format!("device {device_id} not running"))?;
+        let xml = mobile_engine::control::Control::new(&adb)
+            .dump_ui_xml()
+            .await?;
+        Ok(mobile_engine::snapshot::SnapshotDoc::parse_xml(&xml))
+    }
+
+    pub async fn install_apk_batch(
+        &self,
+        device_ids: &[String],
+        apk_path: &Path,
+    ) -> Vec<BatchInstallItem> {
+        use futures_util::StreamExt;
+        let sem = Arc::new(tokio::sync::Semaphore::new(2));
+        let pkg_hint = mobile_engine::apk::inspect_file(apk_path)
+            .ok()
+            .filter(|i| !i.is_split_bundle && !i.package.is_empty())
+            .map(|i| i.package);
+        let items: Vec<(usize, BatchInstallItem)> = futures_util::stream::iter(
+            device_ids.iter().cloned().enumerate(),
+        )
+        .map(|(idx, id)| {
+            let sem = Arc::clone(&sem);
+            let pkg_hint = pkg_hint.clone();
+            let path = apk_path.to_path_buf();
+            async move {
+                let name = self
+                    .store
+                    .get_mobile_device(&id)
+                    .map(|d| d.name)
+                    .unwrap_or_else(|_| id.clone());
+                let Some(adb) = self.avo.adb_for(&id) else {
+                    return (
+                        idx,
+                        BatchInstallItem {
+                            device_id: id,
+                            device_name: name,
+                            status: "failed".into(),
+                            error: "device not running".into(),
+                        },
+                    );
+                };
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return (
+                        idx,
+                        BatchInstallItem {
+                            device_id: id,
+                            device_name: name,
+                            status: "failed".into(),
+                            error: "install queue closed".into(),
+                        },
+                    );
+                };
+                let item = match adb.install_package_dedup(&path, pkg_hint.as_deref()).await {
+                    Ok(mobile_engine::adb::InstallOutcome::Installed) => BatchInstallItem {
+                        device_id: id,
+                        device_name: name,
+                        status: "installed".into(),
+                        error: String::new(),
+                    },
+                    Ok(mobile_engine::adb::InstallOutcome::Unchanged) => BatchInstallItem {
+                        device_id: id,
+                        device_name: name,
+                        status: "unchanged".into(),
+                        error: String::new(),
+                    },
+                    Err(e) => BatchInstallItem {
+                        device_id: id,
+                        device_name: name,
+                        status: "failed".into(),
+                        error: e,
+                    },
+                };
+                (idx, item)
+            }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await;
+        let mut sorted = items;
+        sorted.sort_by_key(|(idx, _)| *idx);
+        sorted.into_iter().map(|(_, item)| item).collect()
+    }
+
     pub async fn run_mobile_macro(
         &self,
         macro_id: &str,
         device_ids: &[String],
         opts: PlayOptions,
-    ) -> Result<(), String> {
+    ) -> Result<mobile_engine::realtime::EvidenceRun, String> {
+        use futures_util::StreamExt;
         let script = self
             .list_mobile_macros()
             .into_iter()
@@ -2537,72 +2692,183 @@ impl CoreService {
         } else {
             1.0
         };
+        let width = if opts.parallelism == 0 {
+            2
+        } else {
+            opts.parallelism.clamp(1, 8)
+        };
         self.macro_cancel.store(false, Ordering::SeqCst);
 
-        let futs: Vec<_> = device_ids
-            .iter()
-            .map(|dev_id| {
-                let dev_id = dev_id.clone();
-                let steps = script.steps.clone();
-                let cancel = Arc::clone(&self.macro_cancel);
-                let avo = Arc::clone(&self.avo);
-                let (base_w, base_h) = self
-                    .store
-                    .get_mobile_device(&dev_id)
-                    .map(|d| (d.screen_w.max(480), d.screen_h.max(854)))
-                    .unwrap_or((780, 1688));
-                let (w, h) = if avo.is_landscape(&dev_id) {
-                    (base_h, base_w)
-                } else {
-                    (base_w, base_h)
-                };
-                async move {
-                    let Some(adb) = avo.adb_for(&dev_id) else {
-                        return;
+        let mut indexed: Vec<(usize, mobile_engine::realtime::EvidenceItem)> =
+            futures_util::stream::iter(device_ids.iter().cloned().enumerate())
+                .map(|(idx, dev_id)| {
+                    let steps = script.steps.clone();
+                    let cancel = Arc::clone(&self.macro_cancel);
+                    let avo = Arc::clone(&self.avo);
+                    let realtime = Arc::clone(&self.realtime);
+                    let dev = self.store.get_mobile_device(&dev_id).ok();
+                    let dev_name = dev
+                        .as_ref()
+                        .map(|d| d.name.clone())
+                        .unwrap_or_else(|| dev_id.clone());
+                    let (base_w, base_h) = dev
+                        .map(|d| (d.screen_w.max(480), d.screen_h.max(854)))
+                        .unwrap_or((780, 1688));
+                    let (w, h) = if avo.is_landscape(&dev_id) {
+                        (base_h, base_w)
+                    } else {
+                        (base_w, base_h)
                     };
-                    let ctl = mobile_engine::control::Control::new(&adb);
-                    for _ in 0..loops {
-                        for step in &steps {
-                            if cancel.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            if step.delay_ms > 0 {
-                                let scaled = ((step.delay_ms as f64) / speed).round() as u64;
-                                if scaled > 0 {
-                                    tokio::time::sleep(Duration::from_millis(scaled)).await;
+                    async move {
+                        let started = std::time::Instant::now();
+                        let Some(adb) = avo.adb_for(&dev_id) else {
+                            return (
+                                idx,
+                                mobile_engine::realtime::EvidenceItem {
+                                    device_id: dev_id,
+                                    device_name: dev_name,
+                                    status: "unavailable".into(),
+                                    error_code: "DEVICE_OFFLINE".into(),
+                                    error: "device not running".into(),
+                                    screenshot: String::new(),
+                                    logcat: String::new(),
+                                    steps_run: 0,
+                                    elapsed_ms: 0,
+                                },
+                            );
+                        };
+                        let ctl = mobile_engine::control::Control::new(&adb);
+                        let mut ran = 0usize;
+                        let mut status = "ok".to_string();
+                        let mut err_code = String::new();
+                        let mut err_msg = String::new();
+                        'outer: for _ in 0..loops {
+                            for step in &steps {
+                                if cancel.load(Ordering::SeqCst) {
+                                    status = "cancelled".into();
+                                    err_code = "CANCELLED".into();
+                                    break 'outer;
                                 }
-                            }
-                            if cancel.load(Ordering::SeqCst) {
-                                return;
-                            }
-                            match step.kind.as_str() {
-                                "tap" => {
-                                    let x = (step.rx.unwrap_or(0.5) * w as f64).round() as i32;
-                                    let y = (step.ry.unwrap_or(0.5) * h as f64).round() as i32;
-                                    let _ = ctl.tap(x, y).await;
+                                if realtime.is_manual_control(&dev_id) {
+                                    status = "blocked".into();
+                                    err_code = "MANUAL_CONTROL".into();
+                                    err_msg = "device is held under human takeover".into();
+                                    break 'outer;
                                 }
-                                "swipe" => {
-                                    let x1 = (step.rx.unwrap_or(0.5) * w as f64).round() as i32;
-                                    let y1 = (step.ry.unwrap_or(0.5) * h as f64).round() as i32;
-                                    let x2 = (step.rx2.unwrap_or(0.5) * w as f64).round() as i32;
-                                    let y2 = (step.ry2.unwrap_or(0.5) * h as f64).round() as i32;
-                                    let dur = step.duration_ms.unwrap_or(300).clamp(50, 10_000) as u32;
-                                    let _ = ctl.swipe(x1, y1, x2, y2, dur).await;
-                                }
-                                "key" => {
-                                    if let Some(ref k) = step.key {
-                                        let _ = ctl.press_key(k).await;
+                                if step.delay_ms > 0 {
+                                    let scaled = ((step.delay_ms as f64) / speed).round() as u64;
+                                    if scaled > 0 {
+                                        tokio::time::sleep(Duration::from_millis(scaled)).await;
                                     }
                                 }
-                                _ => {}
+                                if cancel.load(Ordering::SeqCst) {
+                                    status = "cancelled".into();
+                                    err_code = "CANCELLED".into();
+                                    break 'outer;
+                                }
+                                let step_res: Result<(), String> = match step.kind.as_str() {
+                                    "tap" => {
+                                        if let Some(ref sel) = step.selector {
+                                            match ctl.dump_ui_xml().await {
+                                                Ok(xml) => {
+                                                    let doc = mobile_engine::snapshot::SnapshotDoc::parse_xml(&xml);
+                                                    match doc.resolve(sel, true) {
+                                                        Ok(node) => {
+                                                            let (cx, cy) = node.center();
+                                                            ctl.tap(cx, cy).await
+                                                        }
+                                                        Err(e) => {
+                                                            err_code = e.code().into();
+                                                            Err(e.message())
+                                                        }
+                                                    }
+                                                }
+                                                Err(e) => Err(e),
+                                            }
+                                        } else {
+                                            let x = (step.rx.unwrap_or(0.5) * w as f64).round() as i32;
+                                            let y = (step.ry.unwrap_or(0.5) * h as f64).round() as i32;
+                                            ctl.tap(x, y).await
+                                        }
+                                    }
+                                    "swipe" => {
+                                        let x1 = (step.rx.unwrap_or(0.5) * w as f64).round() as i32;
+                                        let y1 = (step.ry.unwrap_or(0.5) * h as f64).round() as i32;
+                                        let x2 = (step.rx2.unwrap_or(0.5) * w as f64).round() as i32;
+                                        let y2 = (step.ry2.unwrap_or(0.5) * h as f64).round() as i32;
+                                        let dur = step.duration_ms.unwrap_or(300).clamp(50, 10_000) as u32;
+                                        ctl.swipe(x1, y1, x2, y2, dur).await
+                                    }
+                                    "key" => {
+                                        if let Some(ref k) = step.key {
+                                            ctl.press_key(k).await
+                                        } else {
+                                            Ok(())
+                                        }
+                                    }
+                                    _ => Ok(()),
+                                };
+                                if let Err(e) = step_res {
+                                    status = "failed".into();
+                                    if err_code.is_empty() {
+                                        err_code = "EXECUTION_FAILED".into();
+                                    }
+                                    err_msg = e;
+                                    break 'outer;
+                                }
+                                ran += 1;
                             }
                         }
+                        let (screenshot, logcat) = if status == "failed" {
+                            let shot = self
+                                .mobile_thumbnail(&dev_id, String::new())
+                                .await
+                                .map(|(_, s)| s)
+                                .unwrap_or_default();
+                            let log = adb
+                                .shell("logcat -d -t 60", Duration::from_secs(4))
+                                .await
+                                .map(|s| {
+                                    mobile_engine::realtime::truncate_tail_utf8(
+                                        &s,
+                                        mobile_engine::realtime::MAX_LOGCAT_BYTES,
+                                    )
+                                })
+                                .unwrap_or_default();
+                            (shot, log)
+                        } else {
+                            (String::new(), String::new())
+                        };
+                        (
+                            idx,
+                            mobile_engine::realtime::EvidenceItem {
+                                device_id: dev_id,
+                                device_name: dev_name,
+                                status,
+                                error_code: err_code,
+                                error: err_msg,
+                                screenshot,
+                                logcat,
+                                steps_run: ran,
+                                elapsed_ms: started.elapsed().as_millis() as u64,
+                            },
+                        )
                     }
-                }
-            })
-            .collect();
-        join_all(futs).await;
-        Ok(())
+                })
+                .buffer_unordered(width)
+                .collect()
+                .await;
+        indexed.sort_by_key(|(idx, _)| *idx);
+        let items = indexed.into_iter().map(|(_, item)| item).collect();
+        let run = self.realtime.record_evidence_run(
+            mobile_engine::realtime::EvidenceRun {
+                id: String::new(),
+                name: format!("Macro: {}", script.name),
+                started_at_ms: 0,
+                items,
+            },
+        );
+        Ok(run)
     }
 
     pub fn stop_mobile_macro(&self) {

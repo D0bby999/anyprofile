@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use storage_core::secrets::SecretStore;
 
-use crate::dto::{AccountDevice, AccountLicense, DeviceInfo, ProAccountStatus, ProStatus};
+use crate::dto::{
+    AccountDevice, AccountLicense, DeviceInfo, FeedbackInput, FeedbackReceipt, ProAccountStatus,
+    ProStatus,
+};
 
 pub const PRO_DEFAULT_URL: &str = "https://pro.anytools.world";
 pub const PRO_VAULT: &str = "anyprofile-pro";
@@ -1043,6 +1046,62 @@ pub async fn account_activate(
     Ok(read_status(secrets))
 }
 
+pub async fn submit_feedback(
+    secrets: &Arc<dyn SecretStore>,
+    install_id: &str,
+    app_version: &str,
+    input: &FeedbackInput,
+    diagnostics: Option<&str>,
+) -> Result<FeedbackReceipt, String> {
+    let msg = input.message.trim();
+    if msg.chars().count() < 5 {
+        return Err("feedback message must be at least 5 characters".into());
+    }
+    if msg.chars().count() > 4000 {
+        return Err("feedback message exceeds 4000 characters".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut payload = json!({
+        "kind": if input.kind.trim().is_empty() { "other" } else { input.kind.trim() },
+        "rating": input.rating.min(5),
+        "message": msg,
+        "email": input.email.trim(),
+        "install_id": install_id,
+        "app_version": app_version,
+        "platform": host_platform(),
+        "page": input.page.trim(),
+    });
+    if let Some(diag) = diagnostics
+        && !diag.trim().is_empty()
+    {
+        payload["diagnostics"] = Value::String(diag.chars().take(4000).collect());
+    }
+    let url = format!("{}/v1/feedback", pro_base_url());
+    let mut req = client.post(url).json(&payload);
+    let tokens = read_account_tokens(secrets);
+    if !tokens.access_token.is_empty() {
+        req = req.bearer_auth(&tokens.access_token);
+    }
+    let res = req
+        .send()
+        .await
+        .map_err(|e| format!("could not reach feedback server: {e}"))?;
+    let status = res.status();
+    let raw = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(server_error_msg(status, &raw, "feedback failed"));
+    }
+    let body: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let id = body["id"].as_str().unwrap_or_default().trim();
+    if body["ok"] != true || id.is_empty() {
+        return Err("feedback delivery could not be confirmed".into());
+    }
+    Ok(FeedbackReceipt { id: id.to_owned() })
+}
+
 pub fn sign_out_account(secrets: &Arc<dyn SecretStore>) {
     let access = read_account_tokens(secrets).access_token;
     let _ = secrets.delete(PRO_VAULT, PRO_ACCOUNT_ACCESS);
@@ -1284,8 +1343,11 @@ mod tests {
         assert!(!verify_runtime_with_key(&traversal, kp.public_key().as_ref()));
     }
 
+    static TEST_URL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn oauth_pkce_login_refresh_and_account_endpoints_match_server_contract() {
+        let _guard = TEST_URL_LOCK.lock().await;
         use std::sync::Mutex;
         use storage_core::secrets::MemorySecretStore;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1471,5 +1533,98 @@ mod tests {
         assert!(paths.contains(&"POST /v1/auth/refresh".to_string()));
         assert!(paths.contains(&"POST /v1/account/link-license".to_string()));
         assert!(paths.contains(&"POST /v1/account/devices/remove".to_string()));
+    }
+
+    #[tokio::test]
+    async fn submit_feedback_sends_payload_and_respects_diagnostics_opt_in() {
+        use std::sync::Mutex;
+        let _guard = TEST_URL_LOCK.lock().await;
+        let seen = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let seen_srv = seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for request in 0..3 {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 8192];
+                let n = tokio::io::AsyncReadExt::read(&mut stream, &mut buf)
+                    .await
+                    .unwrap_or(0);
+                let raw = String::from_utf8_lossy(&buf[..n]);
+                if let Some((_, body)) = raw.split_once("\r\n\r\n")
+                    && let Ok(v) = serde_json::from_str::<Value>(body)
+                {
+                    seen_srv.lock().unwrap().push(v);
+                }
+                let resp = if request == 2 {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"
+                } else {
+                    "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 23\r\n\r\n{\"id\":\"fb-1\",\"ok\":true}"
+                };
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut stream, resp.as_bytes()).await;
+            }
+        });
+        *TEST_BASE_URL.lock().unwrap() = Some(format!("http://{addr}"));
+        let secrets: Arc<dyn SecretStore> = Arc::new(storage_core::MemorySecretStore::new());
+
+        let r1 = submit_feedback(
+            &secrets,
+            "inst-fb",
+            "2.2.1",
+            &FeedbackInput {
+                kind: "bug".into(),
+                rating: 4,
+                message: "Test feedback message".into(),
+                email: "user@example.com".into(),
+                include_diagnostics: false,
+                page: "settings".into(),
+            },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(r1.id, "fb-1");
+
+        let _ = submit_feedback(
+            &secrets,
+            "inst-fb",
+            "2.2.1",
+            &FeedbackInput {
+                kind: "feature".into(),
+                rating: 5,
+                message: "Include diagnostics test".into(),
+                email: String::new(),
+                include_diagnostics: true,
+                page: "mobile".into(),
+            },
+            Some("AnyProfile 2.2.1\nOS: macOS"),
+        )
+        .await
+        .unwrap();
+
+        let missing_receipt = submit_feedback(
+            &secrets,
+            "inst-fb",
+            "2.2.1",
+            &FeedbackInput {
+                message: "Missing receipt".into(),
+                ..Default::default()
+            },
+            None,
+        )
+        .await;
+        *TEST_BASE_URL.lock().unwrap() = None;
+        server.abort();
+        assert!(missing_receipt.is_err());
+
+        let captured = seen.lock().unwrap();
+        assert_eq!(captured.len(), 3);
+        assert!(captured[0].get("diagnostics").is_none());
+        assert_eq!(
+            captured[1]["diagnostics"].as_str(),
+            Some("AnyProfile 2.2.1\nOS: macOS")
+        );
     }
 }
