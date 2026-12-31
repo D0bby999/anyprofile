@@ -137,6 +137,9 @@ const answers: Record<string, unknown> = {
   Engines: async () => engines,
   Defaults: async () => defaults,
   ProStatus: async () => ({ active: proActive, plan: 'Lifetime', expiresAt: '', seats: 3, devices: [] }),
+  ProAccountStatus: async () => (proActive
+    ? { signedIn: true, email: 'pro-user@example.com', name: 'Preview User', error: '' }
+    : { signedIn: false, email: '', name: '', error: '' }),
   ProDevices: async () => [],
   TakeWhatsNew: async () => (
     params.get('update') === 'whatsnew'
@@ -603,6 +606,73 @@ Highlights:
     usedCookies: !!req.profile,
     usedProxy: !!req.profile,
   }),
+  MobileThumbnail: async (id: string, prev: string) => {
+    const hash = `preview-${id}`
+    if (prev === hash) return [hash, '']
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="440"><rect width="220" height="440" rx="18" fill="#18202c"/><rect x="18" y="34" width="184" height="44" rx="10" fill="#263347"/><text x="110" y="61" fill="#e5edf7" font-family="sans-serif" font-size="14" text-anchor="middle">${id}</text><rect x="28" y="350" width="164" height="42" rx="12" fill="#2563eb"/><text x="110" y="376" fill="#fff" font-family="sans-serif" font-size="13" text-anchor="middle">Continue</text></svg>`
+    return [hash, `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`]
+  },
+  MobilePreviewFrame: async (id: string) => {
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844"><rect width="390" height="844" fill="#18202c"/><rect x="30" y="90" width="330" height="64" rx="12" fill="#263347"/><text x="195" y="130" fill="#e5edf7" font-family="sans-serif" font-size="22" text-anchor="middle">${id}</text><rect x="40" y="660" width="310" height="68" rx="16" fill="#2563eb"/><text x="195" y="702" fill="#fff" font-family="sans-serif" font-size="22" text-anchor="middle">Continue</text></svg>`
+    return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
+  },
+  MobilePresenceState: async () => ({
+    manualHeld: [],
+    agents: { 'm-1': { actor: 'mcp', tool: 'device_tap_and_observe', updatedAtMs: Date.now() } },
+  }),
+  SetMobileManualControl: async (id: string, held: boolean) => {
+    emitEvent('mobile:realtime', { deviceId: id, seq: Date.now(), kind: 'manual_control', payload: { held } })
+    return { manualHeld: held ? [id] : [], agents: {} }
+  },
+  InspectMobileUI: async () => ({
+    tag: 's-demo0001',
+    screenWidth: 780,
+    screenHeight: 1688,
+    nodes: [
+      { ref: 'm1', role: 'text', label: 'Settings', id: 'title', bounds: [60, 180, 660, 128], actionable: false, enabled: true },
+      { ref: 'm2', role: 'button', label: 'Continue', id: 'btn_continue', bounds: [80, 1320, 620, 136], actionable: true, enabled: true },
+    ],
+  }),
+  InstallAPKBatch: async (ids: string[]) => ids.map((id, i) => ({
+    deviceId: id,
+    deviceName: previewMobileDevices.find((d) => d.id === id)?.name ?? id,
+    status: i === 0 ? 'installed' : 'unchanged',
+    error: '',
+  })),
+  ListMobileEvidence: async () => ([
+    {
+      id: 'run-demo-1',
+      name: 'Hive-Mind: Login check',
+      startedAtMs: Date.now() - 35_000,
+      items: [
+        {
+          deviceId: 'm-1',
+          deviceName: 'Pixel Farm #1',
+          status: 'failed',
+          errorCode: 'EXPECTATION_TIMEOUT',
+          error: 'expectation visible timed out after 5000ms',
+          screenshot: '',
+          logcat: '12-30 22:10:01.102 W ActivityTaskManager: Launch timeout has expired',
+          stepsRun: 2,
+          elapsedMs: 5420,
+        },
+        {
+          deviceId: 'm-2',
+          deviceName: 'Pixel Farm #2',
+          status: 'ok',
+          stepsRun: 3,
+          elapsedMs: 1180,
+        },
+      ],
+    },
+  ]),
+  AppendMobileMacroStep: async (name: string, step: Record<string, unknown>) => ({
+    id: 'macro-inspector',
+    name: name || 'Inspector Macro',
+    createdAt: new Date().toISOString(),
+    steps: [step],
+  }),
+  SubmitFeedback: async () => ({ id: 'fb-preview-1' }),
 }
 
 const app = new Proxy(

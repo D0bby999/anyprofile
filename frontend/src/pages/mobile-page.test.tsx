@@ -23,6 +23,26 @@ const api = {
   ScreenshotMobileDevice: vi.fn(() => Promise.resolve('/tmp/shot.jpg')),
   MobilePreviewFrame: vi.fn(() => Promise.resolve('data:image/png;base64,abc')),
   MobileThumbnail: vi.fn(() => Promise.resolve(['hash', 'data:image/jpeg;base64,preview'])),
+  MobilePresenceState: vi.fn(() => Promise.resolve({ manualHeld: [], agents: {} })),
+  SetMobileManualControl: vi.fn(() => Promise.resolve({ manualHeld: ['d1'], agents: {} })),
+  InspectMobileUI: vi.fn(() => Promise.resolve({
+    tag: 's-test1',
+    screenWidth: 780,
+    screenHeight: 1688,
+    nodes: [{ ref: 'm1', role: 'button', label: 'Continue', id: 'btn_ok', bounds: [100, 200, 300, 120], actionable: true, enabled: true }],
+  })),
+  InstallAPKBatch: vi.fn(() => Promise.resolve([{ deviceId: 'd1', deviceName: 'Phone 1', status: 'unchanged', error: '' }])),
+  ListMobileEvidence: vi.fn(() => Promise.resolve([
+    {
+      id: 'run-1',
+      name: 'Matrix check',
+      startedAtMs: 1,
+      items: [
+        { deviceId: 'd1', deviceName: 'Phone 1', status: 'failed', errorCode: 'EXPECTATION_TIMEOUT', error: 'timed out', logcat: 'W TestLog', stepsRun: 1, elapsedMs: 900 },
+      ],
+    },
+  ])),
+  AppendMobileMacroStep: vi.fn(() => Promise.resolve({ id: 'mac-1', name: 'Inspector Macro', createdAt: '', steps: [{}] })),
   TapMobileDevice: vi.fn(() => Promise.resolve()),
   SwipeMobileDevice: vi.fn(() => Promise.resolve()),
   PressMobileKey: vi.fn(() => Promise.resolve()),
@@ -38,6 +58,7 @@ vi.mock('../api', async (orig) => ({
   openExternal: (u: string) => openExternal(u),
   onDataChanged: () => () => {},
   onEngineProgress: () => () => {},
+  onMobileRealtime: () => () => {},
   Api: api,
 }))
 const { MobilePage } = await import('./mobile-page')
@@ -86,6 +107,36 @@ describe('MobilePage', () => {
     fireEvent.click(within(studio).getByRole('button', { name: /Phone 1/ }))
     const img = await screen.findByRole('img', { name: 'Phone 1' })
     expect(img.getAttribute('src')).toBe('data:image/png;base64,abc')
+  })
+
+  it('supports Take over, Group APK Install, Evidence modal, and Visual UI Inspector', async () => {
+    page([device({ state: 'running' })], avail())
+    fireEvent.click(screen.getByRole('button', { name: 'Mobile Studio' }))
+    const studio = await screen.findByRole('dialog', { name: 'Mobile Studio · 1' })
+
+    // Human Take over toggles manual control via RPC
+    fireEvent.click(within(studio).getByRole('button', { name: t.mobile.studioTakeOver }))
+    await waitFor(() => expect(api.SetMobileManualControl).toHaveBeenCalledWith('d1', true))
+
+    // Group APK Install calls InstallAPKBatch and renders unchanged badge
+    fireEvent.click(within(studio).getByRole('button', { name: t.mobile.studioGroupInstall }))
+    const gi = await screen.findByRole('dialog', { name: t.mobile.groupInstallTitle })
+    fireEvent.click(within(gi).getByRole('button', { name: new RegExp(t.mobile.groupInstallPick) }))
+    await waitFor(() => expect(api.InstallAPKBatch).toHaveBeenCalledWith(['d1'], ''))
+    expect(await within(gi).findByText(t.mobile.groupInstallUnchanged)).toBeTruthy()
+    fireEvent.click(within(gi).getAllByRole('button', { name: t.common.close })[0])
+
+    // Evidence modal renders failed runs & logcat
+    fireEvent.click(within(studio).getByRole('button', { name: t.mobile.studioEvidence }))
+    const ev = await screen.findByRole('dialog', { name: t.mobile.evidenceTitle })
+    expect(await within(ev).findByText('W TestLog')).toBeTruthy()
+    fireEvent.click(within(ev).getAllByRole('button', { name: t.common.close })[0])
+
+    // Viewer Visual UI Inspector (key I) loads nodes and adds step to Macro
+    fireEvent.click(within(studio).getByRole('button', { name: /Phone 1/ }))
+    const viewer = await screen.findByRole('dialog', { name: 'Phone 1' })
+    fireEvent.click(within(viewer).getByRole('button', { name: t.mobile.inspectUi }))
+    await waitFor(() => expect(api.InspectMobileUI).toHaveBeenCalledWith('d1'))
   })
 
   it('stops Studio polling on close, including late frames', async () => {

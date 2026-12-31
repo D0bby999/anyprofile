@@ -137,6 +137,17 @@ export function onMobileChanged(fn: (info: MobileInfo) => void): () => void {
   return listenEvent('mobile:changed', fn)
 }
 
+export type MobileRealtimeEvent = {
+  deviceId: string
+  seq: number
+  kind: string
+  payload: Record<string, unknown> | null
+}
+
+export function onMobileRealtime(fn: (ev: MobileRealtimeEvent) => void): () => void {
+  return listenEvent('mobile:realtime', fn)
+}
+
 export function onEngineProgress(fn: (p: EngineProgress) => void): () => void {
   return listenEvent('engine:progress', fn)
 }

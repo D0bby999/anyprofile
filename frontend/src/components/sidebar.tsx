@@ -45,9 +45,10 @@ type Props = {
   onNewProfile: () => void
   onOpenUpdate?: () => void
   onOpenTools?: () => void
+  onOpenFeedback?: () => void
 }
 
-export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCount, mobileCount, apkCount, engineLabel, engineReady, pro, update, onNavigate, onNewProfile, onOpenUpdate, onOpenTools }: Props) {
+export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCount, mobileCount, apkCount, engineLabel, engineReady, pro, update, onNavigate, onNewProfile, onOpenUpdate, onOpenTools, onOpenFeedback }: Props) {
   const [sitesOpen, toggleSites] = useSidebarSection('sites')
   const [allSites, setAllSites] = useState(false)
   const [tagsOpen, toggleTags] = useSidebarSection('tags')
@@ -160,6 +161,7 @@ export function Sidebar({ page, view, counts, tags, sites, siteCounts, proxyCoun
           </button>
         )}
         <BuyProxiesButton className="navitem nodrag" />
+        {onOpenFeedback && item(t.support.sendFeedback, 'feedback', false, onOpenFeedback)}
         {item(t.nav.settings, 'settings', page === 'settings', () => onNavigate('settings'))}
         {engineLabel && (engineReady ? (
           <div className="enginechip"><span className="state ok" />{engineLabel}</div>

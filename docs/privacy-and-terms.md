@@ -51,7 +51,11 @@ There is no AnyProfile account and no AnyProfile server.
   to its own model provider (Anthropic for Claude Code, for example). AnyProfile sends nothing for it; the log
   records which tool ran on which profile or mobile device, never page or screen content or typed text. An agent can upload only the files
   you put in AnyProfile's uploads folder.
-- **Nothing else.** No analytics, no crash reports, no telemetry. Settings → Help → Copy diagnostics only fills
+- **When you explicitly send feedback** (Sidebar → Send feedback, or Settings → Help & Feedback): AnyProfile sends
+  the category, message, optional rating and reply email, app version, OS, current page and a random installation ID
+  to `pro.anytools.world/v1/feedback`. The server stores a hash of the installation ID. When signed in, feedback
+  is linked to your account and license even if you clear the reply email. Diagnostics are included only if you opt in.
+- **Nothing else.** No analytics, no crash reports, no telemetry. Settings → Help & Feedback → Copy diagnostics only fills
   your clipboard; you decide where to paste it.
 
 ### Terms
@@ -114,7 +118,11 @@ Không có tài khoản AnyProfile, không có máy chủ AnyProfile.
   cung cấp mô hình của chính nó (ví dụ Anthropic với Claude Code, OpenAI với Codex). AnyProfile không gửi gì cho việc này; log chỉ ghi
   tool nào chạy trên profile hay máy mobile nào, không bao giờ ghi nội dung trang, màn hình hay chữ đã gõ. Agent chỉ upload được các file
   bạn đặt vào thư mục uploads của AnyProfile.
-- **Ngoài ra không gì cả.** Không thống kê, không báo cáo lỗi tự động. Cài đặt → Trợ giúp → Sao chép thông tin chẩn đoán chỉ
+- **Chỉ khi bạn chủ động gửi góp ý** (Thanh bên → Gửi góp ý, hoặc Cài đặt → Trợ giúp & Góp ý): AnyProfile gửi loại
+  góp ý, nội dung, đánh giá và email trả lời (tuỳ chọn), phiên bản app, hệ điều hành, trang hiện tại và mã cài đặt
+  ngẫu nhiên tới `pro.anytools.world/v1/feedback`. Máy chủ lưu bản băm của mã cài đặt. Khi đăng nhập, góp ý vẫn
+  gắn với tài khoản và giấy phép dù bạn xoá email trả lời. Thông tin chẩn đoán chỉ được gửi khi bạn tích chọn.
+- **Ngoài ra không gì cả.** Không thống kê, không báo cáo lỗi tự động. Cài đặt → Trợ giúp & Góp ý → Sao chép thông tin chẩn đoán chỉ
   chép vào bộ nhớ tạm; bạn tự quyết dán ở đâu.
 
 ### Điều khoản

@@ -4,6 +4,7 @@
 
 pub mod dto;
 pub mod ops;
+pub mod frame_delta;
 mod mobile_preview;
 pub mod pro;
 pub mod service;

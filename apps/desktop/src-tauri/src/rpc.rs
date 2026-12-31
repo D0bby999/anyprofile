@@ -290,6 +290,11 @@ pub async fn rpc(
             app.clipboard().write_text(txt).map_err(|e| e.to_string())?;
             Ok(Value::Null)
         }
+        "SubmitFeedback" => {
+            let input: core_service::dto::FeedbackInput = req_arg(&args, 0)?;
+            let out = svc.submit_feedback(input).await?;
+            Ok(serde_json::to_value(out).unwrap_or(Value::Null))
+        }
         "RevealPath" => {
             let p = str_arg(&args, 0);
             if p.is_empty() {
@@ -1286,6 +1291,7 @@ pub async fn rpc(
         }
         "TapMobileDevice" => {
             let id = str_arg(&args, 0);
+            svc.realtime.touch_manual_control(&id);
             let adb = svc
                 .avo
                 .adb_for(&id)
@@ -1297,6 +1303,7 @@ pub async fn rpc(
         }
         "SwipeMobileDevice" => {
             let id = str_arg(&args, 0);
+            svc.realtime.touch_manual_control(&id);
             let adb = svc
                 .avo
                 .adb_for(&id)
@@ -1315,12 +1322,51 @@ pub async fn rpc(
         }
         "PressMobileKey" => {
             let id = str_arg(&args, 0);
+            svc.realtime.touch_manual_control(&id);
             let adb = svc
                 .avo
                 .adb_for(&id)
                 .ok_or_else(|| format!("device {id} not running"))?;
             Control::new(&adb).press_key(&str_arg(&args, 1)).await?;
             Ok(Value::Null)
+        }
+        "SetMobileManualControl" => {
+            let id = str_arg(&args, 0);
+            let held = bool_arg(&args, 1);
+            svc.realtime.set_manual_control(&id, held);
+            to_val(svc.realtime.presence_snapshot())
+        }
+        "MobilePresenceState" => to_val(svc.realtime.presence_snapshot()),
+        "InspectMobileUI" => to_val(svc.inspect_mobile_ui(&str_arg(&args, 0)).await?),
+        "ListMobileEvidence" => to_val(svc.realtime.list_evidence_runs()),
+        "AppendMobileMacroStep" => {
+            let target = str_arg(&args, 0);
+            let step: MacroStep = req_arg(&args, 1)?;
+            to_val(svc.append_macro_step(&target, step)?)
+        }
+        "InstallAPKBatch" => {
+            let ids: Vec<String> = req_arg(&args, 0)?;
+            let raw_path = str_arg(&args, 1);
+            let picked = if !raw_path.is_empty() {
+                Some(std::path::PathBuf::from(raw_path))
+            } else {
+                let app_c = app.clone();
+                tokio::task::spawn_blocking(move || {
+                    app_c
+                        .dialog()
+                        .file()
+                        .set_title("Select APK / XAPK to Install on Group")
+                        .add_filter("Android Packages", &["apk", "xapk", "apks", "apkm"])
+                        .blocking_pick_file()
+                        .and_then(|p| p.into_path().ok())
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            };
+            let Some(apk_path) = picked else {
+                return to_val(Vec::<BatchInstallItem>::new());
+            };
+            to_val(svc.install_apk_batch(&ids, &apk_path).await)
         }
         "ScreenshotMobileDevice" => to_val(svc.screenshot_mobile_device(&str_arg(&args, 0)).await?),
         "MobileThumbnail" => to_val(svc.mobile_thumbnail(&str_arg(&args, 0), str_arg(&args, 1)).await?),
@@ -1573,8 +1619,7 @@ pub async fn rpc(
             let macro_id = str_arg(&args, 0);
             let device_ids: Vec<String> = req_arg(&args, 1)?;
             let opts: PlayOptions = opt_arg(&args, 2)?;
-            svc.run_mobile_macro(&macro_id, &device_ids, opts).await?;
-            Ok(Value::Null)
+            to_val(svc.run_mobile_macro(&macro_id, &device_ids, opts).await?)
         }
         "StopMobileMacro" => {
             svc.stop_mobile_macro();

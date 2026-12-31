@@ -26,3 +26,4 @@ dirs = { workspace = true }
 getrandom = { workspace = true }
 reqwest = { workspace = true }
 tempfile = { workspace = true }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }

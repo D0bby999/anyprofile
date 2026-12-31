@@ -325,6 +325,24 @@ Upload {{file}} … Stop before clicking Publish and ask the user.
 
 Mẫu miễn phí: `examples/recipes/check-login.md`. Template script Playwright, Puppeteer và Python: `examples/`.
 
+## Theo dõi lệnh dài và sự kiện Android
+
+Trên `POST /mcp`, client nhận tiến độ nếu gửi `Accept: application/json, text/event-stream` và `params._meta.progressToken` (chuỗi hoặc số nguyên riêng cho mỗi lệnh `tools/call` có `id`). Client không yêu cầu tiến độ vẫn nhận JSON. Ví dụ nội dung POST:
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_profiles","arguments":{},"_meta":{"progressToken":"profiles-7"}}}
+```
+
+Đọc `Content-Type` trước khi giải mã. Với SSE, `notifications/progress` báo số giây đã chờ lúc bắt đầu và mỗi 10 giây khi tác vụ chưa xong, không phải phần trăm hoàn thành. Chỉ phản hồi JSON-RPC có `id` tương ứng là kết quả cuối. Mất kết nối không đồng nghĩa hủy lệnh; kiểm tra trạng thái trước khi thử lại thao tác có tác dụng phụ. Cơ chế này giữ giao thức `initialize` hiện có, không triển khai toàn bộ MCP 2026.
+
+WebSocket `/v1/mobile/{id}/stream` là luồng sự kiện, không phải video. Client cần trả Pong cho Ping mỗi 20 giây. Khi bộ đệm chung tràn, sự kiện tiếp theo của máy đã chọn có thể chứa `resyncRequired: true`. Hãy đọc trạng thái mới bằng `device_current_app` hoặc `device_snapshot`; không tự phát lại thao tác. Không suy ra mất dữ liệu từ bước nhảy `seq` vì nhiều máy dùng chung bộ đếm.
+
+### Ảnh Android theo vùng thay đổi
+
+`device_screenshot`, `apk_screenshot`, `apk_account_screenshot` mặc định trả PNG đầy đủ. Nếu client ghép được ảnh, gửi `previousFrame: ""` để lấy ảnh gốc và metadata JSON trong khối `text`. Lần sau, gửi lại giá trị `frame` từ ảnh gần nhất đã ghép thành công của đúng thiết bị. Nếu `unchanged: true`, giữ nguyên ảnh. Nếu không, thay `rows` hàng từ tọa độ `y` bằng PNG đính kèm, rộng bằng `width`. Khi mất ảnh gốc, đổi máy hoặc cần đồng bộ lại, gửi chuỗi rỗng. Bỏ tham số này nếu không hỗ trợ chụp raw. Chế độ này giảm dữ liệu từ MCP tới client, không thay đổi đường truyền video của viewer.
+
+Trên macOS, thao tác agent tạm nâng FPS cửa sổ nền của máy nhận lệnh trong 5 giây. AnyScreen khi quay riêng một cửa sổ viewer gia hạn ưu tiên mỗi 2 giây. Cửa sổ bị che vẫn có thể vẽ, nhưng thu nhỏ hoặc chủ động ẩn vẫn tiết kiệm tài nguyên. Mức FPS là mục tiêu, không phải số khung hình chuyển động được đảm bảo.
+
 ## Agent làm việc thế nào
 
 - AnyProfile đã nối sẵn với mọi trình duyệt nó mở qua một **đường ống riêng**, không qua cổng mạng. Agent đi qua
