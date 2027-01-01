@@ -3,17 +3,17 @@
 [![GitHub Release](https://img.shields.io/github/v/release/D0bby999/anyprofile?style=flat-square&color=blue)](https://github.com/D0bby999/anyprofile/releases)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-green.svg?style=flat-square)](https://github.com/D0bby999/anyprofile/blob/master/LICENSE)
 [![Platform: macOS & Windows](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey?style=flat-square)](#install)
-[![Language: Go & TypeScript](https://img.shields.io/badge/stack-Go%20%7C%20Wails%20%7C%20React-cyan?style=flat-square)](#build)
+[![Language: Rust & TypeScript](https://img.shields.io/badge/stack-Rust%20%7C%20Tauri%20v2%20%7C%20React-cyan?style=flat-square)](#build)
 [![Glama MCP Server](https://glama.ai/mcp/servers/D0bby999/anyprofile/badges/score.svg)](https://glama.ai/mcp/servers/D0bby999/anyprofile)
 
 **AnyProfile** is a free, open-source **antidetect browser and multi-profile manager** for creators, marketers, and e-commerce teams on macOS and Windows. Each profile operates as an isolated browser identity with its own cookies, dedicated proxy relay, and consistent hardware fingerprint, allowing multiple TikTok, YouTube, Facebook, Shopee, or Amazon accounts to run side by side without session mixing or detection bans.
 
-Status: beta. macOS 13+ on Apple Silicon, and Windows 10/11 x64.
+Status: beta. **macOS 13+ on Apple Silicon (M1 or newer; Intel Macs are not supported)**, and **Windows 10/11 x64**.
 
 Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 ([Tiếng Việt](https://anytools.world/vi/anyprofile)).
 
-> **v2.0.0 Latest Release:** AnyProfile Core (Web Antidetect + Local MCP) is **100% Free Forever (AGPL-3.0)**. **AnyProfile Pro** adds ultra-lightweight **Android 12.1 virtual phones & AnyAPK multi-instance** (~1 GiB/VM on Apple Metal GPU; 5 3D game VMs in ~5 GiB RAM on a 16 GiB Mac), **Realtime MCP Engine** (`-75.6%` calls, `-42.3%` latency), and **Hive-Mind 0-Token AI Replay** - **$8/mo** or **$64/yr** in **Settings → Pro**.
+> **v2.2.1 Latest Release (Rust + Tauri v2):** AnyProfile Core (Web Antidetect + Local MCP) is **100% Free Forever (AGPL-3.0)**. **AnyProfile Pro** adds ultra-lightweight **Android 12.1 virtual phones & AnyAPK multi-instance** (~1 GiB/VM on Apple Metal GPU & Windows WHPX, tested up to 10 concurrent VMs on Windows), **Realtime MCP Engine** (`-75.6%` calls, `-42.3%` latency), and **Hive-Mind 0-Token AI Replay** - **$8/mo** or **$64/yr** in **Settings → Pro**.
 >
 > **Launch Offer (1 Month Pro Free):** Use code **`ANYPROFILE2`** at checkout to try your first month of **AnyProfile Pro** 100% free (first 500 claims, valid through Jan 31, 2027).
 
@@ -33,7 +33,7 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 | **Cost** | **100% Free & Open Source (AGPL-3.0)** | $50 to $200+ monthly recurring subscriptions |
 | **Profile Limits** | **Unlimited** local profiles | Tiered limits (e.g. 10, 50, 100 profiles paywalls) |
 | **Data Privacy** | **100% Local SQLite storage** (cookies/secrets encrypted in Keychain) | Profiles, logins, and cookies stored on vendor's cloud |
-| **Performance** | **Native Go + Wails + Chromium** desktop performance | Heavy Electron wrappers or remote cloud browsers |
+| **Performance** | **Native Rust + Tauri v2 + Chromium** desktop performance | Heavy Electron wrappers or remote cloud browsers |
 | **Proxy Security** | **Loopback proxy relay (`127.0.0.1`)** with fail-closed protection | Browser exposes credentials or requires third-party plugins |
 | **AI Automation** | **Realtime MCP Engine + Hive-Mind 0-Token Replay** (Claude, Codex, Gemini) | Paid proprietary RPA bots or slow vision-only scripts |
 | **Mobile Profiles** | **Android 12.1 VMs (~1 GiB/VM, Apple Metal GPU) & WHPX/LDPlayer** with proxy isolation | High per-profile mobile device surcharges |
@@ -75,7 +75,7 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 
 ## Install
 
-**macOS (Apple Silicon, signed & Apple-notarized)** via Homebrew:
+**macOS (Apple Silicon M1+ only; Intel Macs not supported, signed & Apple-notarized)** via Homebrew:
 
 ```sh
 brew install --cask d0bby999/tap/anyprofile
@@ -89,7 +89,11 @@ winget install 9NLSM4CH46LS
 
 Or download directly from [the website](https://anytools.world/en/anyprofile)
 or [Releases](https://github.com/D0bby999/anyprofile/releases/latest): `AnyProfile-macos-arm64.dmg` (open it,
-drag AnyProfile onto Applications) or `AnyProfile-amd64-installer.exe` (direct NSIS installer; if SmartScreen prompts on the direct `.exe`, choose More info -> Run anyway, or install the Microsoft-signed edition from the Microsoft Store above). Windows details: `docs/windows.md`.
+drag AnyProfile onto Applications) or `AnyProfile-amd64-installer.exe`.
+
+### Windows 11 Troubleshooting (SmartScreen & WHPX)
+- **Windows SmartScreen on direct `.exe`:** Because each new release is freshly code-signed, Windows Defender SmartScreen may show "Windows protected your PC" until reputation builds. Click **More info -> Run anyway**, or install the Microsoft-signed package from the [Microsoft Store](https://apps.microsoft.com/detail/9NLSM4CH46LS).
+- **Android VMs require WHPX (Windows Hypervisor Platform):** If Android VMs report that hardware virtualization is unavailable on Windows 11 Home/Pro, enable virtualization in BIOS/UEFI, open **Turn Windows features on or off**, check **Windows Hypervisor Platform**, and reboot (or run in elevated PowerShell: `Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -NoRestart` then reboot). Full Windows details: `docs/windows.md`.
 
 ## Build
 
