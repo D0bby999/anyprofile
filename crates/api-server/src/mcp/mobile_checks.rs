@@ -222,6 +222,13 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
                     .await;
                 return Err(format!("{}: {err}, boot state={status:?}", device.name));
             }
+            // Keep early disposable guests awake while the remaining VMs boot.
+            adb.shell(
+                "settings put system screen_off_timeout 3600000 && input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && cmd statusbar collapse",
+                Duration::from_secs(12),
+            )
+            .await
+            .map_err(|err| format!("Prepare QA display on {}: {err}", device.name))?;
             println!("QA {} boot_ms={}", device.name, start.elapsed().as_millis());
             Ok::<_, String>(start.elapsed().as_millis())
         }))
@@ -230,20 +237,6 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
         println!("QA ready_ms={boots:?}");
         let ids = devices.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
-        // Early boots can idle behind NotificationShade while the last QA device starts.
-        for result in join_all(ids.iter().map(|id| async move {
-            let adb = svc.avo.adb_for(id).ok_or("no adb")?;
-            adb.shell(
-                "input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && cmd statusbar collapse",
-                Duration::from_secs(12),
-            )
-            .await
-            .map_err(|err| format!("Prepare QA display on {id}: {err}"))
-        }))
-        .await
-        {
-            result?;
-        }
         let tick = Instant::now();
         for frame in join_all(ids.iter().map(|id| svc.mobile_thumbnail(id, String::new()))).await {
             if !frame?.1.starts_with("data:image/jpeg;base64,") {
@@ -289,10 +282,13 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
                 return Err(format!("Settings launch failed on {id}"));
             }
             let control = mobile_engine::control::Control::new(&adb);
-            control
+            if let Err(err) = control
                 .wait_for_foreground("com.android.settings", budget.saturating_sub(tick.elapsed()))
                 .await
-                .map_err(|err| format!("Settings focus on {id}: {err}"))?;
+            {
+                let windows = control.current_app().await;
+                return Err(format!("Settings focus on {id}: {err}; windows={windows:?}"));
+            }
             let elapsed = tick.elapsed();
             if elapsed > budget {
                 return Err(format!("Settings not in foreground within 30s on {id}"));
