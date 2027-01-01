@@ -230,6 +230,20 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
         println!("QA ready_ms={boots:?}");
         let ids = devices.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+        // Early boots can idle behind NotificationShade while the last QA device starts.
+        for result in join_all(ids.iter().map(|id| async move {
+            let adb = svc.avo.adb_for(id).ok_or("no adb")?;
+            adb.shell(
+                "input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && cmd statusbar collapse",
+                Duration::from_secs(12),
+            )
+            .await
+            .map_err(|err| format!("Prepare QA display on {id}: {err}"))
+        }))
+        .await
+        {
+            result?;
+        }
         let tick = Instant::now();
         for frame in join_all(ids.iter().map(|id| svc.mobile_thumbnail(id, String::new()))).await {
             if !frame?.1.starts_with("data:image/jpeg;base64,") {
