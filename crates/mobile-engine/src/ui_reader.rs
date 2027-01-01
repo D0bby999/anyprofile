@@ -73,20 +73,20 @@ impl Reader {
         );
         let budget = Duration::from_secs(if cfg!(windows) { 60 } else { 15 });
         let deadline = tokio::time::Instant::now() + budget;
-        for attempt in 0..3 {
+        let mut delay = Duration::from_millis(300);
+        loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             match adb.shell(&cmd, remaining).await {
                 Err(error)
                     if error.contains("null root node returned by UiTestAutomationBridge")
-                        && attempt < 2
-                        && deadline > tokio::time::Instant::now() + Duration::from_secs(1) =>
+                        && deadline > tokio::time::Instant::now() + delay + Duration::from_secs(1) =>
                 {
-                    tokio::time::sleep(Duration::from_millis(300)).await;
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(2));
                 }
                 result => return result,
             }
         }
-        Err("Android UI is not ready".into())
     }
 
     /// Attempts in-guest tap via `MUT3+`. Returns `Ok(true)` if handled by Reader,
@@ -426,13 +426,15 @@ mod tests {
         std::fs::write(
             &bin,
             r#"#!/bin/sh
-if [ ! -f "$0.once" ]; then
-  touch "$0.once"
-  echo 'ERROR: null root node returned by UiTestAutomationBridge' >&2
-  exit 1
-fi
-if [ ! -f "$0.twice" ]; then
-  touch "$0.twice"
+for attempt in 1 2 3; do
+  if [ ! -f "$0.$attempt" ]; then
+    touch "$0.$attempt"
+    echo 'ERROR: null root node returned by UiTestAutomationBridge.' >&2
+    exit 1
+  fi
+done
+if [ ! -f "$0.ready" ]; then
+  touch "$0.ready"
   echo '<hierarchy></hierarchy>'
   exit 0
 fi
