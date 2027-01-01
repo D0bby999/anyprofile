@@ -89,5 +89,6 @@ describe('MediaPage', () => {
     fireEvent.click(btn)
     await waitFor(() => expect(mockInstall).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.getByText('yt-dlp managed')).toBeTruthy())
+    expect(mockStatus).toHaveBeenCalledTimes(1)
   })
 })

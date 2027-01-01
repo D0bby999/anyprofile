@@ -68,10 +68,10 @@ export function MediaPage({ profiles }: { profiles: service.ProfileRow[] }) {
     Api.MediaToolStatus()
       .then((st) => {
         setStatus(st)
-        if (!outDir && st.defaultDir) setOutDir(st.defaultDir)
+        if (st.defaultDir) setOutDir(current => current || st.defaultDir)
       })
       .catch(() => {})
-  }, [outDir])
+  }, [])
 
   useEffect(loadStatus, [loadStatus])
 
