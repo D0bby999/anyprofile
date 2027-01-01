@@ -224,11 +224,11 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
             }
             // Keep early disposable guests awake while the remaining VMs boot.
             adb.shell(
-                "settings put system screen_off_timeout 3600000 && input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && cmd statusbar collapse",
+                "settings put system screen_off_timeout 3600000",
                 Duration::from_secs(12),
             )
             .await
-            .map_err(|err| format!("Prepare QA display on {}: {err}", device.name))?;
+            .map_err(|err| format!("Set QA display timeout on {}: {err}", device.name))?;
             println!("QA {} boot_ms={}", device.name, start.elapsed().as_millis());
             Ok::<_, String>(start.elapsed().as_millis())
         }))
