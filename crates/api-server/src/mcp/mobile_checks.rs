@@ -137,10 +137,14 @@ async fn close_apk_account_only_stops_selected_vm() -> Result<(), String> {
             }).await?;
             let adb = st.svc.avo.adb_for(id).ok_or("no adb")?;
             adb.wait_boot(mobile_engine::adb::BOOT_TIMEOUT).await?;
-            adb.shell("am start -W -a android.settings.SETTINGS", Duration::from_secs(30)).await?;
-            if !mobile_engine::control::Control::new(&adb).is_foreground(pkg).await? {
-                return Err("Settings not focused before close".into());
-            }
+            adb.shell(
+                "input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && am start -W -a android.settings.SETTINGS",
+                Duration::from_secs(30),
+            ).await?;
+            mobile_engine::control::Control::new(&adb)
+                .wait_for_foreground(pkg, Duration::from_secs(30))
+                .await
+                .map_err(|e| format!("Settings not focused before close: {e}"))?;
         }
         dispatch_tool(&st, "close_apk_account", &json!({
             "device":ids[0], "package":pkg, "stop_host":true

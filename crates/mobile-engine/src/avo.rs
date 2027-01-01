@@ -226,6 +226,8 @@ pub fn build_launch_spec(d: &Device, is_a12: bool) -> LaunchSpec {
         set_prop("persist.anyprofile.android_id", &d.android_id);
     }
 
+    // No Bluetooth HCI controller is attached; prevent com.android.bluetooth crash dialogs.
+    set_prop("config.disable_bluetooth", "true");
     // Android 12.1 image is arm64-only (no dex2oat32 binary); force dex2oat64 to eliminate 400+ installd errors.
     if is_a12 {
         set_prop("dalvik.vm.dex2oat64.enabled", "true");
@@ -1755,6 +1757,13 @@ impl AvoDriver {
             let ready = adb_bg.wait_boot(crate::adb::BOOT_TIMEOUT).await.is_ok();
             drop(permit);
             if ready {
+                // No Bluetooth HCI controller is attached; disable com.android.bluetooth and clear its crash dialog if it fired during boot.
+                let _ = adb_bg
+                    .shell(
+                        "settings put global bluetooth_on 0 >/dev/null 2>&1; pm disable-user --user 0 com.android.bluetooth >/dev/null 2>&1; am force-stop com.android.bluetooth >/dev/null 2>&1; dumpsys window displays | grep -q 'Application Error: com.android.bluetooth' && input keyevent KEYCODE_BACK >/dev/null 2>&1 || true",
+                        Duration::from_secs(10),
+                    )
+                    .await;
                 cleanup_stale_install_sessions(&adb_bg).await;
                 let mut script = String::from(
                     "for t in Scheduler AudioFlinger Finsky PhBaseOp AsyncOperation RILJ; do setprop log.tag.$t ERROR; done",
@@ -3335,6 +3344,7 @@ mod tests {
             ..Default::default()
         };
         let spec = build_launch_spec(&dev, true);
+        assert!(spec.properties_text.contains("config.disable_bluetooth=true"));
         assert!(spec.properties_text.contains("dalvik.vm.dex2oat64.enabled=true"));
         assert!(spec.properties_text.contains("pm.dexopt.bg-dexopt=skip"));
         assert!(spec.properties_text.contains("persist.sys.sf.disable_blurs=1"));

@@ -4,6 +4,8 @@
 
 - Before creating or pushing a release tag, publishing binaries or deploying an update, follow [the release checklist](docs/release-checklist.md) on the exact integrated commit. Stop on any failure, skip, missing evidence or pending job. Never reuse results from another commit or bypass checks. Report the blocker instead.
 
+- If cost or availability blocks Windows QA, use an authorized local Windows host or self-hosted runner with WHPX. Record the candidate SHA, VM counts and results. If no suitable host is available, report the missing checks and pause the release. Ask before provisioning paid resources.
+
 - For Windows QA on AWS, use only `--profile cassau-aws`. Check the existing session first as described in the release checklist.
 
 ## Architecture
