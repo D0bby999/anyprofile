@@ -222,13 +222,6 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
                     .await;
                 return Err(format!("{}: {err}, boot state={status:?}", device.name));
             }
-            // Keep early disposable guests awake while the remaining VMs boot.
-            adb.shell(
-                "settings put system screen_off_timeout 3600000",
-                Duration::from_secs(12),
-            )
-            .await
-            .map_err(|err| format!("Set QA display timeout on {}: {err}", device.name))?;
             println!("QA {} boot_ms={}", device.name, start.elapsed().as_millis());
             Ok::<_, String>(start.elapsed().as_millis())
         }))
@@ -276,7 +269,7 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
             let adb = svc.avo.adb_for(id).ok_or("no adb")?;
             let status = adb
                 .shell(
-                    "wm dismiss-keyguard && am start -W -a android.settings.SETTINGS",
+                    "input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard && am start -W -a android.settings.SETTINGS",
                     budget,
                 )
                 .await
