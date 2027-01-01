@@ -275,7 +275,10 @@ async fn anyvmm_mobile_smoke() -> Result<(), String> {
         let launches = join_all(ids.iter().map(|id| async move {
             let adb = svc.avo.adb_for(id).ok_or("no adb")?;
             let status = adb
-                .shell("am start -W -a android.settings.SETTINGS", budget)
+                .shell(
+                    "wm dismiss-keyguard && am start -W -a android.settings.SETTINGS",
+                    budget,
+                )
                 .await
                 .map_err(|err| format!("Settings on {id}: {err}"))?;
             if !status.lines().any(|line| line.trim() == "Status: ok") {
