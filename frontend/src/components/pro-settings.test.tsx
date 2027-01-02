@@ -46,6 +46,7 @@ describe('ProSettings', () => {
     const year = await screen.findByRole('button', { name: t.pro.buyYear })
     fireEvent.click(year)
     await waitFor(() => expect(api.ProBuy).toHaveBeenCalledWith('year'))
+    fireEvent.click(screen.getByRole('button', { name: `${t.pro.priceMonth}${t.pro.priceMonthUnit.replace(/\s+/g, '')}` }))
     fireEvent.click(screen.getByRole('button', { name: t.pro.buyMonth }))
     await waitFor(() => expect(api.ProBuy).toHaveBeenCalledWith('month'))
   })

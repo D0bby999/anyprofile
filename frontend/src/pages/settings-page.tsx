@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { main, service } from '../api'
-import { t, type Language } from '../i18n'
+import { LANGUAGE_LABELS, LANGUAGES, t, type Language } from '../i18n'
 import type { ThemeChoice } from '../lib/theme'
 import { AppearanceSettings } from '../components/appearance-settings'
 import { useSites } from '../hooks/use-sites'
@@ -27,7 +27,7 @@ const groupKeys = ['general', 'pro', 'profiles', 'automation', 'data', 'engines'
 type GroupKey = typeof groupKeys[number]
 
 const groupIcons: Record<GroupKey, IconName> = {
-  general: 'settings', pro: 'spark', profiles: 'profiles', automation: 'play',
+  general: 'settings', pro: 'shield', profiles: 'profiles', automation: 'play',
   data: 'download', engines: 'engine', mobileEngines: 'mobile', about: 'info',
 }
 
@@ -105,9 +105,12 @@ export function SettingsPage({ mobile, engines, engineCounts, defaults, onEngine
               </section>
               <section className="card pad">
                 <h3>{t.settings.languageTitle}</h3>
-                <div className="seg" role="group" aria-label={t.settings.languageTitle}>
-                  <button type="button" aria-pressed={lang === 'en'} onClick={() => onLanguage('en')}>{t.settings.languageEn}</button>
-                  <button type="button" aria-pressed={lang === 'vi'} onClick={() => onLanguage('vi')}>{t.settings.languageVi}</button>
+                <div className="seg seg-wrap" role="group" aria-label={t.settings.languageTitle}>
+                  {LANGUAGES.map((code) => (
+                    <button key={code} type="button" aria-pressed={lang === code} onClick={() => onLanguage(code)}>
+                      {LANGUAGE_LABELS[code]}
+                    </button>
+                  ))}
                 </div>
               </section>
               <section className="card pad">
@@ -116,12 +119,11 @@ export function SettingsPage({ mobile, engines, engineCounts, defaults, onEngine
               </section>
             </>)}
 
-            {group('pro', (
-              <section className="card pad" id="settings-pro">
-                <h3>{t.pro.title}</h3>
+            <section className="setgroup" id="set-pro" aria-label={t.pro.title}>
+              <section className="card pro-sheet" id="settings-pro">
                 <ProSettings />
               </section>
-            ))}
+            </section>
 
             {group('profiles', <>
               <section className="card pad">

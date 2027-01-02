@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Api, api, main, onDataChanged, onMenu, onProEvent, service } from './api'
-import { catalogs, language, setLanguage, t, type Language } from './i18n'
+import { catalogs, isLanguage, language, setLanguage, t, type Language } from './i18n'
 import { applyTheme, readTheme, type ThemeChoice } from './lib/theme'
 import { useProfiles } from './hooks/use-profiles'
 import { useMobile } from './hooks/use-mobile'
@@ -106,7 +106,7 @@ export default function App() {
   const refreshSettings = () => {
     refreshEngines()
     Api.Language().then((l) => {
-      const next = (l === 'vi' || l === 'en') ? (l as Language) : 'en'
+      const next: Language = isLanguage(l) ? l : 'en'
       setLanguage(next)
       setLang(next)
     }).catch(() => {})

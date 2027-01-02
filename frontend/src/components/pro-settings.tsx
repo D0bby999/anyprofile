@@ -1,11 +1,33 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useState } from 'react'
-import { Api, onDataChanged, onProEvent, service } from '../api'
+import { Api, copyText, onDataChanged, onProEvent, service } from '../api'
 import { t } from '../i18n'
 import { errorText, formatDate, formatDateTime } from '../lib/format'
 import { useConfirm } from './confirm'
 import { Icon } from './icons'
 import { useToast } from './toast'
+
+function GoogleMark() {
+  return (
+    <svg className="pro-google-mark" viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
+      <path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z" />
+      <path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.71H.96v2.33A9 9 0 0 0 9 18z" />
+      <path fill="#FBBC05" d="M3.97 10.71A5.41 5.41 0 0 1 3.69 9c0-.59.1-1.17.28-1.71V4.96H.96A9 9 0 0 0 0 9c0 1.45.35 2.82.96 4.04l3.01-2.33z" />
+      <path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58C13.46.89 11.43 0 9 0A9 9 0 0 0 .96 4.96l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z" />
+    </svg>
+  )
+}
+
+function formatPlatform(raw: string): string {
+  const p = (raw || '').toLowerCase()
+  if (p === 'darwin-arm64') return 'macOS ARM64'
+  if (p === 'darwin-amd64' || p === 'darwin-x64') return 'macOS x64'
+  if (p === 'windows-amd64' || p === 'windows-x64' || p === 'win32-x64') return 'Windows x64'
+  if (p === 'windows-arm64') return 'Windows ARM64'
+  if (p === 'linux-amd64' || p === 'linux-x64') return 'Linux x64'
+  if (p === 'linux-arm64') return 'Linux ARM64'
+  return raw || 'Desktop'
+}
 
 function ProNotes({ notes }: { notes: string }) {
   const inline = (text: string) => text.split(/(`[^`]+`)/g).map((part, i) =>
@@ -25,7 +47,9 @@ export function ProSettings() {
   const [account, setAccount] = useState<service.ProAccountStatus | null>(null)
   const [key, setKey] = useState('')
   const [gift, setGift] = useState('')
+  const [cadence, setCadence] = useState<'year' | 'month'>('year')
   const [advanced, setAdvanced] = useState(false)
+  const [copiedKey, setCopiedKey] = useState(false)
   type Device = { install_id: string; name: string; platform: string; last_seen: number; current: boolean }
   const [devices, setDevices] = useState<Device[]>([])
   const [busy, setBusy] = useState('')
@@ -35,7 +59,7 @@ export function ProSettings() {
 
   const load = () => Api.ProStatus().then(setSt).catch((e) => setError(errorText(e)))
   const loadAccount = () => Api.ProAccountStatus().then(setAccount).catch(() => setAccount(null))
-  const loadDevices = () => Api.ProDevices().then((d) => setDevices(d as Device[])).catch(() => setDevices([]))
+  const loadDevices = () => Api.ProDevices().then((d) => setDevices((d as Device[]) ?? [])).catch(() => setDevices([]))
   useEffect(() => { load(); loadAccount() }, [])
   useEffect(() => { if (st?.active) loadDevices() }, [st?.active])
   useEffect(() => onDataChanged(['pro'], load), [])
@@ -74,161 +98,393 @@ export function ProSettings() {
     setAccount(next); setKey(''); toast.success(t.pro.linked)
   })
   const remove = async () => {
-    if (!(await confirm(t.pro.confirmRemove))) return
+    if (!(await confirm({ ...t.pro.confirmRemove, danger: true }))) return
     run('remove', () => Api.ProDeactivate())
   }
+  const copyLicenseKey = () => {
+    if (!st.key) return
+    copyText(st.key).then(() => {
+      setCopiedKey(true)
+      toast.success(t.pro.keyCopied)
+      setTimeout(() => setCopiedKey(false), 1500)
+    }).catch(() => {})
+  }
 
-  const accountBlock = (
-    <div className="pro-block">
-      <div className="pro-block-head">
-        <div>
-          <h4 className="pro-block-title">{t.pro.accountTitle}</h4>
-          <p className="pro-block-sub">{t.pro.accountHint}</p>
+  const accountRow = (title: string, subtitle: string) => (
+    <div className="pro-section">
+      <div className="pro-split-row">
+        <div className="pro-split-copy">
+          <h4 className="pro-sec-title">{title}</h4>
+          <p className="pro-sec-desc">{subtitle}</p>
         </div>
-        {account?.signedIn
-          ? <button type="button" className="btn sm ghost" disabled={busy !== ''} onClick={signOut}>{t.pro.signOut}</button>
-          : <button type="button" className="btn sm primary" disabled={busy !== ''} onClick={signIn}>
-              {busy === 'account' ? t.pro.signingIn : t.pro.signIn}
-            </button>}
+        <div className="pro-split-ctl">
+          {account?.signedIn ? (
+            <button type="button" className="btn sm pro-btn" disabled={busy !== ''} onClick={signOut}>{t.pro.signOut}</button>
+          ) : (
+            <button type="button" className="btn sm pro-btn" disabled={busy !== ''} onClick={signIn}>
+              <GoogleMark />
+              <span>{busy === 'account' ? t.pro.signingIn : t.pro.signIn}</span>
+            </button>
+          )}
+        </div>
       </div>
       {account?.signedIn && (
         <div className="pro-account-line">
           <span className="pro-account-email"><Icon name="check" className="icon sm" />{account.email}</span>
-          {account.license?.status && <span className="chip">{account.license.status}</span>}
-          {account.license && <button type="button" className="btn sm" disabled={busy !== ''}
-            onClick={() => run('account-activate', async () => { setSt(await Api.ProAccountActivate()); toast.success(t.pro.accountActivated) })}>
-            {t.pro.useAccount}
-          </button>}
+          {account.license?.status && <span className="pro-tag">{account.license.status}</span>}
+          {account.license && (
+            <button
+              type="button"
+              className="btn sm pro-btn"
+              disabled={busy !== ''}
+              onClick={() => run('account-activate', async () => { setSt(await Api.ProAccountActivate()); toast.success(t.pro.accountActivated) })}
+            >
+              {t.pro.useAccount}
+            </button>
+          )}
         </div>
       )}
-      {account?.signedIn && !account.license && <p className="pro-note">{t.pro.accountNoEntitlement}</p>}
+      {account?.signedIn && !account.license && <p className="pro-sec-desc">{t.pro.accountNoEntitlement}</p>}
     </div>
   )
 
   const giftForm = (
     <form className="pro-form" onSubmit={(e) => { e.preventDefault(); if (gift.trim()) redeem() }}>
-      <input className="input mono" value={gift} onChange={(e) => setGift(e.target.value)} placeholder="APRO-GIFT-XXXX-XXXX-XXXX-XXXX"
-        aria-label={t.pro.giftLabel} autoComplete="off" spellCheck={false} />
-      <button type="submit" className="btn sm" disabled={busy !== '' || !gift.trim()}>
+      <input
+        className="input mono pro-input"
+        value={gift}
+        onChange={(e) => setGift(e.target.value)}
+        placeholder="APRO-GIFT-XXXX-XXXX-XXXX-XXXX"
+        aria-label={t.pro.giftLabel}
+        autoComplete="off"
+        spellCheck={false}
+      />
+      <button
+        type="submit"
+        className={`btn sm ${gift.trim() ? 'pro-btn-ink' : 'pro-btn-idle'}`}
+        disabled={busy !== '' || !gift.trim()}
+      >
         {busy === 'gift' ? t.pro.redeeming : t.pro.redeem}
       </button>
     </form>
   )
 
-  const advancedBlock = (
-    <div className="pro-advanced">
-      <button type="button" className="btn sm ghost" onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced}>
-        <Icon name={advanced ? 'x' : 'key'} className="icon sm" />{advanced ? t.pro.hideAdvanced : t.pro.haveKey}
+  const disclosureSection = (
+    <div className="pro-section pro-disclosure-sec">
+      <button
+        type="button"
+        className="pro-disclosure-btn"
+        onClick={() => setAdvanced((v) => !v)}
+        aria-expanded={advanced}
+      >
+        <Icon name="chevron" className={`icon sm pro-chev${advanced ? ' is-open' : ''}`} />
+        <span>{advanced ? t.pro.hideAdvanced : t.pro.haveKey}</span>
       </button>
       {advanced && (
-        <div className="pro-block pro-advanced-body">
-          <p className="pro-block-sub">{t.pro.advancedHint}</p>
+        <div className="pro-disclosure-body">
+          <p className="pro-sec-desc">{t.pro.advancedHint}</p>
           <form className="pro-form" onSubmit={(e) => { e.preventDefault(); if (key.trim()) (account?.signedIn ? linkKey() : activate()) }}>
-            <input className="input mono" value={key} onChange={(e) => setKey(e.target.value)} placeholder="APRO-XXXXX-XXXXX-XXXXX-XXXXX"
-              aria-label={t.pro.keyLabel} autoComplete="off" spellCheck={false} />
-            <button type="submit" className="btn sm" disabled={busy !== '' || !key.trim()}>
+            <input
+              className="input mono pro-input"
+              value={key}
+              onChange={(e) => setKey(e.target.value)}
+              placeholder="APRO-XXXXX-XXXXX-XXXXX-XXXXX"
+              aria-label={t.pro.keyLabel}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button
+              type="submit"
+              className={`btn sm ${key.trim() ? 'pro-btn-ink' : 'pro-btn-idle'}`}
+              disabled={busy !== '' || !key.trim()}
+            >
               {busy === 'activate' ? t.pro.activating : account?.signedIn ? t.pro.linkKey : t.pro.activate}
             </button>
           </form>
           {st.active && giftForm}
-          <p className="pro-note">{t.pro.privacy}</p>
+          <p className="pro-sec-desc">{t.pro.privacy}</p>
         </div>
       )}
     </div>
   )
 
   if (!st.active) {
+    const isYear = cadence === 'year'
     return (
-      <div className="pro-stack">
-        {accountBlock}
-        <div className="pro-block">
-          <div className="pro-block-head">
-            <h4 className="pro-block-title">{t.pro.pitch}</h4>
+      <div className="pro-surface">
+        <div className="pro-head">
+          <div className="pro-head-left">
+            <h3 className="pro-h1">{t.pro.title}</h3>
+            <span className="pro-tag">{t.pro.planFreeBadge}</span>
           </div>
-          <ul className="ticks pro-features">{t.pro.items.map((x) => <li key={x}>{x}</li>)}</ul>
-          {st.waiting ? (
-            <div className="banner" role="status">
-              <Icon name="refresh" /><span className="grow">{t.pro.waiting}</span>
-              <button type="button" className="btn sm ghost" onClick={() => run('cancel', () => Api.ProCancelBuy())}>{t.pro.stopWaiting}</button>
-            </div>
-          ) : (
-            <div className="pro-actions">
-              <button type="button" className="btn sm primary" disabled={busy !== ''} onClick={() => run('buy', () => Api.ProBuy('year'))}>{t.pro.buyYear}</button>
-              <button type="button" className="btn sm" disabled={busy !== ''} onClick={() => run('buy', () => Api.ProBuy('month'))}>{t.pro.buyMonth}</button>
-              <button type="button" className="btn sm ghost" disabled={busy !== ''} onClick={() => run('buy-gift', () => Api.ProBuyGift())}>{t.pro.buyGift}</button>
-            </div>
-          )}
-          <p className="pro-note">{t.pro.buyHint}</p>
         </div>
-        <div className="pro-block">
-          <div className="pro-block-head">
+
+        <div className="pro-free-split">
+          <div className="pro-free-pitch">
+            <p className="pro-lead">{t.pro.pitch}</p>
+            <ul className="pro-checks">
+              {t.pro.items.map((item) => (
+                <li key={item}>
+                  <Icon name="check" className="icon sm pro-check-ico" />
+                  <span>{item}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="pro-plan-col">
+            {st.waiting ? (
+              <div className="banner" role="status">
+                <Icon name="refresh" />
+                <span className="grow">{t.pro.waiting}</span>
+                <button type="button" className="btn sm ghost" onClick={() => run('cancel', () => Api.ProCancelBuy())}>{t.pro.stopWaiting}</button>
+              </div>
+            ) : (
+              <>
+                <div className="pro-cadence" role="group" aria-label={t.pro.title}>
+                  <button type="button" aria-pressed={isYear} onClick={() => setCadence('year')}>{`${t.pro.priceYear}${t.pro.priceYearUnit.replace(/\s+/g, '')} · -33%`}</button>
+                  <button type="button" aria-pressed={!isYear} onClick={() => setCadence('month')}>{`${t.pro.priceMonth}${t.pro.priceMonthUnit.replace(/\s+/g, '')}`}</button>
+                </div>
+                <div className="pro-price-hero">
+                  <div className="pro-price-line">
+                    <span className="pro-price-num">{isYear ? t.pro.priceYear : t.pro.priceMonth}</span>
+                    <span className="pro-price-unit">{isYear ? t.pro.priceYearUnit : t.pro.priceMonthUnit}</span>
+                    {isYear && <s className="pro-price-strike">$96</s>}
+                  </div>
+                  <p className="pro-price-sub">{isYear ? t.pro.priceYearSub : t.pro.priceMonthSub}</p>
+                </div>
+                <button
+                  type="button"
+                  className="btn primary pro-cta-full"
+                  disabled={busy !== ''}
+                  onClick={() => run('buy', () => Api.ProBuy(isYear ? 'year' : 'month'))}
+                >
+                  {isYear ? t.pro.buyYear : t.pro.buyMonth}
+                </button>
+                <p className="pro-trust">{t.pro.buyHint}</p>
+                <div className="pro-alt-links">
+                  <button
+                    type="button"
+                    className="pro-link-btn"
+                    disabled={busy !== ''}
+                    onClick={() => run('buy-gift', () => Api.ProBuyGift())}
+                  >
+                    {t.pro.buyGift}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        <div className="pro-section">
+          <div className="pro-compare-head">
+            <h4 className="pro-sec-title">{t.pro.compareTitle}</h4>
+            <span className="pro-compare-col">{t.pro.compareColFree}</span>
+            <span className="pro-compare-col is-right">{t.pro.compareColPro}</span>
+          </div>
+          <div className="pro-compare">
+            {t.pro.compareRows.map(([feat, freeVal, proVal]) => (
+              <div className="pro-compare-row" key={feat}>
+                <span className="pro-compare-feat">{feat}</span>
+                <span className="pro-compare-free">{freeVal}</span>
+                <span className="pro-compare-pro">{proVal}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {accountRow(t.pro.alreadySubscribed, t.pro.alreadySubscribedHint)}
+
+        <div className="pro-section">
+          <div className="pro-sec-head">
             <div>
-              <h4 className="pro-block-title">{t.pro.giftLabel}</h4>
-              <p className="pro-block-sub">{t.pro.giftHint}</p>
+              <h4 className="pro-sec-title">{t.pro.giftLabel}</h4>
+              <p className="pro-sec-desc">{t.pro.giftHint}</p>
             </div>
           </div>
           {giftForm}
         </div>
-        {advancedBlock}
+
+        {disclosureSection}
         {error && <div className="banner danger" role="alert"><Icon name="alert" /><span className="grow">{error}</span></div>}
       </div>
     )
   }
 
   const until = st.paidThrough || st.licenseExpiresAt ? formatDate(st.paidThrough || st.licenseExpiresAt) : ''
-  const chip = st.state === 'active' ? ['ok', t.pro.stateActive(until)]
-    : st.state === 'past_due' ? ['warn', t.pro.statePastDue]
-    : st.state === 'expired' ? ['warn', t.pro.stateExpired(until)]
-    : st.state === 'revoked' ? ['danger', t.pro.stateRevoked]
-    : ['', t.pro.statePending]
+  const kindLabel = st.kind === 'lifetime' ? t.pro.kindLifetime
+    : st.kind === 'gift' ? t.pro.kindGift
+    : st.kind === 'test' ? t.pro.kindTest
+    : ''
+  const needsInstall = st.state === 'active' && !st.version
+  const [statusTone, statusText] = needsInstall
+    ? ['warn', t.pro.stateSetupRequired]
+    : st.state === 'active'
+      ? ['ok', kindLabel ? `${t.pro.stateActive(until)} · ${kindLabel}` : t.pro.stateActive(until)]
+      : st.state === 'past_due' ? ['warn', t.pro.statePastDue]
+      : st.state === 'expired' ? ['warn', t.pro.stateExpired(until)]
+      : st.state === 'revoked' ? ['danger', t.pro.stateRevoked]
+      : ['', t.pro.statePending]
+
+  const maxSeats = 3
+  const usedSeats = Math.min(maxSeats, Math.max(devices.length, 0))
+
   return (
-    <div className="pro-stack">
-      {accountBlock}
-      <div className="pro-block">
-        <div className="pro-block-head">
-          <div>
-            <h4 className="pro-block-title">{t.pro.title}</h4>
-            {st.version ? <p className="pro-block-sub">{t.pro.pack(st.version)}</p> : <p className="pro-block-sub">{t.pro.noPack}</p>}
-          </div>
-          <span className={`chip ${chip[0]}`}><span className="dot" />{chip[1]}</span>
-        </div>
-        {st.offline && st.graceUntil && <div className="banner" role="status"><Icon name="refresh" /><span className="grow">{t.pro.offlineUntil(formatDate(st.graceUntil))}</span></div>}
-        <div className="pro-meta">
-          {st.key && <span className="mono">{st.key}</span>}
-          {st.kind && st.kind !== 'subscription' && <span className="chip">{st.kind === 'lifetime' ? t.pro.kindLifetime : st.kind === 'gift' ? t.pro.kindGift : t.pro.kindTest}</span>}
-          {st.checkedAt && <span className="hint">{t.pro.checkedAt(formatDateTime(st.checkedAt))}</span>}
-        </div>
-        {st.notes && <ProNotes notes={st.notes} />}
-        <div className="pro-actions">
-          <button type="button" className="btn sm" disabled={busy !== ''} onClick={check}>{busy === 'check' ? t.pro.checking : t.pro.check}</button>
-          <button type="button" className="btn sm ghost" disabled={!st.version} onClick={() => run('scripts', () => Api.ProOpenScripts())}>{t.pro.openScripts}</button>
-          {(!st.source || st.source === 'stripe') && (
-            <button type="button" className="btn sm ghost" disabled={busy !== ''} onClick={() => run('portal', () => Api.ProOpenPortal())}>{t.pro.manage}</button>
-          )}
-          <button type="button" className="btn sm ghost" disabled={busy !== ''} onClick={remove}>{t.pro.remove}</button>
-        </div>
-        <p className="pro-note">{st.state === 'expired' ? t.pro.expiredHint : t.pro.activeHint}</p>
+    <div className="pro-surface">
+      <div className="pro-head">
+        <h3 className="pro-h1">{t.pro.title}</h3>
+        <span className={`pro-status ${statusTone}`}>
+          <span className="pro-status-dot" aria-hidden="true" />
+          <span>{statusText}</span>
+        </span>
       </div>
-      <div className="pro-block">
-        <div className="pro-block-head">
-          <div><h4 className="pro-block-title">{t.pro.devices}</h4><p className="pro-block-sub">{t.pro.devicesHint}</p></div>
-          <button type="button" className="btn sm ghost" disabled={busy !== ''} onClick={loadDevices}>{t.pro.refreshDevices}</button>
+
+      {st.offline && st.graceUntil && (
+        <div className="banner" role="status">
+          <Icon name="refresh" />
+          <span className="grow">{t.pro.offlineUntil(formatDate(st.graceUntil))}</span>
         </div>
-        {devices.length === 0 ? <p className="pro-note">{t.pro.noDevices}</p> : (
-          <div className="pro-devices">{devices.map((d) => (
-            <div className="pro-device" key={d.install_id}>
-              <span className="pro-device-main">
-                <span className={d.name ? '' : 'mono'}>{d.name || d.install_id}</span>
-                <span className="chip">{d.current ? t.pro.currentDevice : d.platform}</span>
-              </span>
-              <button type="button" className="btn sm ghost" disabled={busy !== '' || d.current}
-                onClick={() => run('device', async () => { await Api.ProRemoveDevice(d.install_id); loadDevices() })}>{t.pro.removeDevice}</button>
+      )}
+
+      <div className="pro-strip">
+        <div className="pro-strip-main">
+          {st.key && (
+            <div className="pro-key-row">
+              <code className="pro-key-text">{st.key}</code>
+              <button
+                type="button"
+                className="pro-copy-btn"
+                onClick={copyLicenseKey}
+                aria-label={t.pro.copyKey}
+                title={t.pro.copyKey}
+              >
+                <Icon name={copiedKey ? 'check' : 'copy'} className="icon xs" />
+              </button>
             </div>
-          ))}</div>
+          )}
+          <p className="pro-strip-meta">
+            <span>{st.version ? t.pro.pack(st.version) : t.pro.noPack}</span>
+            {st.checkedAt && <span className="pro-meta-sep"> · {t.pro.checkedAt(formatDateTime(st.checkedAt))}</span>}
+          </p>
+          <div className="pro-caps">
+            {t.pro.capabilities.split(' · ').map((cap) => <span key={cap}>{cap}</span>)}
+          </div>
+          {st.notes && <ProNotes notes={st.notes} />}
+        </div>
+
+        <div className="pro-strip-actions">
+          <button
+            type="button"
+            className={`btn sm ${needsInstall ? 'primary' : 'pro-btn'}`}
+            disabled={busy !== ''}
+            onClick={check}
+          >
+            <Icon name={needsInstall ? 'download' : 'refresh'} className="icon xs" />
+            <span>{busy === 'check' ? t.pro.checking : needsInstall ? t.pro.installPack : t.pro.check}</span>
+          </button>
+          {st.version && (
+            <button
+              type="button"
+              className="btn sm pro-btn"
+              disabled={busy !== ''}
+              onClick={() => run('scripts', () => Api.ProOpenScripts())}
+            >
+              <Icon name="folder" className="icon xs" />
+              <span>{t.pro.openScripts}</span>
+            </button>
+          )}
+          {(!st.source || st.source === 'stripe') && (
+            <button
+              type="button"
+              className="btn sm pro-btn"
+              disabled={busy !== ''}
+              onClick={() => run('portal', () => Api.ProOpenPortal())}
+            >
+              {t.pro.manage}
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="pro-section">
+        <div className="pro-sec-head">
+          <div className="pro-sec-head-left">
+            <h4 className="pro-sec-title">{t.pro.devices}</h4>
+            <div className="pro-seats" aria-label={t.pro.seatsUsed(usedSeats, maxSeats)}>
+              <span className="pro-seat-bars" aria-hidden="true">
+                {Array.from({ length: maxSeats }, (_, idx) => (
+                  <span key={idx} className={`pro-seat-bar${idx < usedSeats ? ' is-used' : ''}`} />
+                ))}
+              </span>
+              <span className="pro-seat-label">{t.pro.seatsUsed(usedSeats, maxSeats)}</span>
+            </div>
+          </div>
+          <button type="button" className="pro-ghost-btn" disabled={busy !== ''} onClick={loadDevices}>
+            <Icon name="refresh" className="icon xs" />
+            <span>{t.pro.refreshDevices}</span>
+          </button>
+        </div>
+
+        {devices.length === 0 ? (
+          <p className="pro-empty-ledger">{t.pro.noDevices}</p>
+        ) : (
+          <div className="pro-ledger">
+            {devices.map((d) => {
+              const isWinOrDesktop = /win|linux/i.test(d.platform || '')
+              return (
+                <div className="pro-device-row" key={d.install_id}>
+                  <Icon name={isWinOrDesktop ? 'monitor' : 'laptop'} className="icon sm pro-row-ico" />
+                  <div className="pro-device-name">
+                    <span className={d.name ? '' : 'mono'}>{d.name || d.install_id}</span>
+                    {d.current && <span className="pro-tag">{t.pro.currentDevice}</span>}
+                  </div>
+                  <span className="pro-device-meta">
+                    {formatPlatform(d.platform)}
+                    {d.last_seen > 0 ? ` · ${formatDate(new Date(d.last_seen * 1000).toISOString())}` : ''}
+                  </span>
+                  <div className="pro-device-act">
+                    {!d.current && (
+                      <button
+                        type="button"
+                        className="pro-danger-link"
+                        disabled={busy !== ''}
+                        onClick={() => run('device', async () => { await Api.ProRemoveDevice(d.install_id); loadDevices() })}
+                      >
+                        {t.pro.removeDevice}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
         )}
       </div>
-      {advancedBlock}
-      {(error || st.error) && <div className="banner danger" role="alert"><Icon name="alert" /><span className="grow">{error || errorText(st.error)}</span></div>}
+
+      {accountRow(t.pro.accountTitle, t.pro.accountHint)}
+      {disclosureSection}
+
+      <div className="pro-section pro-danger-row">
+        <div className="pro-split-row">
+          <div className="pro-split-copy">
+            <h4 className="pro-sec-title">{t.pro.deactivateTitle}</h4>
+            <p className="pro-sec-desc">{st.state === 'expired' ? t.pro.expiredHint : t.pro.deactivateHint}</p>
+          </div>
+          <div className="pro-split-ctl">
+            <button type="button" className="btn sm pro-btn-danger" disabled={busy !== ''} onClick={remove}>
+              {t.pro.remove}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {(error || st.error) && (
+        <div className="banner danger" role="alert">
+          <Icon name="alert" />
+          <span className="grow">{error || errorText(st.error)}</span>
+        </div>
+      )}
     </div>
   )
 }

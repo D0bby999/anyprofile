@@ -7,13 +7,25 @@ const wanted = params.get('theme')
 if (wanted === 'light' || wanted === 'dark') localStorage.setItem('anyprofile.theme', wanted)
 if (params.get('pro') === '0') proActive = false
 const wantedTab = params.get('tab')
+const wantedSection = params.get('section')
 if (wantedTab) {
   window.addEventListener('DOMContentLoaded', () => {
     setTimeout(() => {
-      const btn = [...document.querySelectorAll('nav button, .nav button')].find((b) =>
-        (b.textContent || '').toLowerCase().includes(wantedTab.toLowerCase()),
-      ) as HTMLButtonElement | undefined
+      const target = wantedTab.toLowerCase()
+      const btn = [...document.querySelectorAll('aside button, nav button, .nav button')].find((b) => {
+        const txt = (b.textContent || '').toLowerCase()
+        return txt.includes(target) || (target === 'settings' && txt.includes('cài đặt'))
+      }) as HTMLButtonElement | undefined
       btn?.click()
+      if (wantedSection) {
+        setTimeout(() => {
+          const navBtn = [...document.querySelectorAll('.setnav button')].find((b) =>
+            (b.textContent || '').toLowerCase().includes('pro'),
+          ) as HTMLButtonElement | undefined
+          navBtn?.click()
+          document.getElementById(wantedSection)?.scrollIntoView({ behavior: 'instant' as ScrollBehavior, block: 'start' })
+        }, 300)
+      }
     }, 350)
   })
 }
@@ -90,7 +102,7 @@ let previewAPKAccounts: Array<Record<string, unknown>> = [
   },
 ]
 const answers: Record<string, unknown> = {
-  Language: async () => (params.get('lang') === 'vi' ? 'vi' : 'en'),
+  Language: async () => params.get('lang') || 'en',
   Onboarded: async () => true,
   StartupError: async () => '',
   SmokeMode: async () => false,
@@ -136,11 +148,29 @@ const answers: Record<string, unknown> = {
   },
   Engines: async () => engines,
   Defaults: async () => defaults,
-  ProStatus: async () => ({ active: proActive, plan: 'Lifetime', expiresAt: '', seats: 3, devices: [] }),
-  ProAccountStatus: async () => (proActive
-    ? { signedIn: true, email: 'pro-user@example.com', name: 'Preview User', error: '' }
-    : { signedIn: false, email: '', name: '', error: '' }),
-  ProDevices: async () => [],
+  ProStatus: async () => (proActive
+    ? {
+        active: true,
+        key: 'APRO-••••-••••-8WRP',
+        state: 'active',
+        kind: 'lifetime',
+        source: 'admin',
+        paidThrough: '',
+        licenseExpiresAt: '',
+        version: params.get('pack') === '0' ? '' : '2.2.1',
+        notes: '',
+        checkedAt: '2027-01-02T04:40:00Z',
+        error: '',
+        waiting: false,
+      }
+    : { active: false, key: '', state: '', paidThrough: '', version: '', notes: '', checkedAt: '', error: '', waiting: false }),
+  ProAccountStatus: async () => ({ signedIn: false, email: '', name: '', error: '' }),
+  ProDevices: async () => (proActive
+    ? [
+        { install_id: 'dev-mac-1', name: 'MacBook Pro (M3 Max)', platform: 'darwin-arm64', last_seen: Math.floor(Date.now() / 1000) - 60, current: true },
+        { install_id: 'dev-win-2', name: 'Windows Workstation', platform: 'windows-amd64', last_seen: Math.floor(Date.now() / 1000) - 7200, current: false },
+      ]
+    : []),
   TakeWhatsNew: async () => (
     params.get('update') === 'whatsnew'
       ? {

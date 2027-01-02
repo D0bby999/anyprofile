@@ -30,9 +30,17 @@ describe('i18n catalogs', () => {
     expect(t.nav.all).toBe('Web')
   })
 
-  it('switch languages', () => {
+  it('switch languages across all 6 supported locales and fallback to en', () => {
     expect(setLanguage('vi')).toBe('vi')
     expect(t.nav.trash).toBe('Thùng rác')
+    expect(setLanguage('zh')).toBe('zh')
+    expect(t.pro.devices).toBe('已授权设备')
+    expect(setLanguage('ja')).toBe('ja')
+    expect(t.pro.devices).toBe('認証済みデバイス')
+    expect(setLanguage('ko')).toBe('ko')
+    expect(t.pro.devices).toBe('인증된 기기')
+    expect(setLanguage('es')).toBe('es')
+    expect(t.pro.devices).toBe('Equipos autorizados')
     expect(setLanguage('xx')).toBe('en')
     expect(t.nav.trash).toBe('Trash')
   })
