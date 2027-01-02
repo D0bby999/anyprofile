@@ -8,7 +8,7 @@
 
 **AnyProfile** is a free, open-source **antidetect browser and multi-profile manager** for creators, marketers, and e-commerce teams on macOS and Windows. Each profile operates as an isolated browser identity with its own cookies, dedicated proxy relay, and consistent hardware fingerprint, allowing multiple TikTok, YouTube, Facebook, Shopee, or Amazon accounts to run side by side without session mixing or detection bans.
 
-Status: beta. **macOS 13+ on Apple Silicon (M1 or newer; Intel Macs are not supported)**, and **Windows 10/11 x64**.
+Status: v2.2.1 stable release. **macOS 13+ on Apple Silicon (M1 or newer; Intel Macs are not supported)**, and **Windows 10/11 x64**.
 
 Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 ([Tiếng Việt](https://anytools.world/vi/anyprofile)).
@@ -17,14 +17,16 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 >
 > **Launch Offer (1 Month Pro Free):** Use code **`ANYPROFILE2`** at checkout to try your first month of **AnyProfile Pro** 100% free (first 500 claims, valid through Jan 31, 2027).
 
-### What's New in v2.0.0
-- **Ultra-Light Android 12.1 + Apple Metal GPU:** Run 5 3D Lords Mobile VMs simultaneously on a 16 GiB Mac in **~4.85 - 5.57 GiB RAM**, with automatic Apple Mission Control / Exposé window tiling (`[1, 2, 2]`), direct Google Play login (no manual GSF ID), and zero Bluetooth/ANR/lock-screen popups.
-- **Realtime MCP Engine & Hive-Mind (0 Token AI):** Batched `vm_execute_chunk` cuts MCP calls by **75.6%** and total latency by **42.3%** with `<1.1 ms` emergency cancel (`vm_barge_in_cancel`). Compile repetitive flows once with `hivemind_compile_skill` and replay in parallel across VMs with **0 AI tokens** (`2.8s` for 2 VMs / 8 steps), slashing AI costs by **45% - 77%** (~$0.06/hr).
-- **AnyBrowser + Vault (`vault:*`) & 1-Click APK Updates:** Automate browsers via `browser_execute_chunk` with hidden password/TOTP autofill (`vault:*`), automatic 10-minute idle headless cleanup, and 1-click APK updates in `ApkDrawer` that auto-sync open clones without losing logins.
+### What's New in v2.2.1
+- **Rust + Tauri v2 Native Rewrite:** Fast, low-overhead native desktop core replacing the legacy Go + Wails v2 runtime, with 100% backward-compatible SQLite database and AES-256-GCM `secrets.vault`.
+- **Ultra-Light Android 12.1 VMs (Apple Metal GPU & Windows WHPX):** Run 5 concurrent 3D Lords Mobile VMs on a 16 GiB Mac in **~4.85 - 5.57 GiB RAM** and up to **10 concurrent VMs on Windows 11 WHPX**, with automatic window tiling, direct Google Play login (no manual GSF ID), and zero Bluetooth/ANR/lock-screen popups.
+- **AnyAPK Multi-Instance & One-Click Updates:** Clone and run multiple isolated instances of any Android app with dedicated proxies, clean window focus controls, and 1-click APK updates in `ApkDrawer` that preserve logins.
+- **Realtime MCP Engine & Hive-Mind (0-Token AI Replay):** Batched `vm_execute_chunk` cuts MCP calls by **75.6%** and latency by **42.3%** with `<1.1 ms` cancel (`vm_barge_in_cancel`). Compile repetitive flows with `hivemind_compile_skill` and replay across VMs with **0 AI tokens**, plus dynamic browser file-chooser upload support (`Page.setInterceptFileChooserDialog`) and vault-backed autofill (`vault:*`).
+- **In-App Feedback & Opt-In Diagnostics:** Report bugs, request features, or ask questions directly from the sidebar or **Settings → Help & Feedback** with explicit opt-in system diagnostics.
 
-[![Watch AnyProfile v2.0.0 Demo](https://anytools.world/apps/anyprofile-demo-poster.jpg?v=20261111)](https://youtu.be/SKpTa-DHfss)
+[![Watch AnyProfile v2 Demo](https://anytools.world/apps/anyprofile-demo-poster.jpg?v=20261111)](https://youtu.be/SKpTa-DHfss)
 
-*Watch the v2.0.0 walkthrough on [YouTube (EN)](https://youtu.be/SKpTa-DHfss) or [anytools.world/anyprofile](https://anytools.world/en/anyprofile#ap-demo) ([Tiếng Việt](https://anytools.world/vi/anyprofile#ap-demo)).*
+*Watch the walkthrough on [YouTube (EN)](https://youtu.be/SKpTa-DHfss), [YouTube Short (9:16)](https://youtube.com/shorts/V2w-nfJILEQ), or [anytools.world/anyprofile](https://anytools.world/en/anyprofile#ap-demo) ([Tiếng Việt](https://anytools.world/vi/anyprofile#ap-demo)).*
 
 ## Why AnyProfile?
 
@@ -36,7 +38,7 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 | **Performance** | **Native Rust + Tauri v2 + Chromium** desktop performance | Heavy Electron wrappers or remote cloud browsers |
 | **Proxy Security** | **Loopback proxy relay (`127.0.0.1`)** with fail-closed protection | Browser exposes credentials or requires third-party plugins |
 | **AI Automation** | **Realtime MCP Engine + Hive-Mind 0-Token Replay** (Claude, Codex, Gemini) | Paid proprietary RPA bots or slow vision-only scripts |
-| **Mobile Profiles** | **Android 12.1 VMs (~1 GiB/VM, Apple Metal GPU) & WHPX/LDPlayer** with proxy isolation | High per-profile mobile device surcharges |
+| **Mobile Profiles** | **Android 12.1 VMs (~1 GiB/VM, Apple Metal GPU & Windows WHPX)** + AnyAPK with proxy isolation | High per-profile mobile device surcharges |
 
 ## How it works
 
@@ -61,12 +63,13 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 - **Buying proxies:** Proxies → Buy proxies lists providers that suit
   long-lived accounts and opens them in your default browser. Some are
   referral links; see `docs/privacy-and-terms.md`.
-- **Mobile devices (AnyProfile Pro, beta):** separate Android devices, each with its
-  own apps, data and proxy: a LineageOS virtual machine on macOS, an LDPlayer 9
-  instance on Windows. A device reaches the internet only through its proxy
-  (UDP and IPv6 are blocked), and AI agents can drive it over MCP. Apps can
-  still tell it is a virtual machine or emulator. See `docs/mobile.md`;
-  installing apps (no Google Play): `docs/mobile-apps.md`.
+- **Mobile devices & AnyAPK (AnyProfile Pro):** separate Android 12.1 virtual
+  devices (~1 GiB/VM), each with its own apps, data, and fail-closed proxy:
+  native Hypervisor.framework + Apple Metal GPU on Apple Silicon macOS and
+  native WHPX on Windows 10/11. A device reaches the internet only through its
+  proxy (UDP and IPv6 are blocked), supports direct Google Play sign-in and
+  multi-instance APK cloning, and can be driven by mouse or AI agents over MCP.
+  Apps can still tell it is a virtual machine. See `docs/mobile.md`.
 - **Data:** `~/Library/Application Support/AnyProfile` on macOS,
   `%APPDATA%\AnyProfile` on Windows, holds the SQLite database, the engines
   and one folder per profile.
@@ -110,14 +113,15 @@ make lint              # cargo clippy -D warnings, TypeScript check
 ```
 
 Signed builds, engine archives, certificates and measurement evidence live in
-`artifacts/` inside the repository — never in `$HOME` or `/tmp`. That folder is
+`artifacts/` inside the repository, never in `$HOME` or `/tmp`. That folder is
 gitignored and holds a private key. See `docs/artifacts.md`.
 
 ## Help
 
-Settings → Help → Copy diagnostics puts a report on the clipboard with the
-app and OS versions and the end of the log, with e-mail and IP addresses,
-proxy user names and secrets removed. Paste it into a GitHub issue.
+Use **Sidebar → Send feedback** (or **Settings → Help & Feedback**) to report a
+bug or request a feature directly, or click **Copy diagnostics** to put a
+redacted report (app/OS version and recent log tail with emails, IPs, proxy
+usernames, and secrets stripped) on your clipboard for a GitHub issue.
 
 What the app stores and sends, and the terms of use: `docs/privacy-and-terms.md`.
 
@@ -161,10 +165,12 @@ AnyProfile is built to be handed to other people, so:
   Playwright, Puppeteer and Python are in `examples/`.
 - **Extensions run only where you turn them on.** Each one is unpacked into
   the app's library and loaded with `--load-extension` in the profiles chosen.
-- **Pinned supply chain.** The Fury core is pinned by SHA-256 of the archive
-  and of the binary, plus Apple team ID `JKN8WHX7FS`, and downloaded only from
-  a hard-coded GitHub Releases URL. `fury-shared` is pinned by commit, and Go,
-  npm and Cargo use lockfiles. `make lint` runs `govulncheck` and `npm audit`.
+- **Verified supply chain & signed releases.** macOS releases are Developer ID
+  signed (`25C8SNXS6Q`) and Apple-notarized; Windows packages are signed and
+  distributed through Microsoft Store (`9NLSM4CH46LS`) and GitHub Releases.
+  Engine downloads are pinned by SHA-256 checksums, Cargo and npm use locked
+  dependencies, and CI runs `cargo clippy -D warnings`, Rust/Vitest suites,
+  and secret scanning.
 - **Owner-only files.** The data directory is `0700` and the database `0600`.
   Browsing history and site storage rely on FileVault (BitLocker on Windows),
   and the app warns when it is off.

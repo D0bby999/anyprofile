@@ -1,6 +1,6 @@
 # Privacy and terms / Quyền riêng tư và điều khoản
 
-Last updated / Cập nhật: 2026-10-23
+Last updated / Cập nhật: 2027-01-02
 
 ## English
 
@@ -12,12 +12,13 @@ Everything stays on your computer:
   folder per profile, under `~/Library/Application Support/AnyProfile` (macOS) or `%APPDATA%\AnyProfile` (Windows);
 - proxy passwords, account passwords, 2FA secrets, cookie keys and the local API token, in an encrypted file
   (`secrets.vault`) in the same folder; its key is in the macOS Keychain or Windows Credential Manager.
-- with AnyProfile Pro, each mobile device's Android disks and its backups, in the `mobile` folder of the same
-  place; on Windows the device itself is an LDPlayer instance, stored where LDPlayer keeps its instances.
+- with AnyProfile Pro, each mobile device's Android 12.1 virtual machine disks and its backups, in the `mobile`
+  folder of the same local data directory (on both macOS Apple Silicon and Windows WHPX).
 - a backup you make (Settings → Backup) is a file where you save it, holding all of the above, encrypted with the
   password you choose (Argon2id, AES-256-GCM). We cannot open it or recover a forgotten password.
 
-There is no AnyProfile account and no AnyProfile server.
+Core AnyProfile works 100% locally with no account required. `pro.anytools.world` is contacted only if you
+opt into AnyProfile Pro (Google sign-in or license key) or explicitly press Send feedback.
 
 ### What AnyProfile sends, and where
 
@@ -36,9 +37,9 @@ There is no AnyProfile account and no AnyProfile server.
   opens in your default browser, and that service takes the payment under its own privacy policy. Card
   donations go to Cassau, LLC, the company behind AnyProfile and PostClaw. AnyProfile sends nothing about it.
 - **Mobile devices (AnyProfile Pro):** everything a device sends goes through its proxy, DNS included (DNS over
-  HTTPS to Cloudflare's 1.1.1.1, through the proxy). On macOS, Download on the Mobile page fetches the virtual
-  machine runtime from AnyProfile's GitHub Releases and the LineageOS image from its builder's GitHub Releases
-  (jqssun/android-lineage-qemu). AnyProfile sends nothing about the device itself anywhere.
+  HTTPS to Cloudflare's 1.1.1.1, through the proxy). Pressing Download on the Mobile page fetches the signed
+  Android 12.1 virtual machine runtime and system image from AnyProfile's release storage. AnyProfile sends
+  nothing about the device itself anywhere.
 - **AnyProfile Pro, only if you buy it or enter a key** (Settings → AnyProfile Pro): Buy opens the payment
   page of pro.anytools.world in your default browser; Stripe takes the payment under its own privacy policy.
   While that page is open, the app asks the server every 5 seconds (for up to 30 minutes) whether the purchase it
@@ -65,8 +66,9 @@ There is no AnyProfile account and no AnyProfile server.
 - You are responsible for following the terms of every site and platform you use with it, and the law where you
   live. Many platforms limit how many accounts one person may run; AnyProfile does not change those rules.
 - Do not use AnyProfile for fraud, spam, ban evasion, or to access accounts that are not yours.
-- A mobile device is Android in a virtual machine (macOS) or in LDPlayer (Windows), not a real phone, and apps can
-  tell. AnyProfile does not hide that, and does not promise that an account on it will not be limited.
+- A mobile device is Android 12.1 running in a local virtual machine (Hypervisor.framework on macOS, WHPX on
+  Windows), not a physical phone, and apps can tell. AnyProfile does not hide that, and does not promise that an
+  account on it will not be limited.
 - Keep backups of what matters (Settings → Backup). A lost Keychain or Credential Manager entry can sign a profile
   out of every site, and so can a lost backup password.
 
@@ -80,12 +82,13 @@ Mọi thứ nằm trên máy của bạn:
   mỗi profile, trong `~/Library/Application Support/AnyProfile` (macOS) hoặc `%APPDATA%\AnyProfile` (Windows);
 - mật khẩu proxy, mật khẩu tài khoản, khoá 2FA, khoá cookie và token của API trên máy, trong một file mã hoá
   (`secrets.vault`) cùng thư mục; khoá của file nằm trong Keychain của macOS hoặc Windows Credential Manager.
-- với AnyProfile Pro, đĩa Android của từng máy mobile và bản sao lưu của nó, trong thư mục `mobile` ở cùng chỗ;
-  trên Windows, bản thân máy là một instance LDPlayer, nằm nơi LDPlayer lưu instance.
+- với AnyProfile Pro, đĩa máy ảo Android 12.1 của từng máy mobile và bản sao lưu của nó, trong thư mục `mobile`
+  ngay trong thư mục dữ liệu cục bộ (cả trên macOS Apple Silicon và Windows WHPX).
 - bản sao lưu bạn tạo (Cài đặt → Sao lưu) là một file nằm nơi bạn chọn, chứa tất cả những thứ trên, mã hoá bằng mật
   khẩu bạn đặt (Argon2id, AES-256-GCM). Chúng tôi không mở được file đó và không lấy lại được mật khẩu đã quên.
 
-Không có tài khoản AnyProfile, không có máy chủ AnyProfile.
+AnyProfile bản lõi chạy 100% cục bộ và không yêu cầu tài khoản. Máy chủ `pro.anytools.world` chỉ được kết nối khi
+bạn chủ động dùng AnyProfile Pro (đăng nhập Google hoặc nhập license key) hoặc bấm Gửi góp ý.
 
 ### AnyProfile gửi gì, đi đâu
 
@@ -104,9 +107,8 @@ Không có tài khoản AnyProfile, không có máy chủ AnyProfile.
   trình duyệt mặc định, và dịch vụ đó xử lý thanh toán theo chính sách riêng của họ. Ủng hộ bằng thẻ chuyển đến
   Cassau, LLC, công ty đứng sau AnyProfile và PostClaw. AnyProfile không gửi gì về việc này.
 - **Máy mobile (AnyProfile Pro):** mọi thứ máy gửi đi đều qua proxy của nó, kể cả DNS (DNS qua HTTPS tới 1.1.1.1
-  của Cloudflare, đi qua proxy). Trên macOS, nút Tải về ở trang Mobile tải bộ chạy máy ảo từ GitHub Releases của
-  AnyProfile và image LineageOS từ GitHub Releases của người dựng nó (jqssun/android-lineage-qemu). AnyProfile
-  không gửi gì về chính chiếc máy đi đâu cả.
+  của Cloudflare, đi qua proxy). Nút Tải về ở trang Mobile tải bộ chạy máy ảo Android 12.1 và system image từ kho
+  phát hành của AnyProfile. AnyProfile không gửi gì về chính chiếc máy đi đâu cả.
 - **AnyProfile Pro, chỉ khi bạn mua hoặc nhập key** (Cài đặt → AnyProfile Pro): nút Mua mở trang thanh toán
   của pro.anytools.world trong trình duyệt mặc định; Stripe xử lý thanh toán theo chính sách riêng của họ. Trong
   lúc chờ, app hỏi máy chủ mỗi 5 giây (tối đa 30 phút) xem lần mua do app bắt đầu đã trả chưa, kèm một mã dùng
@@ -132,8 +134,8 @@ Không có tài khoản AnyProfile, không có máy chủ AnyProfile.
 - Bạn tự chịu trách nhiệm tuân thủ điều khoản của mọi trang và nền tảng bạn dùng cùng app, và pháp luật nơi bạn
   sống. Nhiều nền tảng giới hạn số tài khoản một người được dùng; AnyProfile không thay đổi các quy định đó.
 - Không dùng AnyProfile để lừa đảo, spam, lách lệnh cấm, hay truy cập tài khoản không phải của bạn.
-- Máy mobile là Android chạy trong máy ảo (macOS) hoặc trong LDPlayer (Windows), không phải điện thoại thật, và
-  ứng dụng nhận ra được điều đó. AnyProfile không che giấu việc này, và không hứa tài khoản dùng trên đó sẽ không
-  bị hạn chế.
+- Máy mobile là Android 12.1 chạy trong máy ảo cục bộ (Hypervisor.framework trên macOS, WHPX trên Windows),
+  không phải điện thoại thật, và ứng dụng nhận ra được điều đó. AnyProfile không che giấu việc này, và không hứa tài
+  khoản dùng trên đó sẽ không bị hạn chế.
 - Hãy sao lưu những gì quan trọng (Cài đặt → Sao lưu). Mất một mục trong Keychain hoặc Credential Manager có thể làm profile bị đăng
   xuất khỏi mọi trang.
