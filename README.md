@@ -24,9 +24,34 @@ Website: [anytools.world/anyprofile](https://anytools.world/en/anyprofile)
 - **Realtime MCP Engine & Hive-Mind (0-Token AI Replay):** Batched `vm_execute_chunk` cuts MCP calls by **75.6%** and latency by **42.3%** with `<1.1 ms` cancel (`vm_barge_in_cancel`). Compile repetitive flows with `hivemind_compile_skill` and replay across VMs with **0 AI tokens**, plus dynamic browser file-chooser upload support (`Page.setInterceptFileChooserDialog`) and vault-backed autofill (`vault:*`).
 - **In-App Feedback & Opt-In Diagnostics:** Report bugs, request features, or ask questions directly from the sidebar or **Settings → Help & Feedback** with explicit opt-in system diagnostics.
 
-[![Watch AnyProfile v2 Demo](https://anytools.world/apps/anyprofile-demo-poster.jpg?v=20261111)](https://youtu.be/SKpTa-DHfss)
+## Interactive Product Tour
 
-*Watch the walkthrough on [YouTube (EN)](https://youtu.be/SKpTa-DHfss), [YouTube Short (9:16)](https://youtube.com/shorts/V2w-nfJILEQ), or [anytools.world/anyprofile](https://anytools.world/en/anyprofile#ap-demo) ([Tiếng Việt](https://anytools.world/vi/anyprofile#ap-demo)).*
+[![AnyProfile v2.2.1 Product Tour: Web Profiles, Android 12.1 VMs, AnyAPK Multi-Instance, and Proxy Vault](docs/media/product-tour.webp)](https://anytools.world/en/anyprofile)
+
+<p align="center">
+  <a href="https://anytools.world/en/anyprofile"><strong>Try the Interactive Tour</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://youtu.be/SKpTa-DHfss">Video Walkthrough (YouTube EN)</a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://youtube.com/shorts/V2w-nfJILEQ">9:16 Short</a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://anytools.world/vi/anyprofile">Tiếng Việt</a>
+</p>
+
+<details>
+<summary><strong>Step-by-step tour breakdown (01 Web · 02 Mobile · 03 APK Apps · 04 Proxies)</strong></summary>
+
+| 01. Isolated Web Profiles | 02. Native Android 12.1 VMs (Pro) |
+|---|---|
+| ![Create isolated browser profiles with per-profile fingerprint, proxy, and auto-matched timezone](docs/media/tour-01-web.webp) | ![Run 5+ lightweight Android 12.1 VMs with Apple Metal GPU and Windows WHPX tiling, synchronizer, and macro tools](docs/media/tour-02-mobile.webp) |
+| Create unlimited local Chromium profiles with seeded fingerprints, dedicated proxy relays, and automatic timezone/geo matching. | Launch lightweight Android 12.1 virtual phones (~1 GiB/VM) with grid tiling, input synchronizer, macro recorder, and live RAM headroom. |
+
+| 03. AnyAPK Multi-Instance (Pro) | 04. Keychain-Encrypted Proxy Vault |
+|---|---|
+| ![Clone and manage multiple isolated Android app accounts inside ApkDrawer with per-account proxies](docs/media/tour-03-apk.webp) | ![Add and verify SOCKS5/HTTP proxies with live exit IP, timezone check, and OS Keychain encryption](docs/media/tour-04-proxies.webp) |
+| Clone TikTok, games, or any Android APK into isolated accounts with per-account proxies and 1-click APK updates that keep logins intact. | Paste HTTP/SOCKS5 proxies, verify exit IP and timezone automatically, and keep credentials sealed in macOS Keychain or Windows Credential Manager. |
+
+</details>
 
 ## Why AnyProfile?
 
